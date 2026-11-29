@@ -271,37 +271,8 @@ object InvoicePdf {
         if (w < 3 || h < 3) return source
         val pixels = IntArray(w * h)
         source.getPixels(pixels, 0, w, 0, 0, w, h)
-        val box = trimBox(pixels, w, h) ?: return source
+        val box = LogoTrim.box(pixels, w, h) ?: return source
         return android.graphics.Bitmap.createBitmap(source, box[0], box[1], box[2], box[3])
-    }
-
-    /**
-     * The part of an ARGB image worth drawing, as [left, top, width, height],
-     * with blank or transparent border cut away. Null when there is nothing
-     * to trim, or nothing would be left. Pure, so it is tested without Android.
-     */
-    internal fun trimBox(pixels: IntArray, w: Int, h: Int): IntArray? {
-        if (w < 3 || h < 3) return null
-        fun blank(p: Int): Boolean {
-            val a = (p ushr 24) and 0xFF
-            if (a < 16) return true
-            val r = (p shr 16) and 0xFF
-            val g = (p shr 8) and 0xFF
-            val b = p and 0xFF
-            return r > 245 && g > 245 && b > 245
-        }
-        var top = 0
-        var bottom = h - 1
-        var left = 0
-        var rightEdge = w - 1
-        while (top < bottom && (0 until w).all { blank(pixels[top * w + it]) }) top++
-        while (bottom > top && (0 until w).all { blank(pixels[bottom * w + it]) }) bottom--
-        while (left < rightEdge && (top..bottom).all { blank(pixels[it * w + left]) }) left++
-        while (rightEdge > left && (top..bottom).all { blank(pixels[it * w + rightEdge]) }) rightEdge--
-        if ((top == 0 && left == 0 && bottom == h - 1 && rightEdge == w - 1) || rightEdge - left < 2 || bottom - top < 2) {
-            return null
-        }
-        return intArrayOf(left, top, rightEdge - left + 1, bottom - top + 1)
     }
 
     private fun drawRight(canvas: Canvas, text: String, rightX: Float, y: Float, paint: Paint) {
@@ -353,4 +324,36 @@ object InvoicePdf {
 
     private fun dateText(value: String?): String =
         parseDate(value)?.formatDayMonthYear() ?: (value ?: "")
+}
+
+/** Logo border trimming maths, kept free of Android classes so it is tested on the JVM. */
+internal object LogoTrim {
+    /**
+     * The part of an ARGB image worth drawing, as [left, top, width, height],
+     * with blank or transparent border cut away. Null when there is nothing
+     * to trim, or nothing would be left. Pure, so it is tested without Android.
+     */
+    fun box(pixels: IntArray, w: Int, h: Int): IntArray? {
+        if (w < 3 || h < 3) return null
+        fun blank(p: Int): Boolean {
+            val a = (p ushr 24) and 0xFF
+            if (a < 16) return true
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            return r > 245 && g > 245 && b > 245
+        }
+        var top = 0
+        var bottom = h - 1
+        var left = 0
+        var rightEdge = w - 1
+        while (top < bottom && (0 until w).all { blank(pixels[top * w + it]) }) top++
+        while (bottom > top && (0 until w).all { blank(pixels[bottom * w + it]) }) bottom--
+        while (left < rightEdge && (top..bottom).all { blank(pixels[it * w + left]) }) left++
+        while (rightEdge > left && (top..bottom).all { blank(pixels[it * w + rightEdge]) }) rightEdge--
+        if ((top == 0 && left == 0 && bottom == h - 1 && rightEdge == w - 1) || rightEdge - left < 2 || bottom - top < 2) {
+            return null
+        }
+        return intArrayOf(left, top, rightEdge - left + 1, bottom - top + 1)
+    }
 }
