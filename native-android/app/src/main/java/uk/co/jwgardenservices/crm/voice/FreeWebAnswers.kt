@@ -386,6 +386,8 @@ class FreeWebAnswers(private val context: Context) {
             return@withContext "I couldn't read prices for $item online. The top shops were $sites; " +
                 "their prices may only show on the site itself."
         }
+        lastOffers = item to (modelOffers(item, sources) ?: offersFrom(item, sources))
+        CrashLog.note(context, TAG, "offers for $item: " + lastOffers.second.take(4).joinToString { "${it.site} £${it.price}" })
         onStatus("Comparing prices…")
         val system = buildString {
             appendLine("You compare prices for a UK gardener buying \"$item\". Use only the sources below.")
@@ -410,6 +412,64 @@ class FreeWebAnswers(private val context: Context) {
             "${result.site} $price".trim()
         }
         "Prices I found for $item: $lines."
+    }
+
+    /** The offers found by the last shopping search, and what was searched for. */
+    @Volatile
+    var lastOffers: Pair<String, List<WebOffer>> = "" to emptyList()
+        private set
+
+    /** One offer per shop, cheapest first, read in code from the page text. */
+    private fun offersFrom(item: String, sources: List<Pair<WebResult, String>>): List<WebOffer> =
+        sources.mapNotNull { (result, text) ->
+            WebSearch.offerIn(text, item)?.let { price ->
+                WebOffer(WebSearch.productName(result.title).ifBlank { item }, price, result.site, result.url)
+            }
+        }.sortedBy { it.price }
+
+    /**
+     * With an OpenRouter key, the big model picks each shop's product and price; any
+     * price it gives that is not written in that shop's text is thrown away.
+     */
+    private suspend fun modelOffers(item: String, sources: List<Pair<WebResult, String>>): List<WebOffer>? {
+        val key = AssistantPreferences.openRouterKeyFlow(context).first()
+        if (key.isBlank()) return null
+        val system = buildString {
+            appendLine("For each source, give the main product matching \"$item\" and its price, one per line:")
+            appendLine("source number | product and size | price in pounds as written, digits only")
+            appendLine("Skip a source with no clear price for it. Never invent a price. No other text.")
+            sources.forEachIndexed { index, (result, text) ->
+                appendLine()
+                appendLine("Source ${index + 1}: ${result.site} — ${result.title}")
+                appendLine(text)
+            }
+        }
+        val reply = OpenRouterWeb.ask(key, system, "Prices for $item", maxTokens = 200, timeoutSeconds = 12) ?: return null
+        val offers = reply.lines().mapNotNull { line ->
+            val parts = line.split("|").map { it.trim() }
+            if (parts.size < 3) return@mapNotNull null
+            val source = sources.getOrNull((parts[0].filter { it.isDigit() }.toIntOrNull() ?: 0) - 1) ?: return@mapNotNull null
+            val priceText = parts[2].removePrefix("£").replace(",", "").trim()
+            val price = priceText.toDoubleOrNull() ?: return@mapNotNull null
+            // Only a price that is really on that page.
+            val written = Regex("""£\s?${Regex.escape(priceText).replace("\\.", "\\.?")}""")
+            if (!written.containsMatchIn(source.second.replace(",", ""))) return@mapNotNull null
+            WebOffer(parts[1].take(80).ifBlank { item }, price, source.first.site, source.first.url)
+        }.sortedBy { it.price }
+        return offers.ifEmpty { null }
+    }
+
+    /**
+     * The cheapest readable offer for [item], searching if the last search was for
+     * something else. Used to price a quote line when the supplier list has nothing.
+     */
+    suspend fun cheapestOffer(item: String, deep: Boolean, onStatus: (String) -> Unit = {}): WebOffer? {
+        val (searched, offers) = lastOffers
+        if (offers.isNotEmpty() && MemoryRecall.words(searched).intersect(MemoryRecall.words(item)).isNotEmpty()) {
+            return offers.first()
+        }
+        shopping(item, deep, onStatus)
+        return lastOffers.second.firstOrNull()
     }
 
     /** Instructions plus the sources; only public web text, never business data. */

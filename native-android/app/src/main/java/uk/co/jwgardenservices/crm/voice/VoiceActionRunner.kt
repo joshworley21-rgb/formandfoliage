@@ -1424,27 +1424,36 @@ class VoiceActionRunner(
      * list, plus [markupPercent], added to the client's latest draft quote (or a new
      * draft), read back first. Null when the sentence is not this.
      */
-    suspend fun addMaterialsToQuote(text: String, items: List<SupplierPrice>, markupPercent: Double): String? {
+    suspend fun addMaterialsToQuote(
+        text: String,
+        items: List<SupplierPrice>,
+        markupPercent: Double,
+        /** The cheapest shop online for an item (or the last search's, for "the cheapest"). */
+        webOffer: (suspend (item: String, lastSearch: Boolean) -> WebOffer?)? = null,
+    ): String? {
         val request = QuoteMaterials.parse(text) ?: return null
-        if (items.isEmpty()) {
-            return "I haven't got the supplier price list yet, so I can't price ${request.item}. " +
-                "It builds itself on Wi-Fi, or tap Check now on the Price list card in Business."
-        }
         val clients = repository.observeClients().first()
         val client = clientFor(clients, request.quoteOf) ?: clientFor(clients, text)
             ?: return "Which client's quote should the ${request.item} go on?"
-        val item = PriceList.search(items, request.item, limit = 1).firstOrNull()
-            ?: return "I couldn't find ${request.item} on the Country Supplies price list. Try the name as the website has it."
+        // The supplier list first; a shop online when it has nothing, or for "the cheapest".
+        val supplier = if (request.meansLastSearch) null else PriceList.search(items, request.item, limit = 1).firstOrNull()
+        val item = supplier?.let(QuoteMaterials::fromSupplier)
+            ?: webOffer?.invoke(request.item, request.meansLastSearch)?.let { QuoteMaterials.fromWeb(it.product, it.price, it.site) }
+            ?: return if (request.meansLastSearch) {
+                "I haven't got a price search to use. Ask me to find the best price for something first."
+            } else {
+                "I couldn't find a price for ${request.item} on the Country Supplies list or online."
+            }
         val vatRegistered = runCatching { repository.getSettings() }.getOrNull()?.vatRegistered == true
         val unit = QuoteMaterials.unitPrice(item, markupPercent, vatRegistered)
         val quantity = request.quantity
         val qtyText = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else quantity.toString()
-        val line = QuoteItemDraft(description = QuoteMaterials.description(item), quantity = quantity, unitPrice = unit)
+        val line = QuoteItemDraft(description = item.label, quantity = quantity, unitPrice = unit)
         val draft = repository.observeQuotes().first()
             .filter { it.clientId == client.id && it.status == "draft" }
             .maxByOrNull { it.updatedAt ?: it.createdAt ?: it.issueDate }
         val basis = "${money(if (vatRegistered) item.priceExVat else item.priceIncVat)}" +
-            (if (vatRegistered) " ex VAT" else "") + " plus ${markupPercent.toInt()}%"
+            (if (vatRegistered) " ex VAT" else "") + " from ${item.source} plus ${markupPercent.toInt()}%"
         val where = if (draft != null) "${client.name}'s draft quote ${draft.number}" else "a new draft quote for ${client.name}"
         return commit("Add $qtyText × ${item.label} at ${money(unit)} each ($basis) = ${money(unit * quantity)} to $where") {
             try {

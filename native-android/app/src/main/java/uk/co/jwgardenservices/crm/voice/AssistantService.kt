@@ -2983,7 +2983,15 @@ class AssistantService : Service() {
         if (uk.co.jwgardenservices.crm.domain.QuoteMaterials.parse(text) != null) {
             val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
             val markup = AssistantPreferences.materialsMarkupFlow(this).first().toDouble()
-            actions.addMaterialsToQuote(text, list.items, markup)?.let { return it }
+            actions.addMaterialsToQuote(text, list.items, markup) { item, lastSearch ->
+                if (lastSearch) {
+                    freeWeb.lastOffers.second.firstOrNull()
+                } else if (lowBattery) {
+                    null
+                } else {
+                    runCatching { freeWeb.cheapestOffer(item, deep = webDeep(), onStatus = { _thinkingStatus.value = it }) }.getOrNull()
+                }
+            }?.let { return it }
         }
         // "How much bark for 20 square metres at 7.5 cm?": quantities and cost from the price list.
         uk.co.jwgardenservices.crm.domain.Materials.parse(text)?.let { request ->

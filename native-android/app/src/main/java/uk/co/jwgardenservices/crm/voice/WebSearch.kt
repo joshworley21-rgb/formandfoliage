@@ -4,6 +4,9 @@ import java.net.URI
 import java.net.URLDecoder
 import java.util.Locale
 
+/** A price read off a shop's page: what, how much, where. */
+data class WebOffer(val product: String, val price: Double, val site: String, val url: String)
+
 /** One search result: where it goes, its title and the search engine's snippet. */
 data class WebResult(val url: String, val title: String, val snippet: String) {
     /** "rhs.org.uk", for saying where an answer came from. */
@@ -119,6 +122,31 @@ object WebSearch {
     }
 
     private val PRICE = Regex("""£\s?\d""")
+    private val PRICE_VALUE = Regex("""£\s?(\d{1,5}(?:,\d{3})*(?:\.\d{2})?)""")
+    /** Prices that are not the product's: thresholds, savings, old prices, delivery. */
+    private val NOT_A_PRICE = Regex("""(over|above|orders?|spend|save|saving|was|rrp|delivery|postage|shipping|off|from only|min(?:imum)?)\s*(?:of\s*)?$""")
+
+    /** The product name from a page title: "Cherry Laurel Hedging | Hedges Direct" → "Cherry Laurel Hedging". */
+    fun productName(title: String): String =
+        title.split(" | ", " – ", " — ", " - ", " :: ").first().trim().take(80)
+
+    /**
+     * The product's price on a page: the first price in a paragraph that mentions
+     * [item], skipping delivery thresholds, savings and crossed-out prices.
+     */
+    fun offerIn(text: String, item: String): Double? {
+        val wanted = MemoryRecall.words(item)
+        val paragraphs = text.split("\n").sortedByDescending { p -> MemoryRecall.words(p).count { it in wanted } }
+        for (paragraph in paragraphs) {
+            for (match in PRICE_VALUE.findAll(paragraph)) {
+                val before = paragraph.substring(0, match.range.first).lowercase(Locale.UK).takeLast(25)
+                if (NOT_A_PRICE.containsMatchIn(before)) continue
+                val value = match.groupValues[1].replace(",", "").toDoubleOrNull() ?: continue
+                if (value > 0) return value
+            }
+        }
+        return null
+    }
 
     /** True when [text] mentions a price in pounds. */
     fun hasPrice(text: String): Boolean = PRICE.containsMatchIn(text)

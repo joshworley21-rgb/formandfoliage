@@ -90,4 +90,15 @@ class WebSearchTest {
         assertTrue(WebSearch.hasPrice("from £ 12"))
         assertFalse(WebSearch.hasPrice("twelve pounds"))
     }
+
+    @Test
+    fun readsTheProductsPriceNotDeliveryOrSavings() {
+        val text = """
+            Free delivery on orders over £50. Save £10 this week.
+            Cherry Laurel 60-80cm pot grown hedging: was £6.99, now £4.99 each.
+        """.trimIndent()
+        assertEquals(4.99, WebSearch.offerIn(text, "laurel hedging")!!, 0.001)
+        assertEquals(null, WebSearch.offerIn("Free delivery over £50", "laurel"))
+        assertEquals("Cherry Laurel Hedging", WebSearch.productName("Cherry Laurel Hedging | Prunus laurocerasus | Hedges Direct"))
+    }
 }

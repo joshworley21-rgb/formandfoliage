@@ -9,7 +9,19 @@ import java.util.Locale
  */
 object QuoteMaterials {
 
-    data class Request(val quantity: Double, val item: String, val quoteOf: String)
+    data class Request(val quantity: Double, val item: String, val quoteOf: String) {
+        /** "20 of the cheapest", "those", "them": whatever the last price search found. */
+        val meansLastSearch: Boolean
+            get() = Regex("""^(?:of )?(?:the )?(?:cheapest(?: one| ones)?|those|them|these|that one|best one|best value)$""").matches(item)
+    }
+
+    /** A price to put on a quote, from the supplier list or a shop online. */
+    data class Priced(val label: String, val priceIncVat: Double, val priceExVat: Double, val source: String)
+
+    fun fromSupplier(item: SupplierPrice): Priced = Priced(item.label, item.priceIncVat, item.priceExVat, "Country Supplies")
+
+    /** Shop prices online include VAT. */
+    fun fromWeb(product: String, price: Double, site: String): Priced = Priced(product, price, round2(price / 1.2), site)
 
     private val WORDS = mapOf(
         "a" to 1.0, "an" to 1.0, "one" to 1.0, "two" to 2.0, "three" to 3.0, "four" to 4.0, "five" to 5.0,
@@ -37,10 +49,10 @@ object QuoteMaterials {
     private fun quantityAndItem(phrase: String): Pair<Double, String>? {
         val trimmed = phrase.trim()
         Regex("""^(\d+(?:\.\d+)?)\s*(?:x\s+|×\s*)?(.+)$""").find(trimmed)?.let {
-            return it.groupValues[1].toDouble() to it.groupValues[2].trim()
+            return it.groupValues[1].toDouble() to it.groupValues[2].trim().removePrefix("of ").trim()
         }
         WORDS.entries.sortedByDescending { it.key.length }.firstOrNull { trimmed.startsWith(it.key + " ") }?.let {
-            return it.value to trimmed.removePrefix(it.key).trim()
+            return it.value to trimmed.removePrefix(it.key).trim().removePrefix("of ").trim()
         }
         return null
     }
@@ -49,7 +61,10 @@ object QuoteMaterials {
      * The quote's unit price: the list price plus [markupPercent]. A VAT-registered
      * business adds VAT on the quote itself, so it starts from the price without VAT.
      */
-    fun unitPrice(item: SupplierPrice, markupPercent: Double, vatRegistered: Boolean): Double {
+    fun unitPrice(item: SupplierPrice, markupPercent: Double, vatRegistered: Boolean): Double =
+        unitPrice(fromSupplier(item), markupPercent, vatRegistered)
+
+    fun unitPrice(item: Priced, markupPercent: Double, vatRegistered: Boolean): Double {
         val cost = if (vatRegistered) item.priceExVat else item.priceIncVat
         return round2(cost * (1 + markupPercent / 100.0))
     }

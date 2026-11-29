@@ -24,4 +24,15 @@ class QuoteMaterialsTest {
         assertEquals(36.95, QuoteMaterials.unitPrice(sleeper, 20.0, vatRegistered = true), 0.001)
         assertEquals("New Oak Railway Sleeper 2.4m", QuoteMaterials.description(sleeper))
     }
+
+    @Test
+    fun usesTheLastSearchAndWebPrices() {
+        val cheapest = QuoteMaterials.parse("add 20 of the cheapest to the Smith quote")!!
+        assertEquals(20.0, cheapest.quantity, 0.0)
+        assertEquals(true, cheapest.meansLastSearch)
+        assertEquals(false, QuoteMaterials.parse("add 20 laurel plants to the Smith quote")!!.meansLastSearch)
+        val web = QuoteMaterials.fromWeb("Cherry Laurel 60-80cm", 4.99, "hedgesdirect.co.uk")
+        assertEquals(5.99, QuoteMaterials.unitPrice(web, 20.0, vatRegistered = false), 0.001)
+        assertEquals(4.99, QuoteMaterials.unitPrice(web, 20.0, vatRegistered = true), 0.001)
+    }
 }
