@@ -109,7 +109,8 @@ class CallBriefing(
         }
 
         // Still ahead today: lead with the first slot in the morning, or the
-        // next one once the day is under way.
+        // next one once the day is under way. A wet forecast gets a word, from
+        // the forecast already on the phone (never a network wait here).
         todayJobs.firstOrNull { (_, starts) -> starts.isAfter(now) }
             ?.let { (job, starts) ->
                 val name = nameOf(job, clients)
@@ -122,15 +123,19 @@ class CallBriefing(
                     runCatching { repository.nextVisitNoteFor(id) }.getOrNull()
                         ?.takeIf { it.isNotBlank() }
                 }?.let { " Remember: $it." } ?: ""
+                val wet = uk.co.jwgardenservices.crm.domain.RainPlan.isWet(
+                    uk.co.jwgardenservices.crm.data.weather.RainForecast.days.value[today],
+                )
+                val weather = if (wet) " " + VoiceLines.pick("Looks wet today, mind.", "Rain's forecast, so pack the waterproofs.") else ""
                 return if (firstOfDay && time.hour < 12) {
                     val tail = when (after) {
                         0 -> "Nothing else today."
                         1 -> "And one more today."
                         else -> "And $after more today."
                     }
-                    "You've got $name first at $start.$reminder $tail"
+                    "You've got $name first at $start.$reminder $tail$weather"
                 } else {
-                    "Next up is $name at $start.$reminder"
+                    "Next up is $name at $start.$reminder$weather"
                 }
             }
 

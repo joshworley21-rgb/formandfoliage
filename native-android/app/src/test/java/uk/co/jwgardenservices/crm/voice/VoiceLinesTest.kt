@@ -36,4 +36,33 @@ class VoiceLinesTest {
             last = next
         }
     }
+
+    @org.junit.Test
+    fun afterWorkStaysQuietMostOfTheTime() {
+        org.junit.Assert.assertNull(VoiceLines.afterWork(5, 0, 900.0, roll = 1))
+        org.junit.Assert.assertNull(VoiceLines.afterWork(1, 2, 20.0, roll = 0))
+    }
+
+    @org.junit.Test
+    fun afterWorkNotesTheLastJobAndBusyDays() {
+        val last = VoiceLines.afterWork(2, 0, 50.0, roll = 0)!!
+        org.junit.Assert.assertTrue(last, last.contains("today") || last.contains("day done"))
+        val busy = VoiceLines.afterWork(4, 2, 50.0, roll = 0)!!
+        org.junit.Assert.assertTrue(busy, busy.contains("4"))
+        val week = VoiceLines.afterWork(1, 1, 1234.0, roll = 0)!!
+        org.junit.Assert.assertTrue(week, week.contains("£1,234"))
+    }
+
+    @org.junit.Test
+    fun briefingGreetingAsksOnlyWhenTheBriefingDoesNot() {
+        val plain = VoiceLines.briefingGreeting("Next up is Simon at 9am.", hour = 8)
+        org.junit.Assert.assertTrue(plain, plain.startsWith("Morning") && plain.trimEnd().endsWith("?"))
+        val asks = VoiceLines.briefingGreeting("Just wrapping up at Simon's, or onto the next one?", hour = 15)
+        org.junit.Assert.assertTrue(asks, asks.endsWith("next one?"))
+    }
+
+    @org.junit.Test
+    fun pickupAgainIsNotAFreshHello() {
+        repeat(10) { org.junit.Assert.assertFalse(VoiceLines.pickupAgain().startsWith("Morning")) }
+    }
 }

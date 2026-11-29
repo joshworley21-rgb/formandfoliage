@@ -69,6 +69,50 @@ object VoiceLines {
         )
     }
 
+    /** A second or later call today: no fresh hello, as a person would. */
+    fun pickupAgain(): String = pick(
+        "Hi again, $OWNER_NAME — what's next?",
+        "Back again — go on.",
+        "Hello again. What do you need?",
+        "Yep, $OWNER_NAME — what's up?",
+        "Hiya — what else?",
+    )
+
+    /**
+     * The day's first call: a hello and today's picture in one breath
+     * ("Morning Josh. You've got Simon first at nine, and one more today.").
+     */
+    fun briefingGreeting(briefing: String, hour: Int = java.time.LocalTime.now().hour): String {
+        val hello = "${partOfDay(hour)} $OWNER_NAME."
+        val ask = if (briefing.trimEnd().endsWith("?")) "" else " " + pick("What's first?", "What do you need?", "Where are we starting?")
+        return "$hello $briefing$ask"
+    }
+
+    /**
+     * A remark after work is logged, now and then, the way someone keeping your
+     * books might: how the day is going, or that it is the last one. Null most
+     * of the time, so it stays a pleasant surprise rather than a script.
+     */
+    fun afterWork(visitsToday: Int, jobsLeftToday: Int, weekTakings: Double, roll: Int = Random.Default.nextInt(3)): String? {
+        if (roll != 0) return null
+        return when {
+            visitsToday >= 1 && jobsLeftToday == 0 -> pick(
+                "That's you done for today.",
+                "Last one today — nice work.",
+                "That's the day done. Get the kettle on.",
+            )
+            visitsToday >= 3 -> pick(
+                "That's $visitsToday today — busy one.",
+                "$visitsToday down today. Keeping you busy.",
+            )
+            weekTakings >= 100 -> pick(
+                "That's ${"£%,.0f".format(weekTakings)} for the week so far.",
+                "Week's on ${"£%,.0f".format(weekTakings)} now.",
+            )
+            else -> null
+        }
+    }
+
     /** What a slow turn is about, so the filler can say so. */
     enum class FillerTopic { Diary, Money, Client, Price, Web, Action, General }
 
@@ -126,7 +170,12 @@ object VoiceLines {
     fun backchannel(): String = pick(*BACKCHANNELS.toTypedArray())
 
     /** Ending the call in the owner's own register, right for the time of day. */
-    fun signOff(hour: Int = java.time.LocalTime.now().hour): String = pick(
+    fun signOff(
+        hour: Int = java.time.LocalTime.now().hour,
+        day: java.time.DayOfWeek = java.time.LocalDate.now().dayOfWeek,
+    ): String = if (day == java.time.DayOfWeek.FRIDAY && hour >= 14 && chance(2)) {
+        pick("Have a good weekend, $OWNER_NAME.", "Right, enjoy the weekend.", "Nearly the weekend — speak Monday.")
+    } else pick(
         "No worries, I'll leave you to it.",
         "Cheers, speak in a bit.",
         "Right, talk later.",

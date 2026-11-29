@@ -70,6 +70,13 @@ object AssistantMemory {
      * over. The briefing shortens itself as the day goes on: full context
      * once, then "what are we logging?", then a word.
      */
+    /** Calls already made today, without counting this one. */
+    suspend fun callsToday(context: Context): Int {
+        val today = java.time.LocalDate.now().toString()
+        val preferences = context.assistantMemoryStore.data.first()
+        return if (preferences[CALL_DAY] == today) preferences[CALL_COUNT] ?: 0 else 0
+    }
+
     suspend fun noteCall(context: Context): Int {
         val today = java.time.LocalDate.now().toString()
         var count = 1

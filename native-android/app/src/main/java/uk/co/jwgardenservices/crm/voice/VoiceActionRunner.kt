@@ -1351,7 +1351,7 @@ class VoiceActionRunner(
                 repository.saveJob(before.copy(id = null))
                 "Put that booking back."
             }
-            fast("${done()} ${client.name}'s booking on $whenText is cancelled.")
+            fast("${VoiceLines.pick("No bother —", "Ah well —", "Right —")} ${client.name}'s booking on $whenText is cancelled.")
         }
     }
 
@@ -1656,7 +1656,8 @@ class VoiceActionRunner(
         return commit(summary) {
             unpaid.forEach { repository.markInvoicePaid(it.id) }
             CallLedger.record("${client.name}'s ${if (unpaid.size == 1) "invoice" else "invoices"} marked paid")
-            fast("${done()} ${client.name} is paid up.")
+            fast("${VoiceLines.pick("Lovely —", "Nice —", "Good stuff —")} ${client.name} is paid up." +
+                if (VoiceLines.chance(2)) " Always nice to see that one in." else "")
         }
     }
 

@@ -609,9 +609,17 @@ class AssistantService : Service() {
             AssistantPreferences.pickupFlow(this@AssistantService).first()
         }.getOrDefault(pickupGreeting)
         if (wantsGreeting && _callActive.value) {
-            // A person answers the phone with a hello, not a diary read-out.
-            // The schedule is still one question away ("what's on today?").
-            val greeting = preferredGreeting
+            // The day's first call: hello plus today's picture in one breath
+            // ("Morning Josh. You've got Simon first at nine…"). Later calls
+            // today: "Hi again", as a person would. The briefing is local and
+            // capped, so a slow read can never hold up the hello.
+            val earlier = runCatching { AssistantMemory.callsToday(this@AssistantService) }.getOrDefault(0)
+            val greeting = when {
+                earlier >= 1 -> VoiceLines.pickupAgain()
+                else -> withTimeoutOrNull(1_500) {
+                    CallBriefing().line()
+                }?.let { VoiceLines.briefingGreeting(it) } ?: preferredGreeting
+            }
             runCatching { AssistantMemory.noteCall(this@AssistantService) }
             AssistantMemory.lastSpokenReply = greeting
             CrashLog.note(this, TAG, "pickup greeting: $greeting")
@@ -2398,7 +2406,18 @@ class AssistantService : Service() {
             .onFailure { CrashLog.note(this, TAG, "action failed: ${it.message}") }
             .getOrNull()
         CrashLog.note(this, TAG, "action reply: ${executed ?: "none"}")
-        sayAnswer(executed ?: confirmationFor(intent), closingFor(intent.intent))
+        // After logged work, now and then, a word about how the day is going.
+        val reaction = if (executed != null && !executed.contains('?') &&
+            intent.intent in setOf(SpokenIntent.LogHours, SpokenIntent.MarkJobDone) && personaLength == PersonaLength.Normal
+        ) {
+            runCatching { workReaction() }.getOrNull()
+        } else {
+            null
+        }
+        sayAnswer(
+            (executed ?: confirmationFor(intent)) + (reaction?.let { " $it" } ?: ""),
+            if (reaction != null) ReplyEnding.None else closingFor(intent.intent),
+        )
     }
 
     /**
@@ -3009,6 +3028,26 @@ class AssistantService : Service() {
                 )
             else -> null
         }
+    }
+
+    /** "That's three today", "Last one today", from what is now on the books. */
+    private suspend fun workReaction(): String? {
+        val repository = ServiceLocator.crmRepository
+        val today = java.time.LocalDate.now()
+        val weekStart = today.with(java.time.DayOfWeek.MONDAY)
+        val visits = repository.observeVisits().first().filter { !it.missed }
+        val visitsToday = visits.count { it.visitDate == today.toString() }
+        val weekTakings = visits.filter { v ->
+            uk.co.jwgardenservices.crm.domain.parseDate(v.visitDate)?.let { !it.isBefore(weekStart) && !it.isAfter(today) } == true
+        }.sumOf { it.amount }
+        val now = java.time.Instant.now()
+        val jobsLeft = repository.observeJobs().first().count { job ->
+            job.status == "scheduled" &&
+                uk.co.jwgardenservices.crm.domain.parseTimestamp(job.startsAt)?.let {
+                    it.isAfter(now) && it.atZone(java.time.ZoneId.systemDefault()).toLocalDate() == today
+                } == true
+        }
+        return VoiceLines.afterWork(visitsToday, jobsLeft, weekTakings)
     }
 
     /** The business snapshot handed to the local and cloud models. */
