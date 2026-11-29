@@ -311,6 +311,7 @@ fun BusinessRunningScreen(
                         onOpenCoach = { tab = BusinessTab.Coach },
                     )
                 }
+                item { PriceListCard() }
             }
             BusinessTab.Costs -> RunningCostsTab(
                 monthly = monthly,

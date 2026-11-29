@@ -1876,6 +1876,14 @@ class AssistantService : Service() {
                     sayAnswer(remembered, ReplyEnding.TaskComplete)
                     return@collect
                 }
+                // "How much are sleepers?": from the monthly supplier price list, offline.
+                val priced = runCatching { priceAnswer(heard) }
+                    .onFailure { CrashLog.note(this, TAG, "price answer failed: ${it.message}") }
+                    .getOrNull()
+                if (priced != null) {
+                    sayAnswer(priced, ReplyEnding.TaskComplete)
+                    return@collect
+                }
                 // "Say again": replay the last spoken sentence verbatim, with
                 // no database work and no thinking pause.
                 if (repeatRequested(heard)) {
@@ -2901,6 +2909,19 @@ class AssistantService : Service() {
      * "Remember …", "forget …", "what do you remember?". Handled before the
      * intent classifier so it works even with no GGUF installed.
      */
+    /** A price from the supplier price list, or null to let the rest of the pipeline answer. */
+    private suspend fun priceAnswer(text: String): String? {
+        val material = uk.co.jwgardenservices.crm.data.prices.PriceList.materialAsked(text) ?: return null
+        val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
+        if (list.items.isEmpty()) {
+            // Only claim it when the words look like a material, not a sum.
+            if (material.none { it.isLetter() }) return null
+            return "I haven't got the supplier price list yet. It builds itself from Country Supplies " +
+                "the next time the phone is on Wi-Fi, or tap Check now on the Price list card in Business."
+        }
+        return uk.co.jwgardenservices.crm.data.prices.PriceList.answer(list, material)
+    }
+
     private suspend fun memoryCommand(text: String): String? {
         val lower = text.lowercase().trim()
         MemoryRecall.recallTopic(text)?.let { topic ->
