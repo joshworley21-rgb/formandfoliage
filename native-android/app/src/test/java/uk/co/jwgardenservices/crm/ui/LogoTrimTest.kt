@@ -1,34 +1,37 @@
 package uk.co.jwgardenservices.crm.ui
 
-import android.graphics.Bitmap
-import android.graphics.Color
-import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 import uk.co.jwgardenservices.crm.ui.invoices.InvoicePdf
 
-@RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34])
+/** Plain JVM test: no Robolectric, so CI never has to download an Android jar. */
 class LogoTrimTest {
+    private val white = 0xFFFFFFFF.toInt()
+    private val green = 0xFF287832.toInt()
+
     @Test
     fun trimsBlankBorderAroundTheMark() {
         // 100×60 white logo with a 40×20 green mark at (30, 25).
-        val logo = Bitmap.createBitmap(100, 60, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
-        for (x in 30 until 70) for (y in 25 until 45) logo.setPixel(x, y, Color.rgb(40, 120, 50))
-        val trimmed = InvoicePdf.trimMargins(logo)
-        assertEquals(40, trimmed.width)
-        assertEquals(20, trimmed.height)
+        val w = 100
+        val h = 60
+        val pixels = IntArray(w * h) { white }
+        for (x in 30 until 70) for (y in 25 until 45) pixels[y * w + x] = green
+        assertArrayEquals(intArrayOf(30, 25, 40, 20), InvoicePdf.trimBox(pixels, w, h))
+    }
+
+    @Test
+    fun trimsTransparentBorder() {
+        val w = 20
+        val h = 20
+        val pixels = IntArray(w * h)
+        for (x in 5 until 15) for (y in 2 until 18) pixels[y * w + x] = green
+        assertArrayEquals(intArrayOf(5, 2, 10, 16), InvoicePdf.trimBox(pixels, w, h))
     }
 
     @Test
     fun leavesAnUntrimmableLogoAlone() {
-        val logo = Bitmap.createBitmap(50, 30, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(40, 120, 50)) }
-        assertEquals(50, InvoicePdf.trimMargins(logo).width)
-        val blank = Bitmap.createBitmap(50, 30, Bitmap.Config.ARGB_8888)
-        assertEquals(50, InvoicePdf.trimMargins(blank).width)
+        assertNull(InvoicePdf.trimBox(IntArray(50 * 30) { green }, 50, 30))
+        assertNull(InvoicePdf.trimBox(IntArray(50 * 30), 50, 30))
     }
 }
