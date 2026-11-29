@@ -260,6 +260,8 @@ object LocalLlm {
         idleJob?.cancel()
         idleJob = null
         runCatching { load(app, smart) }
+        // Warmed but unused, it still goes after the idle timeout.
+        scheduleIdleClose()
         Unit
     }
 

@@ -138,7 +138,7 @@ fun AssistantScreen(onOpenSettings: (() -> Unit)? = null) {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 val bound = (binder as? AssistantService.LocalBinder)?.service() ?: return
                 service = bound
-                if (bound.callActive.value) bound.ensureListening()
+                if (bound.callActive.value) bound.ensureListening() else bound.warmChat()
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {

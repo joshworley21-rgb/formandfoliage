@@ -2535,6 +2535,21 @@ class AssistantService : Service() {
         return LocalBrain.Prompts(full, lean)
     }
 
+    /**
+     * Opening the chat with no call: load the clever model in the background so the
+     * first typed question does not wait for it. It closes on the usual idle timer.
+     */
+    fun warmChat() {
+        if (_callActive.value || !localThinking || lowBattery) return
+        if (!LocalLlm.isInstalled(this, LlmModel.Large)) return
+        scope.launch {
+            runCatching { speech.releaseIdle() }
+            val started = System.currentTimeMillis()
+            runCatching { LocalLlm.warm(this@AssistantService, smart = true) }
+            CrashLog.note(this@AssistantService, TAG, "chat model warmed in ${System.currentTimeMillis() - started} ms")
+        }
+    }
+
     private fun localBrainReady(): Boolean =
         localThinking && !lowBattery && LocalLlm.isInstalled(this)
 
@@ -2550,6 +2565,9 @@ class AssistantService : Service() {
                 text,
                 maxTokens = 20,
                 temperature = 0.1,
+                // Typed chat labels with the clever model, already warm from opening the
+                // screen, so the answer that follows does not wait for a model swap.
+                smart = chatTurn && !_callActive.value,
             )
         }
         CrashLog.note(this, TAG, "local label: ${reply?.take(60)}")
@@ -2958,6 +2976,15 @@ class AssistantService : Service() {
 
     /** A price from the supplier price list, or null to let the rest of the pipeline answer. */
     private suspend fun priceAnswer(text: String): String? {
+        // "How much bark for 20 square metres at 7.5 cm?": quantities and cost from the price list.
+        uk.co.jwgardenservices.crm.domain.Materials.parse(text)?.let { request ->
+            val estimate = uk.co.jwgardenservices.crm.domain.Materials.estimate(request)
+            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
+            val options = uk.co.jwgardenservices.crm.domain.Materials.options(estimate, list.items)
+            val checked = if (list.items.isEmpty()) null else java.time.format.DateTimeFormatter.ofPattern("d MMMM", java.util.Locale.UK)
+                .format(java.time.Instant.ofEpochMilli(list.finishedAt).atZone(java.time.ZoneId.systemDefault()))
+            return uk.co.jwgardenservices.crm.domain.Materials.answer(estimate, options, list.supplier, checked)
+        }
         // "Find me the best price for laurel hedging": the supplier list and the web together.
         uk.co.jwgardenservices.crm.data.prices.PriceList.shoppingFor(text)?.let { item ->
             val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
