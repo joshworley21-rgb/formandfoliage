@@ -150,8 +150,8 @@ fun EnquiriesScreen(viewModel: CrmViewModel, onStartQuote: (Enquiry) -> Unit, ta
 
     Column(Modifier.fillMaxSize()) {
         CompactScreenHeader(
-            title = "Enquiries",
-            subtitle = "From the website, ready to quote",
+            title = if (tabs != null) "Work in" else "Enquiries",
+            subtitle = if (tabs != null) "Enquiries and quotes" else "From the website, ready to quote",
         )
         tabs?.invoke()
         LazyColumn(

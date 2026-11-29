@@ -101,8 +101,9 @@ val JwTypography = Typography(
         fontFeatureSettings = "tnum",
         fontFamily = BodyFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        // 13 rather than 12: the small print here is details read outdoors.
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
     ),
     labelLarge = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.

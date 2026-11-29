@@ -262,6 +262,11 @@ fun DashboardScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
         ) {
+        // The working day first: the next job, with call and navigate to hand.
+        item {
+            TodayCard(jobs = todayJobs, clients = state.clients, onOpenSchedule = onOpenSchedule)
+        }
+
         item {
             ReminderBanner(
                 reminders = reminders,

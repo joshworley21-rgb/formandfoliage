@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.visits
 
+import uk.co.jwgardenservices.crm.domain.formatDayMonth
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -111,8 +112,9 @@ fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
 
     Column(Modifier.fillMaxSize()) {
         CompactScreenHeader(
-            title = "Visits",
-            subtitle = "Hours and materials",
+            // Under the Billing tabs the page is "Billing", as the bottom bar calls it.
+            title = if (tabs != null) "Billing" else "Visits",
+            subtitle = if (tabs != null) "Invoices and the visits behind them" else "Hours and materials",
             actions = {
                 PillButton(
                     label = "Missed",
@@ -292,14 +294,34 @@ private fun VisitCard(visit: Visit, clientName: String, onClick: () -> Unit) {
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.padding(top = 6.dp))
+            Spacer(Modifier.padding(top = 4.dp))
+            // One line: date (year only when it isn't this year), hours, materials, what was done.
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val date = parseDate(visit.visitDate)
+                val dateText = when {
+                    date == null -> ""
+                    date.year == java.time.LocalDate.now().year -> date.formatDayMonth()
+                    else -> date.formatDayMonthYear()
+                }
+                val details = listOfNotNull(
+                    dateText.ifEmpty { null },
+                    if (!visit.missed && visit.hours > 0) hoursLabel(visit.hours) else null,
+                    if (!visit.missed && visit.materialsCost > 0) {
+                        "materials ${money(visit.materialsCost)}" + (visit.materialsNote?.let { " ($it)" } ?: "")
+                    } else {
+                        null
+                    },
+                    visit.description?.trim()?.takeIf { it.isNotEmpty() },
+                ).joinToString(" · ")
                 Text(
-                    text = parseDate(visit.visitDate)?.formatDayMonthYear() ?: "",
+                    text = details,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                Spacer(Modifier.width(8.dp))
                 when {
                     visit.missed -> StatusChip(
                         label = "Missed",
@@ -317,27 +339,6 @@ private fun VisitCard(visit: Visit, clientName: String, onClick: () -> Unit) {
                         container = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                     )
                 }
-            }
-            if (!visit.missed) {
-                Text(
-                    text = hoursLabel(visit.hours) +
-                        if (visit.materialsCost > 0) {
-                            " · materials ${money(visit.materialsCost)}" +
-                                (visit.materialsNote?.let { " ($it)" } ?: "")
-                        } else {
-                            ""
-                        },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (!visit.description.isNullOrBlank()) {
-                Text(
-                    text = visit.description.orEmpty(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
             }
         }
     }

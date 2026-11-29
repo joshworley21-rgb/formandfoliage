@@ -115,6 +115,8 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
         else -> invoices.filter { it.status == statusFilter }
     }
 
+    val confirmTap = uk.co.jwgardenservices.crm.ui.common.rememberConfirmHaptic()
+
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
@@ -207,6 +209,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 }
                 val result = viewModel.sendInvoice(invoice.id, base64)
                 if (result.sent) {
+                    confirmTap()
                     toast("Invoice emailed to ${result.to ?: "the client"}")
                 } else {
                     toast(result.reason ?: "Email is not set up yet")
@@ -261,6 +264,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
         scope.launch {
             try {
                 viewModel.markInvoicePaid(invoice.id)
+                confirmTap()
                 toast("${invoice.number} marked paid")
             } catch (error: Exception) {
                 toast(error.message ?: "Could not mark it paid")
@@ -290,8 +294,9 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
 
     Column(Modifier.fillMaxSize()) {
         CompactScreenHeader(
-            title = "Invoices",
-            subtitle = "Owed, sent and paid",
+            // Under the Billing tabs the page is "Billing", as the bottom bar calls it.
+            title = if (tabs != null) "Billing" else "Invoices",
+            subtitle = if (tabs != null) "Invoices and the visits behind them" else "Owed, sent and paid",
             actions = {
                 PillButton(
                     label = "New invoice",
@@ -561,7 +566,8 @@ private fun OwedBand(
                 label = "Overdue",
                 count = counts["overdue"] ?: 0,
                 icon = Icons.Outlined.ErrorOutline,
-                tint = MaterialTheme.colorScheme.errorContainer,
+                // The tile sits on forest in both themes: a light coral reads on it either way.
+                tint = androidx.compose.ui.graphics.Color(0xFFFF9A85),
                 active = filter == "overdue",
                 onClick = { onFilter("overdue") },
                 modifier = Modifier.weight(1f),
@@ -660,12 +666,13 @@ internal fun InvoiceCard(
                     val color = if (invoice.status == "paid") {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        // Full-strength text on the stronger track: readable in dark mode too.
+                        MaterialTheme.colorScheme.onSurface
                     }
                     val container = if (invoice.status == "paid") {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                     } else {
-                        MaterialTheme.colorScheme.secondary
+                        JwTheme.colors.trackStrong
                     }
                     StatusChip(label = label, color = color, container = container)
                 }

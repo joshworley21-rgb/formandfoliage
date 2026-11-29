@@ -491,15 +491,20 @@ fun ForestCard(
     padding: PaddingValues = PaddingValues(JwTokens.cardPadding),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // On the dark page the usual forest is nearly the page colour: lift it a shade
+    // and give it a clearer edge so the hero figures still sit on a card.
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     CardSurface(
         modifier = modifier,
         onClick = onClick,
-        color = JwTheme.colors.forest,
+        color = if (dark) JwTheme.colors.forestSoft else JwTheme.colors.forest,
         contentColor = JwTheme.colors.onForestMuted,
         // A faint light on the top edge lifts the hero card off the page.
         border = BorderStroke(
             JwTokens.hairline,
-            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.02f))),
+            Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = if (dark) 0.30f else 0.22f), Color.White.copy(alpha = if (dark) 0.08f else 0.02f)),
+            ),
         ),
         padding = padding,
         content = content,

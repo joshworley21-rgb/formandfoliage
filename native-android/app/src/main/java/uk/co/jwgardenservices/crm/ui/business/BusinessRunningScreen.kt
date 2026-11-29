@@ -775,8 +775,13 @@ private fun NetBand(snapshot: BusinessSnapshot) {
             if (snapshot.monthLabour > 0.0) {
                 ForestFigure("Labour", moneyCompact(snapshot.monthLabour), Modifier.weight(1f), ink)
             }
-            ForestFigure("Materials", moneyCompact(snapshot.monthMaterials), Modifier.weight(1f), ink)
-            ForestFigure("Running", moneyCompact(snapshot.monthlyCosts), Modifier.weight(1f), ink)
+            // Only what there is: £0 boxes before any costs are added say nothing.
+            if (snapshot.monthMaterials > 0.0) {
+                ForestFigure("Materials", moneyCompact(snapshot.monthMaterials), Modifier.weight(1f), ink)
+            }
+            if (snapshot.monthlyCosts > 0.0) {
+                ForestFigure("Running", moneyCompact(snapshot.monthlyCosts), Modifier.weight(1f), ink)
+            }
         }
         if (snapshot.monthInvoiced > 0.0) {
             Spacer(Modifier.height(10.dp))

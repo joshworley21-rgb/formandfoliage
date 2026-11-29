@@ -84,6 +84,8 @@ fun NeedsMarkingCard(state: CrmUiState, viewModel: CrmViewModel) {
         ?.let { "${it.formatShortWeekday()} ${it.formatDayMonth()} · ${it.formatTime()}" }
         .orEmpty()
 
+    val confirmTap = uk.co.jwgardenservices.crm.ui.common.rememberConfirmHaptic()
+
     fun save(job: ScheduledJob, hours: Double, materials: Double, note: String?, description: String, missed: Boolean, amount: Double, after: () -> Unit) {
         val day = parseTimestamp(job.startsAt)?.localDate()?.toString() ?: return
         scope.launch {
@@ -103,6 +105,7 @@ fun NeedsMarkingCard(state: CrmUiState, viewModel: CrmViewModel) {
                         jobOutcome = if (missed) "missed" else "done",
                     ),
                 )
+                confirmTap()
                 after()
             } catch (failure: Exception) {
                 error = failure.message ?: "Could not save that visit"

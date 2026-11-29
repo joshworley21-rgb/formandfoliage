@@ -261,8 +261,9 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             CompactScreenHeader(
-                title = "Quotes",
-                subtitle = "Proposals & price agreements",
+                // Under the Work in tabs the page is "Work in", as the bottom bar calls it.
+                title = if (tabs != null) "Work in" else "Quotes",
+                subtitle = if (tabs != null) "Enquiries and quotes" else "Proposals & price agreements",
                 actions = {
                     PillButton(
                         label = "New quote",

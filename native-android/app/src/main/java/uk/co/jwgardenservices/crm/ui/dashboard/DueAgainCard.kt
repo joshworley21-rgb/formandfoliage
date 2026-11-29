@@ -43,6 +43,7 @@ fun DueAgainCard(state: CrmUiState, viewModel: CrmViewModel) {
     }
     if (due.isEmpty()) return
     val scope = rememberCoroutineScope()
+    val confirmTap = uk.co.jwgardenservices.crm.ui.common.rememberConfirmHaptic()
     var booking by remember { mutableStateOf<Client?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -97,6 +98,7 @@ fun DueAgainCard(state: CrmUiState, viewModel: CrmViewModel) {
                     error = null
                     try {
                         viewModel.saveJob(draft)
+                        confirmTap()
                         booking = null
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not book the job"
@@ -108,6 +110,7 @@ fun DueAgainCard(state: CrmUiState, viewModel: CrmViewModel) {
                     error = null
                     try {
                         viewModel.bookSeries(draft)
+                        confirmTap()
                         booking = null
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not book the run"

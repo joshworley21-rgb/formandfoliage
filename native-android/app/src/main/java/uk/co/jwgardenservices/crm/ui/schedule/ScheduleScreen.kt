@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.schedule
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.outlined.WaterDrop
 import uk.co.jwgardenservices.crm.domain.RainPlan
 import uk.co.jwgardenservices.crm.domain.DayRain
@@ -447,6 +448,17 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         bookingDate = day
                         booking = true
                     },
+                )
+            }
+            // The week as a list under the board: full names and where, a tap away.
+            item {
+                WeekJobList(
+                    days = weekDays,
+                    jobsByDay = jobsByDay,
+                    today = today,
+                    clients = state.clients,
+                    recurringOnly = recurringOnly,
+                    onOpenJob = { sheetJob = it },
                 )
             }
             // Working alone, a staff summary is a list of one: shown once there is a team.
@@ -1506,3 +1518,78 @@ private fun JobRow(
     }
 }
 
+
+
+/** This week's bookings in order, a line each: day and time, full name, short address. */
+@Composable
+private fun WeekJobList(
+    days: List<LocalDate>,
+    jobsByDay: Map<LocalDate, List<ScheduledJob>>,
+    today: LocalDate,
+    clients: List<Client>,
+    recurringOnly: Boolean,
+    onOpenJob: (ScheduledJob) -> Unit,
+) {
+    val byId = clients.associateBy { it.id }
+    val rows = days.flatMap { day ->
+        jobsByDay[day].orEmpty()
+            .filter { (!recurringOnly || it.seriesId != null) && it.status != "cancelled" }
+            .sortedBy { it.startsAt }
+            .map { day to it }
+    }
+    if (rows.isEmpty()) return
+    JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+        Text(
+            text = "This week",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+        )
+        rows.forEachIndexed { index, (day, job) ->
+            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+            val client = byId[job.clientId]
+            val past = day.isBefore(today) || job.status == "done"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenJob(job) }
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Column(Modifier.width(64.dp)) {
+                    Text(
+                        text = if (day == today) "Today" else day.format(java.time.format.DateTimeFormatter.ofPattern("EEE d", java.util.Locale.UK)),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (day == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (day == today) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                    Text(
+                        text = parseTimestamp(job.startsAt)?.formatTime() ?: "—",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = client?.name ?: "Client",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (past) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    uk.co.jwgardenservices.crm.ui.clients.shortAddress(client?.address)?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (job.status == "done") {
+                    Text("Done", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}

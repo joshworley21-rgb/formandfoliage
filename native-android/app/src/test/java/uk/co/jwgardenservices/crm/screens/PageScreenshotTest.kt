@@ -1,5 +1,7 @@
 package uk.co.jwgardenservices.crm.screens
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
 import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -178,4 +180,18 @@ class PageScreenshotTest {
     @Test fun rotaDark() = shoot("rota", dark = true) { ScheduleScreen(viewModel, isStaff = false) }
 
     @Test fun billingDark() = shoot("billing", dark = true) { uk.co.jwgardenservices.crm.ui.main.BillingPages(viewModel) }
+
+    @Test fun todayCardMorning() = shoot("today_card", dark = false) {
+        val morning = today.atTime(8, 0).atZone(zone).toInstant()
+        androidx.compose.foundation.layout.Column(Modifier.padding(16.dp)) {
+            uk.co.jwgardenservices.crm.ui.dashboard.TodayCard(
+                jobs = viewModel.state.value.jobs.filter {
+                    uk.co.jwgardenservices.crm.domain.parseTimestamp(it.startsAt)?.atZone(zone)?.toLocalDate() == today
+                },
+                clients = viewModel.state.value.clients,
+                now = morning,
+                onOpenSchedule = {},
+            )
+        }
+    }
 }
