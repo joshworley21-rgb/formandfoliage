@@ -2919,6 +2919,16 @@ class AssistantService : Service() {
 
     /** A price from the supplier price list, or null to let the rest of the pipeline answer. */
     private suspend fun priceAnswer(text: String): String? {
+        // "Find me the best price for laurel hedging": the supplier list and the web together.
+        uk.co.jwgardenservices.crm.data.prices.PriceList.shoppingFor(text)?.let { item ->
+            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
+            val local = if (list.items.isEmpty()) null else uk.co.jwgardenservices.crm.data.prices.PriceList.answer(list, item)
+            val web = if (lowBattery) null else runCatching {
+                freeWeb.shopping(item, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
+            }.getOrNull()
+            val parts = listOfNotNull(local, web)
+            return if (parts.isEmpty()) "I couldn't find prices for $item just now. Check the connection and try again." else parts.joinToString("\n\n")
+        }
         val material = uk.co.jwgardenservices.crm.data.prices.PriceList.materialAsked(text) ?: return null
         val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
         if (list.items.isEmpty()) {

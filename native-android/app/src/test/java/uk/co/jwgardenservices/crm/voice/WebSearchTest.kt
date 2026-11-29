@@ -78,4 +78,16 @@ class WebSearchTest {
         assertFalse(text, text.contains("Home"))
         assertEquals("Pruning wisteria | RHS", WebSearch.pageTitle(page))
     }
+
+    @Test
+    fun shoppingPrefersParagraphsWithPrices() {
+        val page = """
+            <p>Laurel hedging is a fast-growing evergreen screen loved by gardeners across the UK.</p>
+            <p>Cherry laurel 60-80cm, pot grown: £4.99 each, or £4.49 each when you buy 25 or more.</p>
+        """.trimIndent()
+        val text = WebSearch.readable(page, "laurel hedging price", maxChars = 90, prices = true)
+        assertTrue(text, text.contains("£4.99"))
+        assertTrue(WebSearch.hasPrice("from £ 12"))
+        assertFalse(WebSearch.hasPrice("twelve pounds"))
+    }
 }

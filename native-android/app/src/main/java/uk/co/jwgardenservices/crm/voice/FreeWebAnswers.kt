@@ -343,6 +343,60 @@ class FreeWebAnswers(private val context: Context) {
         }
     }
 
+    /**
+     * "Find me the best price for laurel hedging": search UK shops, read the top
+     * pages for prices, and list the cheapest with where they are. Typed chat reads
+     * the pages; a call uses the search summaries. Null when nothing was found.
+     */
+    suspend fun shopping(item: String, deep: Boolean, onStatus: (String) -> Unit = {}): String? = withContext(Dispatchers.IO) {
+        onStatus("Searching shops for $item…")
+        val results = runCatching { search("$item price UK buy") }.getOrDefault(emptyList())
+        if (results.isEmpty()) return@withContext null
+        val sources = mutableListOf<Pair<WebResult, String>>()
+        if (deep) {
+            for (result in results.take(6)) {
+                if (sources.size >= 4) break
+                onStatus("Checking ${result.site}…")
+                val text = runCatching { readPage(result.url) }.getOrNull()
+                    ?.let { WebSearch.readable(it, "$item price", maxChars = 900, prices = true) }
+                    ?.takeIf { WebSearch.hasPrice(it) }
+                    ?: result.snippet.takeIf { WebSearch.hasPrice(it) }
+                if (!text.isNullOrBlank()) sources += result to text
+            }
+        } else {
+            results.filter { WebSearch.hasPrice(it.snippet) }.take(5).forEach { sources += it to it.snippet }
+        }
+        if (sources.isEmpty()) {
+            val sites = results.take(3).joinToString(", ") { it.site }
+            return@withContext "I couldn't read prices for $item online. The top shops were $sites; " +
+                "their prices may only show on the site itself."
+        }
+        onStatus("Comparing prices…")
+        val system = buildString {
+            appendLine("You compare prices for a UK gardener buying \"$item\". Use only the sources below.")
+            appendLine("List up to four of the cheapest options: product and size, price, and the shop's website.")
+            appendLine("Use the prices exactly as written; never invent or estimate one. Mention delivery if a source does.")
+            appendLine(if (deep) "Short lines, cheapest first, then one sentence saying which looks best value." else "One or two spoken sentences, cheapest first, no symbols except £.")
+            sources.forEachIndexed { index, (result, text) ->
+                appendLine()
+                appendLine("Source ${index + 1}: ${result.site} — ${result.title}")
+                appendLine(text)
+            }
+        }
+        val key = AssistantPreferences.openRouterKeyFlow(context).first()
+        val written = (if (key.isNotBlank()) OpenRouterWeb.ask(key, system, "Best price for $item?", maxTokens = if (deep) 350 else 140, timeoutSeconds = if (deep) 30 else 8) else null)
+            ?: if (deep) LocalLlm.generate(context, system, "Best price for $item?", maxTokens = 220, temperature = 0.1, smart = true) else null
+        val tidy = written?.let(ChatBrain::tidy)?.takeIf { it.isNotBlank() }
+        val cited = sources.joinToString(", ") { it.first.site }.let { "Sources: $it" }
+        if (tidy != null) return@withContext if (deep) "$tidy\n\n$cited" else tidy
+        // No model: the first prices as found.
+        val lines = sources.take(3).joinToString("; ") { (result, text) ->
+            val price = Regex("""£\s?[\d,]+(?:\.\d{2})?""").find(text)?.value ?: ""
+            "${result.site} $price".trim()
+        }
+        "Prices I found for $item: $lines."
+    }
+
     /** Instructions plus the sources; only public web text, never business data. */
     private fun sourcesPrompt(sources: List<Pair<WebResult, String>>, spoken: Boolean): String = buildString {
         appendLine("Answer the question using only the sources below, for a UK gardener.")

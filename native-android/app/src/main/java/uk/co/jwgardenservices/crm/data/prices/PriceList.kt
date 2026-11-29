@@ -184,6 +184,27 @@ object PriceList {
         return cleaned.takeIf { words(it).isNotEmpty() }
     }
 
+    private val SHOPPING = listOf(
+        Regex("""^(?:can you |could you |please )?(?:find|get|search|look|check|compare)(?: me| up)?(?: for)?(?: the)? (?:best|cheapest|lowest|good|great|top)? ?(?:price|prices|deal|deals|offer|offers|cost|costs) (?:for|on|of) (.+)$"""),
+        Regex("""^(?:where(?:'s| is)?|who) (?:can i |do i |should i |to |is )?(?:buy|get|sells?|find) (.+?)(?: cheapest| cheaply| for less| cheap)?$"""),
+        Regex("""^(?:what(?:'s| is) )?(?:the )?(?:cheapest|best price for|best deal on|lowest price for) (.+)$"""),
+        Regex("""^(?:find|search|shop) (?:around )?(?:for )?(?:cheap|cheapest) (.+)$"""),
+    )
+
+    /**
+     * The item in "find me the best price for laurel hedging", "where can I buy
+     * bark cheapest", "cheapest railway sleepers": a shopping search across the
+     * web, not just the supplier list. Null otherwise.
+     */
+    fun shoppingFor(text: String): String? {
+        val lower = text.lowercase(Locale.UK).trim().trimEnd('?', '.', '!').replace("’", "'")
+        if (MONEY_WORDS.any { Regex("\\b$it\\b").containsMatchIn(lower) }) return null
+        val item = SHOPPING.firstNotNullOfOrNull { it.find(lower)?.groupValues?.get(1) }?.trim()
+            ?.removeSuffix(" online")?.removeSuffix(" uk")?.removeSuffix(" near me")?.trim()
+            ?: return null
+        return item.takeIf { words(it).isNotEmpty() }
+    }
+
     private val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMMM", Locale.UK)
 
     /** A short spoken/typed answer from [items] for [material], or null when nothing matches. */

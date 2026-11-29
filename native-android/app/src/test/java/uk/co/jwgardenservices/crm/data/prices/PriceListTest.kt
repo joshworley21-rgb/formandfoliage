@@ -97,4 +97,16 @@ class PriceListTest {
         assertEquals(1, changes.size)
         assertEquals(10.0, changes[0].percent, 0.1)
     }
+
+    @Test
+    fun spotsShoppingSearches() {
+        assertEquals("laurel hedging", PriceList.shoppingFor("Find me the best price for laurel hedging"))
+        assertEquals("laurel hedging", PriceList.shoppingFor("find the cheapest price for laurel hedging online"))
+        assertEquals("bark mulch", PriceList.shoppingFor("where can I buy bark mulch cheapest?"))
+        assertEquals("railway sleepers", PriceList.shoppingFor("cheapest railway sleepers"))
+        assertEquals("topsoil", PriceList.shoppingFor("compare prices for topsoil"))
+        assertNull(PriceList.shoppingFor("how much are sleepers"))
+        assertNull(PriceList.shoppingFor("find me the best price to charge Mrs Smith"))
+        assertNull(PriceList.shoppingFor("book Smith in for Tuesday"))
+    }
 }

@@ -92,7 +92,7 @@ object WebSearch {
      * [maxChars]. Menus, cookie notices and scripts are dropped; paragraphs
      * sharing the most words with the question are kept.
      */
-    fun readable(html: String, question: String, maxChars: Int = 1_200): String {
+    fun readable(html: String, question: String, maxChars: Int = 1_200, prices: Boolean = false): String {
         val body = DROP_BLOCKS.replace(html, " ")
         val blocks = TEXT_BLOCK.findAll(body)
             .map { clean(it.groupValues[2]).replace(Regex("""\[\s*(?:\d+|citation needed)\s*]"""), "").replace(Regex(" {2,}"), " ").trim() }
@@ -103,7 +103,9 @@ object WebSearch {
         val wanted = MemoryRecall.words(question)
         val scored = blocks.mapIndexed { index, text ->
             val words = MemoryRecall.words(text)
-            Triple(index, text, words.count { it in wanted })
+            // For shopping, a paragraph with a price in it is worth more than one without.
+            val bonus = if (prices && PRICE.containsMatchIn(text)) 3 else 0
+            Triple(index, text, words.count { it in wanted } + bonus)
         }
         val picked = mutableListOf<Triple<Int, String, Int>>()
         var used = 0
@@ -115,6 +117,11 @@ object WebSearch {
         }
         return picked.sortedBy { it.first }.joinToString("\n") { it.second }.take(maxChars + 200)
     }
+
+    private val PRICE = Regex("""£\s?\d""")
+
+    /** True when [text] mentions a price in pounds. */
+    fun hasPrice(text: String): Boolean = PRICE.containsMatchIn(text)
 
     fun pageTitle(html: String): String = TITLE.find(html)?.groupValues?.get(1)?.let(::clean).orEmpty()
 
