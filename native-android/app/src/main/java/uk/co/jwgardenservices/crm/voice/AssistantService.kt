@@ -138,6 +138,14 @@ class AssistantService : Service() {
     /** The last real command, replayed by "same again" / "the usual". */
     private var lastCommand: String? = null
 
+    /** When the owner last talked over a reply, for "stop" / "go on" just after. */
+    @Volatile
+    private var lastBargeAt = 0L
+
+    /** One goodbye nudge per call at most, and the one awaiting yes or no. */
+    private var nudgedThisCall = false
+    private var pendingNudge: GoodbyeNudge.Nudge? = null
+
     /** True while a call is connected (mic on, or just paused between tabs). */
     private val _callActive = MutableStateFlow(false)
     val callActive: StateFlow<Boolean> = _callActive.asStateFlow()
@@ -287,7 +295,10 @@ class AssistantService : Service() {
             CrashLog.note(this, TAG, "barge-in; stopping playback")
             // Only a real interruption of the voice counts — a barge while
             // the line is merely open is normal turn-taking.
-            if (_speaking.value) AssistantMemory.wasInterrupted = true
+            if (_speaking.value) {
+                AssistantMemory.wasInterrupted = true
+                lastBargeAt = android.os.SystemClock.elapsedRealtime()
+            }
             speaker.stopPlayback()
             cloudVoice?.stop()
         }
@@ -594,6 +605,8 @@ class AssistantService : Service() {
         speed: Float,
         preferredGreeting: String = VoiceLines.pickup(),
     ) {
+        nudgedThisCall = false
+        pendingNudge = null
         if (!_callActive.value) {
             ringback.stop()
             _dialling.value = false
@@ -1808,6 +1821,47 @@ class AssistantService : Service() {
                 }
                 return@collect
             }
+            // The answer to a goodbye nudge ("Want me to send a reminder?").
+            pendingNudge?.let { nudge ->
+                pendingNudge = null
+                when (ConfirmationGate.interpret(heard)) {
+                    ConfirmationGate.Answer.Yes -> {
+                        actOnNudge(nudge)
+                        return@collect
+                    }
+                    ConfirmationGate.Answer.No -> {
+                        sayAndEnd(VoiceLines.pick("No worries.", "Fair enough.", "Righto.") + " " + VoiceLines.signOff())
+                        return@collect
+                    }
+                    // Anything else is a fresh command; the nudge is dropped.
+                    ConfirmationGate.Answer.Other -> Unit
+                }
+            }
+            // Straight after being talked over: "stop" / "got it" means hush,
+            // "go on" means pick up where it left off. Never while a question
+            // is waiting, where "ok" is a real yes and "stop" a real no.
+            val answerWaiting = actions.wrapUpActive() || actions.sendPending() ||
+                actions.chasePending() || actions.clarificationPending() ||
+                actions.readAllPending() || actions.confirmPending() || actions.hasPending()
+            val justInterrupted = android.os.SystemClock.elapsedRealtime() - lastBargeAt < BARGE_FOLLOW_UP_MS
+            if (!answerWaiting) {
+                when (Interruption.classify(heard, justInterrupted, answerWaiting)) {
+                    Interruption.Kind.Hush -> {
+                        AssistantMemory.wasInterrupted = false
+                        lastBargeAt = 0L
+                        say(VoiceLines.pick("Sure.", "Okay.", "No problem."))
+                        return@collect
+                    }
+                    Interruption.Kind.Resume -> {
+                        AssistantMemory.wasInterrupted = false
+                        lastBargeAt = 0L
+                        val last = AssistantMemory.lastSpokenReply
+                        if (!last.isNullOrBlank()) say(VoiceLines.pick("Sorry — ", "As I was saying — ", "Yeah — ") + last)
+                        return@collect
+                    }
+                    null -> Unit
+                }
+            }
             if (waitRequested(heard)) {
                 say("No rush — take your time.")
                 return@collect
@@ -1832,7 +1886,24 @@ class AssistantService : Service() {
                 actions.chasePending() || actions.clarificationPending() ||
                 actions.readAllPending() || actions.confirmPending() || actions.hasPending()
             if (!pendingAnswer && endConversationRequested(heard)) {
-                if (chatTurn && !_callActive.value) say(VoiceLines.signOff()) else sayAndEnd(VoiceLines.signOff())
+                if (chatTurn && !_callActive.value) {
+                    say(VoiceLines.signOff())
+                    return@collect
+                }
+                // Catch them at the door with one thing that matters, once.
+                val nudge = if (!nudgedThisCall) {
+                    nudgedThisCall = true
+                    withTimeoutOrNull(800) { runCatching { goodbyeNudge() }.getOrNull() }
+                } else {
+                    null
+                }
+                if (nudge != null) {
+                    pendingNudge = nudge
+                    CrashLog.note(this, TAG, "goodbye nudge: ${nudge::class.simpleName}")
+                    say(nudge.line)
+                } else {
+                    sayAndEnd(VoiceLines.signOff())
+                }
                 return@collect
             }
             if (!pendingAnswer && SpeechNormalizer.isNoise(heard)) {
@@ -3030,6 +3101,32 @@ class AssistantService : Service() {
         }
     }
 
+    private suspend fun goodbyeNudge(): GoodbyeNudge.Nudge? {
+        val repository = ServiceLocator.crmRepository
+        return GoodbyeNudge.pick(
+            jobs = repository.observeJobs().first(),
+            invoices = repository.observeInvoices().first(),
+            clients = repository.observeClients().first(),
+            now = java.time.Instant.now(),
+        )
+    }
+
+    /** They said yes at the door: do it, then let them go (or start the run-through). */
+    private suspend fun actOnNudge(nudge: GoodbyeNudge.Nudge) {
+        when (nudge) {
+            is GoodbyeNudge.Nudge.Unmarked -> sayAnswer(actions.startWrapUp())
+            is GoodbyeNudge.Nudge.Overdue -> {
+                val result = sendInvoiceByVoice(nudge.invoiceId, nudge.reminderMessage)
+                val sent = result.startsWith("Sent to")
+                CrashLog.note(this, TAG, "nudge reminder: ${result.take(60)}")
+                sayAndEnd(
+                    (if (sent) "Reminder sent to ${result.removePrefix("Sent to ").trimEnd('.')}." else result) +
+                        " " + VoiceLines.signOff(),
+                )
+            }
+        }
+    }
+
     /** "That's three today", "Last one today", from what is now on the books. */
     private suspend fun workReaction(): String? {
         val repository = ServiceLocator.crmRepository
@@ -3372,6 +3469,9 @@ class AssistantService : Service() {
         const val CHAT_TIMEOUT_MS = 120_000L
         /** A call with no words for this long is ended to save the battery. */
         const val IDLE_CALL_END_MS = 10 * 60_000L
+
+        /** How long after a barge-in "stop" or "go on" still refers to it. */
+        const val BARGE_FOLLOW_UP_MS = 8_000L
         const val ACTION_CHAT_KEEPALIVE = "uk.co.jwgardenservices.crm.CHAT_KEEPALIVE"
         private val BUSINESS_WORDS = listOf(
             "invoice", "invoices", "owe", "owed", "owes", "owing", "paid", "pay", "bill", "billed", "quote", "quotes",
