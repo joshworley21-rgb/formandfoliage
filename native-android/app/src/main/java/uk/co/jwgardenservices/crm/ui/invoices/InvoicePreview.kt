@@ -123,7 +123,10 @@ object InvoicePreview {
 fun InvoicePdfPreviewDialog(
     pages: List<Bitmap>,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
+    onConfirm: (() -> Unit)?,
+    title: String = "Invoice preview",
+    note: String = "Exactly as it will be made. The number is given when you create the draft.",
+    confirmLabel: String = "Create draft",
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
@@ -132,12 +135,12 @@ fun InvoicePdfPreviewDialog(
                 .background(MaterialTheme.colorScheme.surface),
         ) {
             Text(
-                text = "Invoice preview",
+                text = title,
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(start = 20.dp, top = 20.dp, end = 20.dp),
             )
             Text(
-                text = "Exactly as it will be made. The number is given when you create the draft.",
+                text = note,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
@@ -164,8 +167,8 @@ fun InvoicePdfPreviewDialog(
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onDismiss) { Text("Back") }
-                Button(onClick = onConfirm) { Text("Create draft") }
+                TextButton(onClick = onDismiss) { Text(if (onConfirm == null) "Close" else "Back") }
+                if (onConfirm != null) Button(onClick = onConfirm) { Text(confirmLabel) }
             }
         }
     }

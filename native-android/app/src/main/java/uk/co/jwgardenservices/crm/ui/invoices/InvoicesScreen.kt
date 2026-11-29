@@ -119,6 +119,26 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 
+    var previewing by remember { mutableStateOf<Pair<Invoice, List<android.graphics.Bitmap>>?>(null) }
+    fun previewPdf(invoice: Invoice) {
+        scope.launch {
+            busyId = invoice.id
+            try {
+                val client = state.clients.find { it.id == invoice.clientId }
+                    ?: error("This invoice's client is missing")
+                val items = viewModel.invoiceItems(invoice.id)
+                val pages = withContext(Dispatchers.IO) {
+                    InvoicePreview.render(InvoicePdf.build(context, invoice, client, items, state.settings))
+                }
+                previewing = invoice to pages
+            } catch (error: Exception) {
+                toast(error.message ?: "Could not build the PDF")
+            } finally {
+                busyId = null
+            }
+        }
+    }
+
     fun sharePdf(invoice: Invoice) {
         scope.launch {
             busyId = invoice.id
@@ -189,6 +209,29 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
             }
         }
     }
+
+    previewing?.let { (invoice, pages) ->
+        InvoicePdfPreviewDialog(
+            pages = pages,
+            title = "${invoice.number} · ${clientNames[invoice.clientId] ?: "Client"}",
+            note = if (invoice.status == "draft") {
+                "This is the PDF that will be sent. Edit the draft first if anything needs changing."
+            } else {
+                "This is the PDF as sent."
+            },
+            confirmLabel = "Send",
+            onDismiss = { previewing = null },
+            onConfirm = if (invoice.status == "draft") {
+                {
+                    previewing = null
+                    send(invoice)
+                }
+            } else {
+                null
+            },
+        )
+    }
+
 
     fun markPaid(invoice: Invoice) {
         scope.launch {
@@ -325,6 +368,7 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                     historyId = if (historyId == invoice.id) null else invoice.id
                 },
                 onPdf = { sharePdf(invoice) },
+                onPreview = { previewPdf(invoice) },
                 onWhatsApp = { shareViaWhatsApp(invoice) },
                 onSend = { send(invoice) },
                 onPaid = { markPaid(invoice) },
@@ -510,6 +554,7 @@ internal fun InvoiceCard(
     onPdf: () -> Unit,
     onWhatsApp: () -> Unit,
     onSend: () -> Unit,
+    onPreview: () -> Unit = {},
     onPaid: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -633,16 +678,28 @@ internal fun InvoiceCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // Three in a row, with tighter padding so "WhatsApp" does not wrap.
+                val compact = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                OutlinedButton(
+                    onClick = onPreview,
+                    enabled = !busy,
+                    contentPadding = compact,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Preview", maxLines = 1, softWrap = false)
+                }
                 OutlinedButton(
                     onClick = onPdf,
                     enabled = !busy,
+                    contentPadding = compact,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Share PDF", maxLines = 1, softWrap = false)
+                    Text("Share", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = onWhatsApp,
                     enabled = !busy,
+                    contentPadding = compact,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("WhatsApp", maxLines = 1, softWrap = false)
