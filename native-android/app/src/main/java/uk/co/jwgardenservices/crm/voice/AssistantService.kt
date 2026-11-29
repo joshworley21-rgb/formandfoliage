@@ -2764,6 +2764,10 @@ class AssistantService : Service() {
         if (!looksLikeQuestion(text)) return false
         val lower = text.lowercase()
         if (BUSINESS_WORDS.any { Regex("\\b$it\\b").containsMatchIn(lower) }) return false
+        // A request to the assistant, not a question about the world: "can you add a note…".
+        if (Regex("^(can|could|will|would) you\\b").containsMatchIn(lower) &&
+            !Regex("^(can|could) you (grow|plant|prune|cut|move|split|feed|mow|sow|transplant|use|put)\\b").containsMatchIn(lower)
+        ) return false
         // About the owner's own past work: "when did I last…", "have I ever…".
         if (Regex("\\b(did i|have i|did we|have we|i've|we've|when was|how often)\\b").containsMatchIn(lower)) return false
         val names = runCatching {
