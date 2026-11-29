@@ -117,6 +117,7 @@ import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
 private enum class BusinessTab(val label: String, val subtitle: String) {
     Overview("Overview", "Costs, profit and the next useful move."),
     Costs("Costs", "Vehicles, fuel, insurance, tools."),
+    Prices("Prices", "Supplier prices, checked monthly."),
     Coach("Coach", "What needs attention, what is an opportunity."),
 }
 
@@ -248,6 +249,7 @@ fun BusinessRunningScreen(
                         },
                     )
                     BusinessTab.Coach -> Unit
+                    BusinessTab.Prices -> Unit
                 }
             },
         )
@@ -305,7 +307,6 @@ fun BusinessRunningScreen(
                         onOpenCoach = { tab = BusinessTab.Coach },
                     )
                 }
-                item { PriceListCard() }
             }
             }
             BusinessTab.Costs -> RunningCostsTab(
@@ -326,6 +327,13 @@ fun BusinessRunningScreen(
                 onDelete = { cost -> pendingDelete = cost },
                 modifier = Modifier.weight(1f),
             )
+            BusinessTab.Prices -> LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = listPadding,
+                verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
+            ) {
+                item { PriceListCard() }
+            }
             BusinessTab.Coach -> BusinessCoachTab(
                 score = score,
                 scoreParts = scoreParts,

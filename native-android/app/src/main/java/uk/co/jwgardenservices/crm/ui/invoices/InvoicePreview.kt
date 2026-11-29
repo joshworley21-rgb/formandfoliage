@@ -127,6 +127,7 @@ fun InvoicePdfPreviewDialog(
     title: String = "Invoice preview",
     note: String = "Exactly as it will be made. The number is given when you create the draft.",
     confirmLabel: String = "Create draft",
+    dismissLabel: String? = null,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
@@ -167,7 +168,7 @@ fun InvoicePdfPreviewDialog(
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onDismiss) { Text(if (onConfirm == null) "Close" else "Back") }
+                TextButton(onClick = onDismiss) { Text(dismissLabel ?: if (onConfirm == null) "Close" else "Back") }
                 if (onConfirm != null) Button(onClick = onConfirm) { Text(confirmLabel) }
             }
         }

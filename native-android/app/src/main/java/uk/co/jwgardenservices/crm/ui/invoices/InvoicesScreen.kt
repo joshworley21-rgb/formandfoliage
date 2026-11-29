@@ -120,6 +120,7 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
     }
 
     var previewing by remember { mutableStateOf<Pair<Invoice, List<android.graphics.Bitmap>>?>(null) }
+    var sendQueue by remember { mutableStateOf<List<Invoice>>(emptyList()) }
     fun previewPdf(invoice: Invoice) {
         scope.launch {
             busyId = invoice.id
@@ -210,21 +211,32 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
         }
     }
 
+    // "Send all drafts": each draft's PDF in turn, to send or skip.
+    fun nextInQueue() {
+        val rest = sendQueue.drop(1)
+        sendQueue = rest
+        previewing = null
+        if (rest.isEmpty()) toast("That's all the drafts") else previewPdf(rest.first())
+    }
+
     previewing?.let { (invoice, pages) ->
+        val queued = sendQueue.firstOrNull()?.id == invoice.id
         InvoicePdfPreviewDialog(
             pages = pages,
-            title = "${invoice.number} · ${clientNames[invoice.clientId] ?: "Client"}",
+            title = "${invoice.number} · ${clientNames[invoice.clientId] ?: "Client"}" +
+                if (queued) "  (${sendQueue.size} left)" else "",
             note = if (invoice.status == "draft") {
                 "This is the PDF that will be sent. Edit the draft first if anything needs changing."
             } else {
                 "This is the PDF as sent."
             },
             confirmLabel = "Send",
-            onDismiss = { previewing = null },
+            dismissLabel = if (queued) "Skip" else null,
+            onDismiss = { if (queued) nextInQueue() else previewing = null },
             onConfirm = if (invoice.status == "draft") {
                 {
-                    previewing = null
                     send(invoice)
+                    if (queued) nextInQueue() else previewing = null
                 }
             } else {
                 null
@@ -331,6 +343,20 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                     }
                 },
             )
+        }
+
+        val drafts = invoices.filter { it.status == "draft" && !it.id.startsWith("local-") }
+        if (drafts.size >= 2) {
+            item {
+                Button(
+                    onClick = {
+                        sendQueue = drafts
+                        previewPdf(drafts.first())
+                    },
+                    enabled = busyId == null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Check and send all ${drafts.size} drafts") }
+            }
         }
 
         if (invoices.isEmpty()) {
