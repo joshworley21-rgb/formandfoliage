@@ -50,7 +50,7 @@ object InvoicePdf {
         var canvas = page.canvas
         var y = MARGIN
 
-        val title = paint(20f, Typeface.BOLD, dark)
+        val title = paint(17f, Typeface.BOLD, dark)
         val heading = paint(13f, Typeface.BOLD, dark)
         val label = paint(8.5f, Typeface.BOLD, primary)
         val body = paint(9.5f, Typeface.NORMAL, dark)
@@ -86,17 +86,18 @@ object InvoicePdf {
         }
 
         // ---- Business header -------------------------------------------------
-        // The uploaded mark, if this business has one. Drawn above the name in
-        // a box that never grows taller than two name lines, so a wide logo
-        // cannot push the invoice table off the page.
-        val logo = uk.co.jwgardenservices.crm.core.Branding.load(context)
+        // The uploaded mark, if this business has one, above the name: trimmed of
+        // blank border and scaled to its box, which is capped so a tall or wide
+        // logo cannot push the invoice table off the page.
+        val logo = uk.co.jwgardenservices.crm.core.Branding.load(context)?.let(::trimMargins)
         if (logo != null) {
-            val maxWidth = 150f
-            val maxHeight = 54f
+            // Big enough to be the first thing seen; capped so a wide logo still
+            // leaves the invoice number its side of the page.
+            val maxWidth = 210f
+            val maxHeight = 80f
             val scale = minOf(
                 maxWidth / logo.width,
                 maxHeight / logo.height,
-                1f,
             )
             val width = logo.width * scale
             val height = logo.height * scale
@@ -108,8 +109,8 @@ object InvoicePdf {
             )
             y += height + 12f
         }
-        canvas.drawText(businessName, MARGIN, y + 16f, title)
-        y += 30f
+        canvas.drawText(businessName, MARGIN, y + 14f, title)
+        y += 27f
         val businessLines = buildList {
             settings?.address?.split("\n")?.forEach { add(it) }
             settings?.phone?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -258,6 +259,39 @@ object InvoicePdf {
         typeface = Typeface.create(Typeface.SANS_SERIF, style)
         if (mono) fontFeatureSettings = "tnum"
         this.color = color
+    }
+
+    /**
+     * The logo without the blank border many logo files carry (transparent or
+     * near-white), so the mark itself, not its padding, fills the space.
+     */
+    internal fun trimMargins(source: android.graphics.Bitmap): android.graphics.Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w < 3 || h < 3) return source
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        fun blank(p: Int): Boolean {
+            val a = (p ushr 24) and 0xFF
+            if (a < 16) return true
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            return r > 245 && g > 245 && b > 245
+        }
+        var top = 0
+        var bottom = h - 1
+        var left = 0
+        var rightEdge = w - 1
+        while (top < bottom && (0 until w).all { blank(pixels[top * w + it]) }) top++
+        while (bottom > top && (0 until w).all { blank(pixels[bottom * w + it]) }) bottom--
+        while (left < rightEdge && (top..bottom).all { blank(pixels[it * w + left]) }) left++
+        while (rightEdge > left && (top..bottom).all { blank(pixels[it * w + rightEdge]) }) rightEdge--
+        // Nothing to trim, or nothing left: draw it as it is.
+        if ((top == 0 && left == 0 && bottom == h - 1 && rightEdge == w - 1) || rightEdge - left < 2 || bottom - top < 2) {
+            return source
+        }
+        return android.graphics.Bitmap.createBitmap(source, left, top, rightEdge - left + 1, bottom - top + 1)
     }
 
     private fun drawRight(canvas: Canvas, text: String, rightX: Float, y: Float, paint: Paint) {
