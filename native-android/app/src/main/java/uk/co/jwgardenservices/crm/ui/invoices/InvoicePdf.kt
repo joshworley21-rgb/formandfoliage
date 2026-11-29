@@ -22,7 +22,7 @@ import uk.co.jwgardenservices.crm.domain.parseDate
  * The native counterpart of the web app's jsPDF invoice.
  *
  * A4 at 72 points per inch, drawn with the platform PdfDocument so no third
- * party renderer or server is involved. Figures use a monospace face and are
+ * party renderer or server is involved. Figures use fixed-width digits and are
  * right-aligned so a £280 can never hide beside a £28.
  */
 object InvoicePdf {
@@ -246,9 +246,11 @@ object InvoicePdf {
     ): Paint = Paint().apply {
         isAntiAlias = true
         textSize = size
-        typeface = (if (mono) Typeface.MONOSPACE else Typeface.SANS_SERIF).let {
-            Typeface.create(it, style)
-        }
+        // Figures in the same face as the rest of the invoice, with fixed-width
+        // digits so the columns still line up: the old typewriter face for money
+        // beside a bold sans total read as two different documents.
+        typeface = Typeface.create(Typeface.SANS_SERIF, style)
+        if (mono) fontFeatureSettings = "tnum"
         this.color = color
     }
 

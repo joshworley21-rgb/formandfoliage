@@ -40,6 +40,18 @@ export type InvoiceLine = {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
+ * Notes older versions of the phone app saved as a visit's description to say
+ * how it was logged. They are not the work, so a customer never sees them.
+ */
+const LOGGING_NOTES = new Set(["completed by voice", "filled in by voice", "logged by voice"]);
+
+/** The visit's description as work to print, or "" for none or a logging note. */
+export function workDescription(description: string | null): string {
+  const text = description?.trim() ?? "";
+  return LOGGING_NOTES.has(text.toLowerCase()) ? "" : text;
+}
+
+/**
  * The lines one visit becomes: labour, and materials when there were any.
  *
  * `fixedPrice` clients are billed a price for the day rather than by the hour,
@@ -72,7 +84,7 @@ export function linesForVisit(
       visit_id: visit.id,
       item_date: visit.visit_date,
       description:
-        visit.description?.trim() ||
+        workDescription(visit.description) ||
         (opts.fixedPrice ? "Garden maintenance visit" : "Garden maintenance"),
       quantity: rateExplainsIt ? hours : 1,
       unit_price: rateExplainsIt ? rate : labour,

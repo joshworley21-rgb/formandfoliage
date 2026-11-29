@@ -840,7 +840,7 @@ class VoiceActionRunner(
             // The shorthand the owner said ("maintenance", "hedge") becomes
             // the website's own line-item wording for the visit, the invoice
             // PDF and the client email; the spoken reply stays short.
-            description = TradeTerms.lineItemFor(source) ?: "Logged by voice",
+            description = TradeTerms.lineItemFor(source),
             amount = round2(
                 priceVisit(
                     BillingSource(client.billingMode, client.hourlyRate, client.fixedPrice),
@@ -1115,7 +1115,7 @@ class VoiceActionRunner(
                     visitDate = today.toString(),
                     hours = hours,
                     materialsCost = 0.0,
-                    description = "Completed by voice",
+                    description = null, // how it was logged is not the customer's business
                     amount = amount,
                     completesJobId = job.id,
                     jobOutcome = "done",
@@ -1583,7 +1583,7 @@ class VoiceActionRunner(
                         visitDate = day.toString(),
                         hours = logged,
                         materialsCost = 0.0,
-                        description = "Filled in by voice",
+                        description = null, // how it was logged is not the customer's business
                         amount = round2(priceVisit(source, logged, 0.0)),
                         completesJobId = job.id,
                         jobOutcome = "done",

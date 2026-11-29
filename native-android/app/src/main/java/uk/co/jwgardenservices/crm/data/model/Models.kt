@@ -245,7 +245,8 @@ data class NewInvoiceInput(
     val retainerAmount: Double = 0.0,
     val notes: String? = null,
     val dueDate: String? = null,
-    val dueInDays: Int = 14,
+    /** Null: taken from the payment terms in Settings ("within 7 days"), else 14. */
+    val dueInDays: Int? = null,
 )
 
 @Serializable

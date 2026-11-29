@@ -46,7 +46,7 @@ object InvoicePreview {
 
     const val NUMBER = "PREVIEW"
 
-    fun build(context: Context, client: Client, visits: List<Visit>, settings: Settings?, dueInDays: Int = 14): File {
+    fun build(context: Context, client: Client, visits: List<Visit>, settings: Settings?, dueInDays: Int? = null): File {
         val rows = visits.filter { !it.billed && !it.missed }.sortedBy { it.visitDate }
         val lines = InvoiceLines.groupLines(
             rows.flatMap { visit ->
@@ -75,7 +75,9 @@ object InvoicePreview {
             clientId = client.id,
             number = NUMBER,
             issueDate = today.toString(),
-            dueDate = today.plusDays(dueInDays.toLong()).toString(),
+            dueDate = today.plusDays(
+                (dueInDays ?: InvoiceLines.dueDaysFromTerms(settings?.paymentTerms) ?: 14).toLong(),
+            ).toString(),
             periodStart = rows.firstOrNull()?.visitDate,
             periodEnd = rows.lastOrNull()?.visitDate,
             subtotal = subtotal,

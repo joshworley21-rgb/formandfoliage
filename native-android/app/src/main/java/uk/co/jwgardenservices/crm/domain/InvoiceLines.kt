@@ -33,6 +33,23 @@ object InvoiceLines {
         val grouped: Boolean,
     )
 
+    /**
+     * Notes older versions of the app saved as a visit's description to say how
+     * it was logged ("Completed by voice"). They are not work, so they never
+     * reach a customer's invoice.
+     */
+    val LOGGING_NOTES = setOf("completed by voice", "filled in by voice", "logged by voice")
+
+    fun isLoggingNote(text: String): Boolean = text.trim().lowercase() in LOGGING_NOTES
+
+    /** "Payment due within 7 days" → 7, "on receipt" → 0; null when the terms don't say. */
+    fun dueDaysFromTerms(terms: String?): Int? {
+        val lower = terms?.lowercase() ?: return null
+        Regex("""(\d{1,3})\s*days?""").find(lower)?.let { return it.groupValues[1].toInt() }
+        if (listOf("on receipt", "upon receipt", "immediately", "on completion").any { it in lower }) return 0
+        return null
+    }
+
     fun linesForVisit(visit: VisitIn, fixedPrice: Boolean, hourlyRate: Double): List<Line> {
         val materials = maxOf(0.0, visit.materialsCost)
         val labour = round2(visit.amount - materials)
@@ -42,7 +59,7 @@ object InvoiceLines {
             Line(
                 visitId = visit.id,
                 itemDate = visit.visitDate,
-                description = visit.description?.trim()?.takeIf { it.isNotEmpty() }
+                description = visit.description?.trim()?.takeIf { it.isNotEmpty() && !isLoggingNote(it) }
                     ?: if (fixedPrice) "Garden maintenance visit" else "Garden maintenance",
                 quantity = if (rateExplainsIt) hours else 1.0,
                 unitPrice = if (rateExplainsIt) hourlyRate else labour,

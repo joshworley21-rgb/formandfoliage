@@ -431,6 +431,7 @@ class CrmViewModel(
         if (!result.offline) {
             runCatching { repository.reconcileLocalInvoices() }
             runCatching { repository.reconcileLocalQuotes() }
+            runCatching { repository.clearLoggingNotes() }
         }
     }
 

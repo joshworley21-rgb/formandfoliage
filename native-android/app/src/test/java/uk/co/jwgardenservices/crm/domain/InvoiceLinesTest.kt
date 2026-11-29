@@ -65,4 +65,25 @@ class InvoiceLinesTest {
         assertEquals("5 Aug, 2 Sep", InvoiceLines.datesLabel(listOf("2026-09-02", "2026-08-05")))
         assertEquals("1 Jan to 1 Dec", InvoiceLines.datesLabel((1..12).map { "2026-%02d-01".format(it) }))
     }
+
+    @Test
+    fun loggingNotesNeverReachTheInvoice() {
+        val visits = listOf("2026-11-05", "2026-11-12", "2026-11-19", "2026-11-26").mapIndexed { i, d ->
+            visit(id = "v$i", date = d, hours = 8.0, amount = 270.0,
+                description = listOf(null, "Completed by voice", "Filled in by voice", "Completed by voice")[i])
+        }
+        val lines = InvoiceLines.groupLines(visits.flatMap { InvoiceLines.linesForVisit(it, true, 0.0) })
+        assertEquals(1, lines.size)
+        assertEquals("Garden maintenance visit — 4 visits: 5, 12, 19, 26 Nov", lines[0].description)
+        assertEquals(1080.0, lines[0].amount, 0.0)
+    }
+
+    @Test
+    fun dueDaysFollowThePaymentTerms() {
+        assertEquals(7, InvoiceLines.dueDaysFromTerms("Payment due within 7 days."))
+        assertEquals(30, InvoiceLines.dueDaysFromTerms("30 days net"))
+        assertEquals(0, InvoiceLines.dueDaysFromTerms("Due on receipt"))
+        assertEquals(null, InvoiceLines.dueDaysFromTerms("Bank transfer please"))
+        assertEquals(null, InvoiceLines.dueDaysFromTerms(null))
+    }
 }

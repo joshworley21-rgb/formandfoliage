@@ -113,7 +113,7 @@ suspend fun CrmRepository.createLocalInvoice(
     val total = subtotal + vat
     val issued = LocalDate.now()
     val due = input.dueDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        ?: issued.plusDays(input.dueInDays.toLong())
+        ?: issued.plusDays(dueDaysFor(input, settings).toLong())
     val prefix = settings?.invoicePrefix ?: "DRAFT-"
     val number = "${prefix}DRAFT-${System.currentTimeMillis() % 1_000_000}"
     val invoice = Invoice(
@@ -201,6 +201,14 @@ suspend fun CrmRepository.reconcileLocalInvoices(): Int {
     return promoted
 }
 
+/**
+ * Days until an invoice is due: what was asked for, else what the payment terms
+ * printed on the invoice say, so "Payment due within 7 days" is never printed
+ * above a due date a fortnight away.
+ */
+internal fun dueDaysFor(input: NewInvoiceInput, settings: Settings?): Int =
+    input.dueInDays ?: uk.co.jwgardenservices.crm.domain.InvoiceLines.dueDaysFromTerms(settings?.paymentTerms) ?: 14
+
 suspend fun CrmRepository.createInvoice(input: NewInvoiceInput): CreateInvoiceResult {
         val body = buildJsonObject {
             put("clientId", input.clientId)
@@ -209,7 +217,7 @@ suspend fun CrmRepository.createInvoice(input: NewInvoiceInput): CreateInvoiceRe
             put("retainerAmount", input.retainerAmount)
             input.notes?.let { put("notes", it) }
             input.dueDate?.let { put("dueDate", it) }
-            put("dueInDays", input.dueInDays)
+            put("dueInDays", dueDaysFor(input, settings.get()))
         }
         val result = OfflineJson.decodeFromString<CreateInvoiceResult>(
             invokeFunction("create-invoice", body),
@@ -868,3 +876,36 @@ suspend fun CrmRepository.removeMember(id: String) {
 internal suspend fun CrmRepository.workspaceOwnerId(): String =
         client.postgrest.rpc("my_workspace").decodeList<WorkspaceRow>().firstOrNull()?.ownerId
             ?: userId()
+
+
+/**
+ * Clears the "Completed by voice" style notes older versions saved as a visit's
+ * description, from visits not yet on a sent invoice, so they stop printing on
+ * invoices. Runs after a sync; does nothing once they are gone.
+ */
+suspend fun CrmRepository.clearLoggingNotes(): Int {
+    var cleared = 0
+    for (visit in observeVisits().first()) {
+        val note = visit.description ?: continue
+        if (!uk.co.jwgardenservices.crm.domain.InvoiceLines.isLoggingNote(note)) continue
+        val invoiceStatus = visit.invoiceId?.let { invoices.findById(it)?.status }
+        if (visit.billed && invoiceStatus != "draft") continue
+        runCatching {
+            saveVisit(
+                VisitDraft(
+                    id = visit.id,
+                    clientId = visit.clientId,
+                    visitDate = visit.visitDate,
+                    hours = visit.hours,
+                    materialsCost = visit.materialsCost,
+                    materialsNote = visit.materialsNote,
+                    description = null,
+                    amount = visit.amount,
+                    missed = visit.missed,
+                ),
+            )
+            cleared++
+        }
+    }
+    return cleared
+}
