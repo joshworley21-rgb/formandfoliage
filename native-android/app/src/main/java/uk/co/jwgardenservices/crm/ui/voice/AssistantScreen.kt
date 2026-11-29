@@ -138,7 +138,7 @@ fun AssistantScreen(onOpenSettings: (() -> Unit)? = null) {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 val bound = (binder as? AssistantService.LocalBinder)?.service() ?: return
                 service = bound
-                if (bound.callActive.value) bound.ensureListening() else bound.warmChat()
+                if (bound.callActive.value) bound.ensureListening()
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
@@ -395,7 +395,12 @@ fun AssistantScreen(onOpenSettings: (() -> Unit)? = null) {
         ) {
             TextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = {
+                    // Load the clever model once typing starts, not every time the page
+                    // is glanced at: typing a question covers most of the load.
+                    if (draft.isEmpty() && it.isNotEmpty()) service?.warmChat()
+                    draft = it
+                },
                 placeholder = { Text("Message Secretary…") },
                 maxLines = 4,
                 colors = TextFieldDefaults.colors(

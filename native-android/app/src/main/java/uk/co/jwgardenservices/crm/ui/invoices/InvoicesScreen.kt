@@ -185,6 +185,14 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
     }
 
     fun send(invoice: Invoice) {
+        // No signal: queue it, and it emails itself when the phone is back online.
+        if (!invoice.id.startsWith("local-") &&
+            !uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.online(context)
+        ) {
+            uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id)
+            toast("No signal: ${invoice.number} will send itself when you're back online")
+            return
+        }
         scope.launch {
             busyId = invoice.id
             try {
@@ -203,6 +211,10 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 } else {
                     toast(result.reason ?: "Email is not set up yet")
                 }
+            } catch (error: java.io.IOException) {
+                // The connection dropped mid-send: try again by itself later.
+                uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id)
+                toast("Signal dropped: ${invoice.number} will send itself when you're back online")
             } catch (error: Exception) {
                 toast(error.message ?: "Could not send the invoice")
             } finally {

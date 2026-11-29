@@ -88,11 +88,11 @@ private fun progressOf(item: RecommendedSetup.Item): Float? = when (item) {
 fun RecommendedSetupCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Re-check what is installed every couple of seconds while the card is up.
+    // Re-check what is installed while the card is up, every few seconds.
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(2_000)
+            delay(5_000)
             tick++
         }
     }

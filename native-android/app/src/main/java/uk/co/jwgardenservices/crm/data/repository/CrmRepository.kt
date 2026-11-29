@@ -327,18 +327,32 @@ class CrmRepository(
             // sync round-trip.
             if (outbox.pendingCount() > 0) return@withTransaction
 
+            // Drafts made with no signal exist only here until they are promoted
+            // through the server; a refresh must not wipe them first.
+            val localInvoices = invoices.localOnly()
+            val localInvoiceLines = localInvoices.flatMap { invoiceLines.forInvoice(it.id) }
+            val localQuotes = quotes.localOnly()
+            val localQuoteLines = localQuotes.flatMap { quoteLines.forQuote(it.id) }
+            val localVisitBilling = localInvoices.map { it.id }.toSet()
+            val stillBilledLocally = visits.allNow().filter { it.invoiceId in localVisitBilling }
+
             clients.clear()
             clients.upsertAll(snapshot.clients)
             visits.clear()
             visits.upsertAll(snapshot.visits)
+            // Visits on an offline draft stay marked billed, so they aren't billed twice.
+            if (stillBilledLocally.isNotEmpty()) {
+                val ids = stillBilledLocally.associateBy { it.id }
+                visits.upsertAll(snapshot.visits.mapNotNull { v -> ids[v.id]?.let { local -> v.copy(billed = true, invoiceId = local.invoiceId) } })
+            }
             invoices.clear()
-            invoices.upsertAll(snapshot.invoices)
+            invoices.upsertAll(snapshot.invoices + localInvoices)
             invoiceLines.clear()
-            invoiceLines.upsertAll(snapshot.invoiceItems)
+            invoiceLines.upsertAll(snapshot.invoiceItems + localInvoiceLines)
             quotes.clear()
-            quotes.upsertAll(snapshot.quotes)
+            quotes.upsertAll(snapshot.quotes + localQuotes)
             quoteLines.clear()
-            quoteLines.upsertAll(snapshot.quoteItems)
+            quoteLines.upsertAll(snapshot.quoteItems + localQuoteLines)
             if (snapshot.runningCostsAvailable) {
                 runningCosts.clear()
                 runningCosts.upsertAll(snapshot.runningCosts)

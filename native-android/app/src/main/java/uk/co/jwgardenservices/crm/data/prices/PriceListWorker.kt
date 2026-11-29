@@ -112,12 +112,20 @@ object PriceListScheduler {
         .setRequiresBatteryNotLow(true)
         .build()
 
-    /** Monthly, on Wi-Fi. KEEP means reopening the app never resets the clock. */
+    /**
+     * Monthly, on Wi-Fi while charging (overnight, usually), so twenty minutes of
+     * page reading never costs battery. Check now does not wait for the charger.
+     */
     fun ensureMonthly(context: Context) {
         val request = PeriodicWorkRequestBuilder<PriceMonthlyWorker>(30, TimeUnit.DAYS)
-            .setConstraints(wifi)
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.UNMETERED)
+                    .setRequiresCharging(true)
+                    .build(),
+            )
             .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(MONTHLY, ExistingPeriodicWorkPolicy.KEEP, request)
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(MONTHLY, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
     /** Start a walk now (it waits for Wi-Fi). A walk already under way carries on. */

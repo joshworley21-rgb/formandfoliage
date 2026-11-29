@@ -430,6 +430,7 @@ class CrmViewModel(
         syncError.value = result.error
         if (!result.offline) {
             runCatching { repository.reconcileLocalInvoices() }
+            runCatching { repository.reconcileLocalQuotes() }
         }
     }
 

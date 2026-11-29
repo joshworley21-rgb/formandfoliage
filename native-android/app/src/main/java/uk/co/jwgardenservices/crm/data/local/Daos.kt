@@ -57,6 +57,9 @@ interface VisitDao {
     @Query("SELECT * FROM visits WHERE id = :id")
     suspend fun findById(id: String): Visit?
 
+    @Query("SELECT * FROM visits")
+    suspend fun allNow(): List<Visit>
+
     @Query("DELETE FROM visits WHERE id = :id")
     suspend fun deleteById(id: String)
 
@@ -122,6 +125,10 @@ interface InvoiceDao {
 
     @Query("DELETE FROM invoices")
     suspend fun clear()
+
+    /** Drafts made with no signal, not yet on the server. */
+    @Query("SELECT * FROM invoices WHERE id LIKE 'local-%'")
+    suspend fun localOnly(): List<Invoice>
 }
 
 @Dao
@@ -230,6 +237,10 @@ interface QuoteDao {
 
     @Query("DELETE FROM quotes")
     suspend fun clear()
+
+    /** Drafts made with no signal, not yet on the server. */
+    @Query("SELECT * FROM quotes WHERE id LIKE 'local-%'")
+    suspend fun localOnly(): List<Quote>
 }
 
 @Dao

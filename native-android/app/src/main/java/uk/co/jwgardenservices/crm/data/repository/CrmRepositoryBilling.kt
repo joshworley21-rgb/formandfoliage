@@ -374,7 +374,18 @@ internal suspend fun CrmRepository.invokeFunction(name: String, body: JsonObject
 
 suspend fun CrmRepository.quoteItems(quoteId: String): List<QuoteItem> = quoteLines.forQuote(quoteId)
 
-suspend fun CrmRepository.createQuote(draft: QuoteDraft): String {
+/** A failure that means "no signal", as opposed to the server saying no. */
+private fun isNetworkFailure(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(6).any { cause ->
+        cause is IOException || cause::class.simpleName.orEmpty().let { "Timeout" in it || "HttpRequest" in it || "UnresolvedAddress" in it }
+    }
+
+/**
+ * [allowLocal]: with no signal the quote is kept on the phone as a draft
+ * (number ending DRAFT) and given its real number by [reconcileLocalQuotes]
+ * once the phone is back online.
+ */
+suspend fun CrmRepository.createQuote(draft: QuoteDraft, allowLocal: Boolean = true): String {
         val uid = userId()
         val settingsRow = settings.get()
         val vatRegistered = settingsRow?.vatRegistered
@@ -387,10 +398,15 @@ suspend fun CrmRepository.createQuote(draft: QuoteDraft): String {
         val validUntil = draft.validUntil?.takeIf { it.isNotBlank() }
             ?: LocalDate.now().plusDays((settingsRow?.quoteValidityDays ?: 30).toLong()).toString()
         val terms = draft.terms?.clean() ?: settingsRow?.quoteTerms
-        val number = client.postgrest.rpc(
-            "next_quote_number",
-            buildJsonObject { put("_user_id", uid) },
-        ).decodeAs<String>()
+        val number = try {
+            client.postgrest.rpc(
+                "next_quote_number",
+                buildJsonObject { put("_user_id", uid) },
+            ).decodeAs<String>()
+        } catch (failure: Exception) {
+            if (!allowLocal || !isNetworkFailure(failure)) throw failure
+            return createLocalQuote(draft, uid, totals, today, validUntil, terms, settingsRow?.quotePrefix ?: "Q-")
+        }
 
         val quoteId = UUID.randomUUID().toString()
         val quotePayload = buildJsonObject {
@@ -440,6 +456,92 @@ suspend fun CrmRepository.createQuote(draft: QuoteDraft): String {
         runCatching { refreshAll() }
         return quoteId
     }
+
+private suspend fun CrmRepository.createLocalQuote(
+    draft: QuoteDraft,
+    uid: String,
+    totals: uk.co.jwgardenservices.crm.domain.QuoteTotals,
+    today: String,
+    validUntil: String,
+    terms: String?,
+    prefix: String,
+): String {
+    val id = "local-${UUID.randomUUID()}"
+    val now = Instant.now().toString()
+    val quote = Quote(
+        id = id,
+        userId = uid,
+        clientId = draft.clientId,
+        enquiryId = draft.enquiryId,
+        number = "${prefix}DRAFT",
+        contactName = draft.contactName.trim(),
+        contactEmail = draft.contactEmail.clean(),
+        contactPhone = draft.contactPhone.clean(),
+        contactAddress = draft.contactAddress.clean(),
+        issueDate = today,
+        validUntil = validUntil,
+        subtotal = totals.subtotal,
+        vatAmount = totals.vatAmount,
+        total = totals.total,
+        status = "draft",
+        notes = draft.notes.clean(),
+        terms = terms,
+        publicKey = UUID.randomUUID().toString(),
+        createdAt = now,
+    )
+    val items = draft.items
+        .filter { it.description.isNotBlank() || lineAmount(QuoteLine(it.quantity, it.unitPrice)) != 0.0 }
+        .mapIndexed { index, item ->
+            QuoteItem(
+                id = UUID.randomUUID().toString(),
+                userId = uid,
+                quoteId = id,
+                description = item.description.trim().ifBlank { "Garden work" },
+                quantity = item.quantity,
+                unitPrice = item.unitPrice,
+                amount = lineAmount(QuoteLine(item.quantity, item.unitPrice)),
+                sortOrder = index,
+                createdAt = now,
+            )
+        }
+    database.withTransaction {
+        quotes.upsert(quote)
+        quoteLines.upsertAll(items)
+    }
+    return id
+}
+
+/** Give offline quote drafts their real numbers once there is signal. */
+suspend fun CrmRepository.reconcileLocalQuotes(): Int {
+    var promoted = 0
+    for (quote in quotes.localOnly()) {
+        val items = quoteLines.forQuote(quote.id).map { QuoteItemDraft(it.description, it.quantity, it.unitPrice) }
+        val created = runCatching {
+            createQuote(
+                QuoteDraft(
+                    clientId = quote.clientId,
+                    enquiryId = quote.enquiryId,
+                    contactName = quote.contactName,
+                    contactEmail = quote.contactEmail,
+                    contactPhone = quote.contactPhone,
+                    contactAddress = quote.contactAddress,
+                    validUntil = quote.validUntil,
+                    notes = quote.notes,
+                    terms = quote.terms,
+                    items = items,
+                ),
+                allowLocal = false,
+            )
+        }.getOrNull() ?: continue
+        database.withTransaction {
+            quotes.deleteById(quote.id)
+            quoteLines.deleteByQuote(quote.id)
+        }
+        android.util.Log.i("CrmRepository", "Promoted offline quote to $created")
+        promoted++
+    }
+    return promoted
+}
 
     /**
      * Copy a quote into a fresh draft with its own number, keeping the contact

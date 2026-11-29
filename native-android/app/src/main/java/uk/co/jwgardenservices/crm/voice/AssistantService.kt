@@ -192,6 +192,10 @@ class AssistantService : Service() {
     @Volatile
     private var lowBattery = false
 
+    /** When anything was last said or typed on a call; see [IDLE_CALL_END_MS]. */
+    @Volatile
+    private var lastWordsAt = 0L
+
     /** Suppress the automatic mic reopening while a sign-off ends the call. */
     @Volatile
     private var suppressReopen = false
@@ -682,11 +686,21 @@ class AssistantService : Service() {
         silencePrompts = 0
         micHeardAnything = false
         hearHintGiven = false
+        lastWordsAt = SystemClock.elapsedRealtime()
         silenceJob = scope.launch {
             while (_callActive.value) {
                 delay(1_000)
                 if (!_callActive.value) break
                 val now = SystemClock.elapsedRealtime()
+                // A call left open (in a pocket, muted, or picking up only wind and
+                // engine noise) holds the mic and a wake lock: end it after a long
+                // spell with no words, whatever the sound level.
+                if (now - lastWordsAt > IDLE_CALL_END_MS && !_speaking.value && !_thinking.value) {
+                    CrashLog.note(this@AssistantService, TAG, "no words for ${IDLE_CALL_END_MS / 60_000} min; ending the call")
+                    if (!_muted.value) say("I'll hang up to save your battery. Call me back any time.")
+                    endCall()
+                    break
+                }
                 val pending = actions.wrapUpActive() || actions.sendPending() ||
                     actions.chasePending() || actions.clarificationPending() ||
                     actions.readAllPending() || actions.confirmPending()
@@ -1725,6 +1739,7 @@ class AssistantService : Service() {
                 _dialling.value = false
             }
             CrashLog.note(this, TAG, "transcript: ${text.take(120)}")
+            lastWordsAt = SystemClock.elapsedRealtime()
             // Any voice at all resets the dead-air clock.
             lastHeardAt = SystemClock.elapsedRealtime()
             silencePrompts = 0
@@ -3281,6 +3296,8 @@ class AssistantService : Service() {
 
         /** A clever reply may take a while on a phone; chat has no caller waiting. */
         const val CHAT_TIMEOUT_MS = 120_000L
+        /** A call with no words for this long is ended to save the battery. */
+        const val IDLE_CALL_END_MS = 10 * 60_000L
         const val ACTION_CHAT_KEEPALIVE = "uk.co.jwgardenservices.crm.CHAT_KEEPALIVE"
         private val BUSINESS_WORDS = listOf(
             "invoice", "invoices", "owe", "owed", "owes", "owing", "paid", "pay", "bill", "billed", "quote", "quotes",
