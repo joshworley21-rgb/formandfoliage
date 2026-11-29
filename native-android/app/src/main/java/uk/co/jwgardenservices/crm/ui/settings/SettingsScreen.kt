@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import uk.co.jwgardenservices.crm.data.model.Settings
 import uk.co.jwgardenservices.crm.data.model.TeamMember
@@ -167,9 +168,14 @@ fun SettingsScreen(
     val themeMode = LocalThemeMode.current
     val setThemeMode = LocalSetThemeMode.current
 
+    // Saved as you go: there is no Save button to forget before leaving.
+    var lastSaved by remember { mutableStateOf<SettingsForm?>(null) }
+    var saveNote by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(state.settings) {
         if (!initialised && state.settings != null) {
             form = formOf(state.settings)
+            lastSaved = form
             initialised = true
         }
     }
@@ -260,37 +266,54 @@ fun SettingsScreen(
         }
     }
 
-    fun save() {
-        scope.launch {
+    fun draftOf(form: SettingsForm) = SettingsDraft(
+        businessName = form.businessName,
+        address = form.address,
+        phone = form.phone,
+        email = form.email,
+        replyToEmail = form.replyToEmail,
+        publicSiteUrl = form.publicSiteUrl,
+        labourRate = form.labourRate.toDoubleOrNull() ?: 0.0,
+        vatRegistered = form.vatRegistered,
+        vatNumber = form.vatNumber,
+        vatRate = form.vatRate.toDoubleOrNull() ?: 0.0,
+        invoicePrefix = form.invoicePrefix,
+        paymentTerms = form.paymentTerms,
+        bankDetails = form.bankDetails,
+        quoteValidityDays = form.quoteValidityDays.toIntOrNull() ?: 30,
+        quoteTerms = form.quoteTerms,
+        emailSubjectTemplate = form.emailSubjectTemplate,
+        emailBodyTemplate = form.emailBodyTemplate,
+    )
+
+    // A short pause after the last keystroke, then save quietly.
+    LaunchedEffect(form) {
+        if (!initialised || form == lastSaved) return@LaunchedEffect
+        saveNote = "Unsaved changes…"
+        kotlinx.coroutines.delay(1_200)
+        val saving = form
+        try {
+            viewModel.saveSettings(draftOf(saving))
+            lastSaved = saving
+            saveNote = "Saved"
             error = null
-            try {
-                viewModel.saveSettings(
-                    SettingsDraft(
-                        businessName = form.businessName,
-                        address = form.address,
-                        phone = form.phone,
-                        email = form.email,
-                        replyToEmail = form.replyToEmail,
-                        publicSiteUrl = form.publicSiteUrl,
-                        labourRate = form.labourRate.toDoubleOrNull() ?: 0.0,
-                        vatRegistered = form.vatRegistered,
-                        vatNumber = form.vatNumber,
-                        vatRate = form.vatRate.toDoubleOrNull() ?: 0.0,
-                        invoicePrefix = form.invoicePrefix,
-                        paymentTerms = form.paymentTerms,
-                        bankDetails = form.bankDetails,
-                        quoteValidityDays = form.quoteValidityDays.toIntOrNull() ?: 30,
-                        quoteTerms = form.quoteTerms,
-                        emailSubjectTemplate = form.emailSubjectTemplate,
-                        emailBodyTemplate = form.emailBodyTemplate,
-                    ),
-                )
-                Toast.makeText(context, "Settings saved", Toast.LENGTH_SHORT).show()
-            } catch (failure: Exception) {
-                error = failure.message ?: "Could not save settings"
+        } catch (failure: Exception) {
+            saveNote = null
+            error = failure.message ?: "Could not save settings"
+        }
+    }
+    // Leaving before the pause is up still saves what was typed.
+    val latestForm by androidx.compose.runtime.rememberUpdatedState(form)
+    val latestSaved by androidx.compose.runtime.rememberUpdatedState(lastSaved)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            val pending = latestForm
+            if (initialised && pending != latestSaved) {
+                viewModel.viewModelScope.launch { runCatching { viewModel.saveSettings(draftOf(pending)) } }
             }
         }
     }
+
 
     if (state.loading) {
         Column(Modifier.fillMaxSize()) {
@@ -305,11 +328,14 @@ fun SettingsScreen(
             title = "Settings",
             subtitle = "Business details and preferences",
             actions = {
-                PillButton(
-                    label = if (state.saving) "Saving…" else "Save",
-                    enabled = !state.saving,
-                    onClick = ::save,
-                )
+                saveNote?.let {
+                    Text(
+                        text = if (state.saving) "Saving…" else it,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                }
             },
         )
         LazyColumn(
@@ -1045,13 +1071,11 @@ fun SettingsScreen(
         }
 
         item {
-            Button(
-                onClick = ::save,
-                enabled = !state.saving,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (state.saving) "Saving…" else "Save changes")
-            }
+            Text(
+                text = "Changes save on their own a moment after you stop typing.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         item {

@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.business
 
+import uk.co.jwgardenservices.crm.ui.common.PullToSync
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -238,13 +239,7 @@ fun BusinessRunningScreen(
             subtitle = tab.subtitle,
             actions = {
                 when (tab) {
-                    BusinessTab.Overview -> {
-                        HeaderIconAction(
-                            icon = Icons.Outlined.Refresh,
-                            contentDescription = "Refresh",
-                            onClick = viewModel::refresh,
-                        )
-                    }
+                    BusinessTab.Overview -> Unit
                     BusinessTab.Costs -> PillButton(
                         label = "+ Add",
                         onClick = {
@@ -252,11 +247,7 @@ fun BusinessRunningScreen(
                             editorOpen = true
                         },
                     )
-                    BusinessTab.Coach -> HeaderIconAction(
-                        icon = Icons.Outlined.Refresh,
-                        contentDescription = "Refresh",
-                        onClick = viewModel::refresh,
-                    )
+                    BusinessTab.Coach -> Unit
                 }
             },
         )
@@ -278,10 +269,13 @@ fun BusinessRunningScreen(
             bottom = 32.dp,
         )
         when (tab) {
-            BusinessTab.Overview -> LazyColumn(
+            BusinessTab.Overview -> PullToSync(
+                onRefresh = { viewModel.refreshNow() },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+            LazyColumn(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxSize(),
                 contentPadding = listPadding,
                 verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
             ) {
@@ -312,6 +306,7 @@ fun BusinessRunningScreen(
                     )
                 }
                 item { PriceListCard() }
+            }
             }
             BusinessTab.Costs -> RunningCostsTab(
                 monthly = monthly,
@@ -769,7 +764,9 @@ private fun NetBand(snapshot: BusinessSnapshot) {
         ) {
             val ink = JwTheme.colors.onForestMuted
             ForestFigure("Work", moneyCompact(snapshot.monthIncome), Modifier.weight(1f), ink)
-            ForestFigure("Labour", moneyCompact(snapshot.monthLabour), Modifier.weight(1f), ink)
+            if (snapshot.monthLabour > 0.0) {
+                ForestFigure("Labour", moneyCompact(snapshot.monthLabour), Modifier.weight(1f), ink)
+            }
             ForestFigure("Materials", moneyCompact(snapshot.monthMaterials), Modifier.weight(1f), ink)
             ForestFigure("Running", moneyCompact(snapshot.monthlyCosts), Modifier.weight(1f), ink)
         }

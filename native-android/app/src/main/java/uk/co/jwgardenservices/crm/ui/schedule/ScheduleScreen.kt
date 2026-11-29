@@ -447,7 +447,8 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                     },
                 )
             }
-            item {
+            // Working alone, a staff summary is a list of one: shown once there is a team.
+            if (state.team.isNotEmpty()) item {
                 StaffSummary(
                     staffNames = state.team.mapNotNull {
                         it.name?.takeIf { name -> name.isNotBlank() } ?: it.email
@@ -1033,9 +1034,10 @@ private fun WeekTotals(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ForestFigure("Income", value(income), Modifier.weight(1f))
-            ForestFigure("Labour", value(labour), Modifier.weight(1f))
-            ForestFigure("Overheads", value(overheads), Modifier.weight(1f))
-            ForestFigure("Net profit", value(net), Modifier.weight(1f))
+            // Nothing paid out means profit equals income: two £0 boxes say nothing.
+            if (labour > 0.0) ForestFigure("Labour", value(labour), Modifier.weight(1f))
+            if (overheads > 0.0) ForestFigure("Overheads", value(overheads), Modifier.weight(1f))
+            if (labour > 0.0 || overheads > 0.0) ForestFigure("Net profit", value(net), Modifier.weight(1f))
         }
         if (materials > 0.0) {
             Spacer(Modifier.height(8.dp))

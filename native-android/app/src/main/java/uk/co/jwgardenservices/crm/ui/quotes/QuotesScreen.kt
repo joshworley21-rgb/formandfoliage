@@ -287,7 +287,8 @@ fun QuotesScreen(viewModel: CrmViewModel) {
                 verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
             ) {
 
-            item {
+            // Five boxes of 0 above "No quotes yet" say nothing; the figures come with the first quote.
+            if (state.quotes.isNotEmpty()) item {
                 ForestCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -337,7 +338,7 @@ fun QuotesScreen(viewModel: CrmViewModel) {
                             modifier = Modifier.weight(1f),
                         )
                         StatusTile(
-                            label = "Converted",
+                            label = "Booked",
                             count = counts["converted"] ?: 0,
                             icon = Icons.Outlined.HowToReg,
                             tint = JwTheme.colors.onForestMuted.copy(alpha = 0.7f),
@@ -516,7 +517,7 @@ private fun QuoteCard(
 ) {
     val converted = display == "accepted" && quote.clientId != null
     val statusLabel = when (display) {
-        "accepted" -> if (converted) "Converted" else "Approved"
+        "accepted" -> if (converted) "Booked" else "Approved"
         "declined" -> "Declined"
         "expired" -> "Expired"
         "sent" -> "Sent"

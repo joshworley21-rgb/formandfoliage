@@ -176,6 +176,11 @@ class CrmViewModel(
         viewModelScope.launch { syncNow() }
     }
 
+    /** For pull to refresh: returns when the sync is done, so the spinner can stop. */
+    suspend fun refreshNow() {
+        runCatching { syncNow() }
+    }
+
     suspend fun saveClient(draft: ClientDraft, existing: Client?) {
         withSaving {
             if (existing == null) {

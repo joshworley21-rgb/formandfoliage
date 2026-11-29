@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.dashboard
 
+import uk.co.jwgardenservices.crm.ui.common.PullToSync
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -196,16 +197,7 @@ fun DashboardScreen(
                     contentDescription = "Reminders",
                     onClick = onOpenInvoices,
                 )
-                HeaderIconAction(
-                    icon = Icons.Outlined.Mic,
-                    contentDescription = "Call Secretary",
-                    onClick = onOpenSecretary,
-                )
-                HeaderIconAction(
-                    icon = Icons.Outlined.Refresh,
-                    contentDescription = "Refresh",
-                    onClick = viewModel::refresh,
-                )
+
             },
             footer = {
                 Row(
@@ -245,9 +237,13 @@ fun DashboardScreen(
             },
         )
 
+        PullToSync(
+            onRefresh = { viewModel.refreshNow() },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         LazyColumn(
             modifier = Modifier
-                .weight(1f)
+                .fillMaxSize()
                 .fillMaxWidth(),
             contentPadding = PaddingValues(
                 start = JwTokens.screenPadding,
@@ -339,6 +335,7 @@ fun DashboardScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
         }
         }
     }
