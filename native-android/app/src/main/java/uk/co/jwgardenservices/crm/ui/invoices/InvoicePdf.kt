@@ -151,13 +151,13 @@ object InvoicePdf {
         val descWidth = qtyRight - descX - 74f
 
         ensure(40f)
-        canvas.drawRect(MARGIN, y - 11f, right, y + 8f, band)
+        canvas.drawRect(MARGIN, y - 12f, right, y + 7f, band)
         canvas.drawText("DATE", dateX, y, label)
         canvas.drawText("WORK", descX, y, label)
         drawRight(canvas, "QTY", qtyRight, y, label)
         drawRight(canvas, "RATE", rateRight, y, label)
         drawRight(canvas, "AMOUNT", amountRight, y, label)
-        y += 19f
+        y += 22f
 
         items.forEach { item ->
             ensure(54f)
@@ -178,8 +178,13 @@ object InvoicePdf {
                 textPaint = body,
                 lineHeight = 12f,
             )
-            y = maxOf(descEnd, rowTop + 14f) + 7f
-            canvas.drawLine(MARGIN, y - 5f, right, y - 5f, rule)
+            // drawParagraph returns where the NEXT line would start, so the text's own
+            // bottom is a line height above it. The rule goes below the descenders
+            // with even space either side, and the next row starts under the rule.
+            val textBottom = maxOf(descEnd - 12f, rowTop)
+            val ruleY = textBottom + 7f
+            canvas.drawLine(MARGIN, ruleY, right, ruleY, rule)
+            y = ruleY + 14f
         }
 
         // ---- Totals ----------------------------------------------------------
