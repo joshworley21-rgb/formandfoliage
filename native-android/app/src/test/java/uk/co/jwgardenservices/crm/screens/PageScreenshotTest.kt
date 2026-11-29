@@ -172,4 +172,10 @@ class PageScreenshotTest {
     @Test fun workInLight() = shoot("work_in", dark = false) {
         uk.co.jwgardenservices.crm.ui.main.WorkInPages(viewModel, startOnQuotes = true, onStartQuote = {})
     }
+
+    @Test fun clientsDark() = shoot("clients", dark = true) { ClientsScreen(viewModel, isStaff = false) }
+
+    @Test fun rotaDark() = shoot("rota", dark = true) { ScheduleScreen(viewModel, isStaff = false) }
+
+    @Test fun billingDark() = shoot("billing", dark = true) { uk.co.jwgardenservices.crm.ui.main.BillingPages(viewModel) }
 }
