@@ -723,6 +723,33 @@ class SherpaSpeechService(private val context: Context) : AutoCloseable {
     /** Warm checks so a returning caller can skip the dial tone. */
     fun offlineWarm(): Boolean = parakeet != null || whisper != null || whisperCpp != null
 
+    /** Why the chosen second look would not load, in plain words, for the phone check. */
+    private fun secondLookProblem(): String {
+        val manager = context.getSystemService(android.app.ActivityManager::class.java)
+        val info = android.app.ActivityManager.MemoryInfo().also { manager?.getMemoryInfo(it) }
+        val freeMb = info.availMem / (1024L * 1024L)
+        return when (finalPass) {
+            FinalPass.WhisperCpp -> when {
+                !WhisperCppDownloader.isInstalled(context) ->
+                    "its files are not downloaded (Listening tab, whisper.cpp card)"
+                !WhisperCpp.available -> "the whisper.cpp library is missing from this build of the app"
+                !MemoryBudget.canLoad(freeMb, WHISPER_CPP_MIN_FREE_MB) -> "not enough free memory ($freeMb MB)"
+                else -> "the model file would not open"
+            }
+            FinalPass.Parakeet -> when {
+                !ParakeetDownloader.isInstalled(context) -> "its files are not downloaded"
+                !MemoryBudget.canLoad(freeMb, PARAKEET_MIN_FREE_MB) -> "not enough free memory ($freeMb MB)"
+                else -> "the model would not open"
+            }
+            FinalPass.Whisper -> when {
+                !WhisperDownloader.isInstalled(context) -> "its files are not downloaded"
+                !MemoryBudget.canLoad(freeMb, WHISPER_MIN_FREE_MB) -> "not enough free memory ($freeMb MB)"
+                else -> "the model would not open"
+            }
+            FinalPass.Off -> "switched off"
+        }
+    }
+
     /**
      * For Settings → Testing: load each installed recogniser and time it, and
      * time the second look on a two-second sample. Lines for a report.
@@ -750,7 +777,7 @@ class SherpaSpeechService(private val context: Context) : AutoCloseable {
             runCatching { warmFinalPass() }
             val loadSeconds = (SystemClock.elapsedRealtime() - started) / 1000.0
             if (!offlineWarm()) {
-                lines += "Second look (${finalPass.label}): FAILED to load (files, library or memory)"
+                lines += "Second look (${finalPass.label}): FAILED to load — ${secondLookProblem()}"
             } else {
                 // Quiet noise rather than silence, so the recogniser does real work.
                 val sample = List(SAMPLE_RATE * 2) { ((it * 7919) % 200 - 100) / 20_000f }

@@ -40,7 +40,9 @@ enum class LlmModel(
         url = "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/" +
             "Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
         bytes = 977_184_032L,
-        minFreeMb = 2_400L,
+        // The int4 file is under 1 GB; 2.4 GB was a cautious guess that the phone check
+        // showed was never met with the voice and listening loaded (about 2 GB free).
+        minFreeMb = 1_700L,
         reasonsByDefault = true,
         leanPrompts = true,
     ),

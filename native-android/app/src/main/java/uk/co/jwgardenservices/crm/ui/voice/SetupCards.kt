@@ -211,6 +211,10 @@ fun PhoneCheckCard() {
                     "Voice: FAILED"
                 }
 
+                // Chat runs with no call open, so test the models the way chat finds
+                // the phone: listening and second-look models put away first.
+                runCatching { SpeechEngine.get(context).releaseIdle() }
+                lines += "Free memory before the chat models: ${freeMemoryMb(context)} MB"
                 for (model in listOf(LlmModel.Small, LlmModel.Large)) {
                     if (!LocalLlm.isInstalled(context, model)) {
                         lines += "${model.label}: not downloaded"

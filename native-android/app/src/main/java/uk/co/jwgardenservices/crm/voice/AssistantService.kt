@@ -2587,6 +2587,9 @@ class AssistantService : Service() {
      */
     private suspend fun answerSmart(question: String): Boolean {
         _thinkingStatus.value = "Thinking it through…"
+        // With no call open the listening models are not needed; put them away so
+        // the clever model has the memory it needs.
+        if (!_callActive.value) runCatching { speech.releaseIdle() }
         val data = chatSnapshotData()
         // The message being answered is already the last turn; the ones before it are the conversation.
         val recent = _turns.value.dropLast(1).takeLast(4).map { it.fromUser to it.text }
