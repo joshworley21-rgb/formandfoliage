@@ -22,8 +22,8 @@ enum class LlmModel(
     /** Slower models take a short prompt: time to the first word is mostly prefill. */
     val leanPrompts: Boolean,
     /**
-     * LFM2.5 on LiteRT-LM 0.18 carries one conversation's memory into the next on the
-     * same engine, so its engine is closed after every reply and opened afresh.
+     * Close the engine after every reply and open it afresh. LiteRT-LM 0.18 carried one
+     * LFM2 conversation's state into the next; 0.20 fixed that, so nothing needs it now.
      */
     val freshEngineEachReply: Boolean = false,
     /** Files an earlier version of the app downloaded for this role, deleted to free space. */
@@ -43,16 +43,15 @@ enum class LlmModel(
     Large(
         id = "lfm2.5-1.2b",
         label = "LFM2.5 1.2B (clever, for chat)",
-        fileName = "lfm2.5-1.2b-instruct-int4-gpu.litertlm",
-        // The int4 file re-exported to run on a phone's graphics chip as well as the processor.
+        fileName = "lfm2.5-1.2b-instruct-int4-v0200.litertlm",
+        // The int4 export made for LiteRT-LM 0.20, which runs on the graphics chip and the processor.
         url = "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/main/" +
-            "LFM2.5-1.2B-Instruct_int4_gpu.litertlm",
-        bytes = 736_220_768L,
+            "LFM2.5-1.2B-Instruct_int4_v0200.litertlm",
+        bytes = 737_427_456L,
         minFreeMb = 1_300L,
         reasonsByDefault = false,
         leanPrompts = true,
-        freshEngineEachReply = true,
-        retiredFiles = listOf("qwen3-1.7b-wi4b32.litertlm"),
+        retiredFiles = listOf("qwen3-1.7b-wi4b32.litertlm", "lfm2.5-1.2b-instruct-int4-gpu.litertlm"),
     ),
     ;
 

@@ -54,10 +54,10 @@ class LlmModelTest {
         assertEquals(false, LlmModel.Small.leanPrompts)
         assertEquals(true, LlmModel.Large.leanPrompts)
         assertEquals(false, LlmModel.Large.reasonsByDefault)
-        assertEquals(true, LlmModel.Large.freshEngineEachReply)
+        assertEquals(false, LlmModel.Large.freshEngineEachReply)
         assertEquals(false, LlmModel.Small.freshEngineEachReply)
-        assertEquals(listOf("qwen3-1.7b-wi4b32.litertlm"), LlmModel.Large.retiredFiles)
+        assertEquals(listOf("qwen3-1.7b-wi4b32.litertlm", "lfm2.5-1.2b-instruct-int4-gpu.litertlm"), LlmModel.Large.retiredFiles)
         assertEquals(347_251_840L, LlmModel.Small.bytes)
-        assertEquals(736_220_768L, LlmModel.Large.bytes)
+        assertEquals(737_427_456L, LlmModel.Large.bytes)
     }
 }

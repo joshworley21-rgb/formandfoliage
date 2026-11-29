@@ -240,6 +240,28 @@ fun PhoneCheckCard() {
                             "${model.label}: could not load, ${used.label} answered instead (${"%.1f".format(seconds)} s)"
                         else -> "${model.label}: works on the ${LocalLlm.lastBackend}, answered in ${"%.1f".format(seconds)} s (including loading)"
                     }
+                    if (model == LlmModel.Large && !answer.isNullOrBlank() && used == model) {
+                        // A second question with the model already loaded: the speed chat
+                        // feels on a follow-up, and a sum to catch garbled output.
+                        val againStarted = SystemClock.elapsedRealtime()
+                        val sum = runCatching {
+                            LocalLlm.generate(
+                                context,
+                                "Answer with the number only.",
+                                "What is 17 times 23?",
+                                maxTokens = 12,
+                                temperature = 0.0,
+                                smart = true,
+                            )
+                        }.getOrNull().orEmpty()
+                        val againSeconds = (SystemClock.elapsedRealtime() - againStarted) / 1000.0
+                        lines += when {
+                            sum.isBlank() -> "${model.label} second answer: FAILED"
+                            sum.contains("391") ->
+                                "${model.label} second answer: correct, in ${"%.1f".format(againSeconds)} s (already loaded)"
+                            else -> "${model.label} second answer: WRONG (\"${sum.take(40)}\"), in ${"%.1f".format(againSeconds)} s"
+                        }
+                    }
                 }
                 lines += "Free memory at end: ${freeMemoryMb(context)} MB"
             } finally {
