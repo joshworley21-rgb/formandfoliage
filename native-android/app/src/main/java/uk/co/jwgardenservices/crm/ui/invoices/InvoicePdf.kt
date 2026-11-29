@@ -171,7 +171,8 @@ object InvoicePdf {
             drawRight(canvas, money(item.amount), amountRight, rowTop, mono)
             val descEnd = drawParagraph(
                 canvas = canvas,
-                text = item.description,
+                // Old lines may say how the visit was logged; the customer sees the work.
+                text = uk.co.jwgardenservices.crm.domain.InvoiceLines.customerText(item.description, client.billingMode == "fixed"),
                 x = descX,
                 startY = rowTop,
                 maxWidth = descWidth,

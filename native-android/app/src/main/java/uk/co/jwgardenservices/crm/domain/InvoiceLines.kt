@@ -42,6 +42,18 @@ object InvoiceLines {
 
     fun isLoggingNote(text: String): Boolean = text.trim().lowercase() in LOGGING_NOTES
 
+    private val LEADING_NOTE = Regex("""^\s*(completed by voice|filled in by voice|logged by voice)""", RegexOption.IGNORE_CASE)
+
+    /**
+     * A saved line as the customer should read it. Invoices made before the
+     * server stopped printing logging notes still carry "Logged by voice" or
+     * "Completed by voice — 2 visits: …"; the work's own name replaces it.
+     */
+    fun customerText(description: String, fixedPrice: Boolean): String {
+        val work = if (fixedPrice) "Garden maintenance visit" else "Garden maintenance"
+        return LEADING_NOTE.replace(description, work)
+    }
+
     /** "Payment due within 7 days" → 7, "on receipt" → 0; null when the terms don't say. */
     fun dueDaysFromTerms(terms: String?): Int? {
         val lower = terms?.lowercase() ?: return null

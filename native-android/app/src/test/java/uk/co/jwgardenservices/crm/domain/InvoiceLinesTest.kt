@@ -86,4 +86,12 @@ class InvoiceLinesTest {
         assertEquals(null, InvoiceLines.dueDaysFromTerms("Bank transfer please"))
         assertEquals(null, InvoiceLines.dueDaysFromTerms(null))
     }
+
+    @Test
+    fun savedLinesReadAsTheWork() {
+        assertEquals("Garden maintenance", InvoiceLines.customerText("Logged by voice", fixedPrice = false))
+        assertEquals("Garden maintenance visit — 2 visits: 12, 26 Nov", InvoiceLines.customerText("Completed by voice — 2 visits: 12, 26 Nov", fixedPrice = true))
+        assertEquals("Hedge cut", InvoiceLines.customerText("Hedge cut", fixedPrice = false))
+        assertEquals("Garden maintenance", InvoiceLines.customerText("filled in by voice", fixedPrice = false))
+    }
 }
