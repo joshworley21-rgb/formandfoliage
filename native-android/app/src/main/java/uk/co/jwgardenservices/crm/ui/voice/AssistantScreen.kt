@@ -357,6 +357,26 @@ fun AssistantScreen(onOpenSettings: (() -> Unit)? = null) {
             }
         }
 
+        // Ideas for what to ask, when nothing else is offered: whole questions are sent,
+        // ones that need a detail fill the box for you to finish.
+        if (quickReplies.isEmpty() && !thinking && draft.isBlank() && service != null) {
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(ChatHints.suggestions(java.time.LocalTime.now().hour)) { suggestion ->
+                    androidx.compose.material3.AssistChip(
+                        onClick = {
+                            if (suggestion.endsWith("…")) {
+                                draft = suggestion.removeSuffix("…") + " "
+                            } else {
+                                service?.sendText(suggestion)
+                            }
+                        },
+                        label = { Text(suggestion) },
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(8.dp))
 
         val send = {

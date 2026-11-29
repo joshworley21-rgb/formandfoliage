@@ -2,6 +2,21 @@ package uk.co.jwgardenservices.crm.voice
 
 /** Small helpers for the typed chat, kept free of Android so they can be tested. */
 object ChatHints {
+
+    /**
+     * Things to ask, for the row above the message box. Ending in "…" means the
+     * question needs finishing, so it fills the box rather than sending.
+     */
+    fun suggestions(hour: Int): List<String> = listOfNotNull(
+        if (hour < 15) "What's on today?" else "What's on tomorrow?",
+        if (hour >= 15) "Wrap up today" else null,
+        "Who owes me money?",
+        "How much did I make this month?",
+        "Find me the best price for…",
+        "How much bark for…",
+        "Remember that…",
+    )
+
     /**
      * Tap-to-answer buttons for a question the assistant just asked, so a
      * confirmation never has to be typed.
