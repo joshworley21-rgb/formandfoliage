@@ -107,6 +107,7 @@ object PriceCrawler {
         }
 
         publish()
+        try {
         while (isActive && System.currentTimeMillis() < stopAt && (categories.isNotEmpty() || products.isNotEmpty())) {
             // Categories first, so the product queue is complete before it empties.
             val fromCategories = categories.isNotEmpty()
@@ -142,6 +143,11 @@ object PriceCrawler {
             if (pagesRead % 10 == 0) save()
             publish()
             delay(PAUSE_MS)
+        }
+        } catch (stopped: kotlinx.coroutines.CancellationException) {
+            // Android stopped the job (Wi-Fi lost, battery saver): keep every page read so far.
+            runCatching { save() }
+            throw stopped
         }
         if (categories.isEmpty() && products.isEmpty()) {
             file.delete()

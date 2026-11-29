@@ -433,6 +433,8 @@ class AssistantService : Service() {
      * serve the bound screen (after the user pressed End) does neither.
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A typed message keeping the service alive is not a call.
+        if (intent?.action == ACTION_CHAT_KEEPALIVE) return START_NOT_STICKY
         // Returning to the tab starts the service again but is not a new call:
         // only a call that was not already connected gets the pickup greeting.
         val fresh = !_callActive.value
@@ -1687,6 +1689,10 @@ class AssistantService : Service() {
     fun sendText(typed: String) {
         val clean = ChatHints.clean(typed)
         if (clean.isEmpty()) return
+        // Started as well as bound, so leaving the screen mid-answer does not end the
+        // service and lose the reply; it stops itself when the answer is in.
+        runCatching { startService(Intent(this, AssistantService::class.java).setAction(ACTION_CHAT_KEEPALIVE)) }
+            .onFailure { CrashLog.note(this, TAG, "chat keep-alive refused: ${it.message}") }
         pendingChat.add(clean)
         speech.injectTranscript(clean)
     }
@@ -1923,6 +1929,8 @@ class AssistantService : Service() {
                 _speaking.value = false
                 // Nothing typed is left in flight; a late voice line stays silent.
                 if (!_callActive.value) chatTurn = false
+                // The typed answer is in: drop the keep-alive (the screen's binding, if any, stays).
+                if (!_callActive.value && pendingChat.isEmpty()) runCatching { stopSelf() }
                 if (wasListening) speech.resumeAfterSpeech()
                 // Open handoff: the line is never left closed after a reply.
                 if (_callActive.value && !_muted.value && !speech.isListening()) {
@@ -2117,6 +2125,19 @@ class AssistantService : Service() {
         //     business questions as a stream, speaking each sentence as soon
         //     as it is written. The cloud below is only for what this cannot
         //     do, and not used at all when online answers are switched off.
+        // A general question ("when should I prune wisteria?") is answered from the web,
+        // not guessed by a small model; anything about the business stays local.
+        if (quick.intent == SpokenIntent.Other && !lowBattery && smallTalk(text) == null && generalQuestion(text)) {
+            val web = runCatching {
+                freeWeb.answer(text, SpokenIntent.Lookup, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
+            }.getOrNull()
+            if (web != null) {
+                CrashLog.note(this, TAG, "web answered in ${System.currentTimeMillis() - started}ms")
+                sayAnswer(web)
+                return
+            }
+        }
+
         // A greeting or thanks has a free canned reply further down; asking a
         // language model first cost seconds of silence for "hello".
         val chatterNow = quick.intent == SpokenIntent.Other && smallTalk(text) != null
@@ -2716,6 +2737,24 @@ class AssistantService : Service() {
         return "$tone $humour $length"
     }
 
+    /**
+     * A how/when/why question about the world, not the business: no business words
+     * and no client's name. Those are answered from the web.
+     */
+    private suspend fun generalQuestion(text: String): Boolean {
+        if (!looksLikeQuestion(text)) return false
+        val lower = text.lowercase()
+        if (BUSINESS_WORDS.any { Regex("\\b$it\\b").containsMatchIn(lower) }) return false
+        val names = runCatching {
+            ServiceLocator.crmRepository.observeClients().first()
+                .flatMap { it.name.lowercase().split(Regex("[^a-z']+")) }
+                .filter { it.length >= 3 && it !in setOf("mrs", "mr", "miss", "the", "and", "ltd") }
+                .toSet()
+        }.getOrDefault(emptySet())
+        val words = lower.split(Regex("[^a-z']+")).map { it.removeSuffix("'s").removeSuffix("s") }
+        return words.none { it in names || "${it}s" in names }
+    }
+
     private fun looksLikeQuestion(text: String): Boolean {
         val lower = text.lowercase().trim()
         return Regex(
@@ -3194,6 +3233,14 @@ class AssistantService : Service() {
 
         /** A clever reply may take a while on a phone; chat has no caller waiting. */
         const val CHAT_TIMEOUT_MS = 120_000L
+        const val ACTION_CHAT_KEEPALIVE = "uk.co.jwgardenservices.crm.CHAT_KEEPALIVE"
+        private val BUSINESS_WORDS = listOf(
+            "invoice", "invoices", "owe", "owed", "owes", "owing", "paid", "pay", "bill", "billed", "quote", "quotes",
+            "enquiry", "enquiries", "job", "jobs", "visit", "visits", "booked", "booking", "diary", "schedule",
+            "calendar", "today", "tomorrow", "yesterday", "earn", "earned", "made", "profit", "money", "income",
+            "hours", "customer", "customers", "client", "clients", "mileage", "remind", "reminder", "appointment",
+            "remember", "rota", "week", "month", "year", "tax", "costs", "running",
+        )
         const val HELP_TEXT = "I can log hours, check your diary, mark a job done, add a client " +
             "note, read out invoices and takings, tell you what the business costs and how " +
             "healthy it looks, answer what services and areas you cover, run through today's " +

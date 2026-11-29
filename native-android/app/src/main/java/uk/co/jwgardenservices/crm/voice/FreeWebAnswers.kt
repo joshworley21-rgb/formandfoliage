@@ -5,6 +5,8 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -300,6 +302,7 @@ class FreeWebAnswers(private val context: Context) {
 
     private suspend fun web(question: String, topic: String, deep: Boolean, onStatus: (String) -> Unit): String? {
         onStatus("Searching the web…")
+        CrashLog.note(context, TAG, "web search: $topic (deep=$deep)")
         val results = search(topic)
         if (results.isEmpty()) return null
         CrashLog.note(context, TAG, "web results: " + results.take(3).joinToString { it.site })
@@ -317,12 +320,15 @@ class FreeWebAnswers(private val context: Context) {
             val best = results.firstOrNull { it.snippet.length > 40 } ?: return null
             return "From ${best.site}: ${spokenSummary(best.snippet)}"
         }
-        val sources = mutableListOf<Pair<WebResult, String>>()
-        for (result in results.take(5)) {
-            if (sources.size >= 3) break
-            onStatus("Reading ${result.site}…")
-            val text = runCatching { readPage(result.url) }.getOrNull()?.let { WebSearch.readable(it, question) }
-            if (!text.isNullOrBlank()) sources += result to text
+        onStatus("Reading ${results.take(4).joinToString(", ") { it.site }}…")
+        val sources = kotlinx.coroutines.coroutineScope {
+            results.take(4).map { result ->
+                async {
+                    kotlinx.coroutines.withTimeoutOrNull(9_000) {
+                        runCatching { readPage(result.url) }.getOrNull()
+                    }?.let { WebSearch.readable(it, question) }?.takeIf { it.isNotBlank() }?.let { result to it }
+                }
+            }.awaitAll().filterNotNull().take(3)
         }
         if (sources.isEmpty()) {
             val best = results.firstOrNull { it.snippet.length > 40 } ?: return null
@@ -352,19 +358,26 @@ class FreeWebAnswers(private val context: Context) {
      */
     suspend fun shopping(item: String, deep: Boolean, onStatus: (String) -> Unit = {}): String? = withContext(Dispatchers.IO) {
         onStatus("Searching shops for $item…")
+        CrashLog.note(context, TAG, "shopping search: $item (deep=$deep)")
         val results = runCatching { search("$item price UK buy") }.getOrDefault(emptyList())
         if (results.isEmpty()) return@withContext null
         val sources = mutableListOf<Pair<WebResult, String>>()
         if (deep) {
-            for (result in results.take(6)) {
-                if (sources.size >= 4) break
-                onStatus("Checking ${result.site}…")
-                val text = runCatching { readPage(result.url) }.getOrNull()
-                    ?.let { WebSearch.readable(it, "$item price", maxChars = 900, prices = true) }
-                    ?.takeIf { WebSearch.hasPrice(it) }
-                    ?: result.snippet.takeIf { WebSearch.hasPrice(it) }
-                if (!text.isNullOrBlank()) sources += result to text
+            onStatus("Checking ${results.take(6).joinToString(", ") { it.site }}…")
+            // All at once, each given a few seconds: one slow shop must not hold up the rest.
+            val read = kotlinx.coroutines.coroutineScope {
+                results.take(6).map { result ->
+                    async {
+                        val text = kotlinx.coroutines.withTimeoutOrNull(9_000) {
+                            runCatching { readPage(result.url) }.getOrNull()
+                        }?.let { WebSearch.readable(it, "$item price", maxChars = 900, prices = true) }
+                            ?.takeIf { WebSearch.hasPrice(it) }
+                            ?: result.snippet.takeIf { WebSearch.hasPrice(it) }
+                        text?.let { result to it }
+                    }
+                }.awaitAll().filterNotNull()
             }
+            sources += read.take(4)
         } else {
             results.filter { WebSearch.hasPrice(it.snippet) }.take(5).forEach { sources += it to it.snippet }
         }
