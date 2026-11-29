@@ -2976,6 +2976,12 @@ class AssistantService : Service() {
 
     /** A price from the supplier price list, or null to let the rest of the pipeline answer. */
     private suspend fun priceAnswer(text: String): String? {
+        // "Add 8 oak sleepers to the Smith quote": priced from the list plus the markup, confirmed first.
+        if (uk.co.jwgardenservices.crm.domain.QuoteMaterials.parse(text) != null) {
+            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
+            val markup = AssistantPreferences.materialsMarkupFlow(this).first().toDouble()
+            actions.addMaterialsToQuote(text, list.items, markup)?.let { return it }
+        }
         // "How much bark for 20 square metres at 7.5 cm?": quantities and cost from the price list.
         uk.co.jwgardenservices.crm.domain.Materials.parse(text)?.let { request ->
             val estimate = uk.co.jwgardenservices.crm.domain.Materials.estimate(request)

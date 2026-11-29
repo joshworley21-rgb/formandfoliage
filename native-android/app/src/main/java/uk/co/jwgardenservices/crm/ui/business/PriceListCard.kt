@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import uk.co.jwgardenservices.crm.data.prices.PriceChange
 import uk.co.jwgardenservices.crm.data.prices.PriceCrawler
 import uk.co.jwgardenservices.crm.data.prices.PriceList
@@ -83,6 +84,7 @@ fun PriceListCard() {
                 )
                 requested -> Hint("Check queued. It starts on Wi-Fi and takes about 20 minutes in the background.")
             }
+            MarkupRow()
             if (list.items.isEmpty()) {
                 Hint(
                     "No prices yet. The first check runs by itself the next time the phone is on Wi-Fi " +
@@ -121,6 +123,34 @@ fun PriceListCard() {
             }
         }
     }
+}
+
+/** The markup added when materials go on a quote by voice or chat. */
+@Composable
+private fun MarkupRow() {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val saved by uk.co.jwgardenservices.crm.voice.AssistantPreferences.materialsMarkupFlow(context)
+        .collectAsStateWithLifecycle(initialValue = uk.co.jwgardenservices.crm.voice.AssistantPreferences.DEFAULT_MARKUP)
+    var draft by remember(saved) { mutableStateOf(saved.toInt().toString()) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { value ->
+                draft = value.filter { it.isDigit() }.take(3)
+                draft.toFloatOrNull()?.let { percent ->
+                    scope.launch { uk.co.jwgardenservices.crm.voice.AssistantPreferences.setMaterialsMarkup(context, percent) }
+                }
+            },
+            label = { Text("Markup on quotes %") },
+            singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+            ),
+            modifier = Modifier.weight(1f),
+        )
+    }
+    Hint("Say \"add 8 oak sleepers to the Smith quote\" and the line goes on at the list price plus this.")
 }
 
 @Composable

@@ -15,6 +15,11 @@ import uk.co.jwgardenservices.crm.data.repository.CrmRepository
 import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
 import uk.co.jwgardenservices.crm.data.repository.createInvoice
 import uk.co.jwgardenservices.crm.data.repository.createQuote
+import uk.co.jwgardenservices.crm.data.repository.quoteItems
+import uk.co.jwgardenservices.crm.data.repository.updateQuote
+import uk.co.jwgardenservices.crm.data.prices.PriceList
+import uk.co.jwgardenservices.crm.data.prices.SupplierPrice
+import uk.co.jwgardenservices.crm.domain.QuoteMaterials
 import uk.co.jwgardenservices.crm.data.repository.deleteQuote
 import uk.co.jwgardenservices.crm.data.repository.createLocalInvoice
 import uk.co.jwgardenservices.crm.data.repository.deleteInvoice
@@ -1411,6 +1416,77 @@ class VoiceActionRunner(
                 "Removed that draft quote."
             }
             fast("${done()} Draft quote for ${client.name}: $work, ${money(price)}$vatNote. It's in Quotes to check and send.")
+        }
+    }
+
+    /**
+     * "Add 8 oak sleepers to the Smith quote": the best match on the supplier price
+     * list, plus [markupPercent], added to the client's latest draft quote (or a new
+     * draft), read back first. Null when the sentence is not this.
+     */
+    suspend fun addMaterialsToQuote(text: String, items: List<SupplierPrice>, markupPercent: Double): String? {
+        val request = QuoteMaterials.parse(text) ?: return null
+        if (items.isEmpty()) {
+            return "I haven't got the supplier price list yet, so I can't price ${request.item}. " +
+                "It builds itself on Wi-Fi, or tap Check now on the Price list card in Business."
+        }
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, request.quoteOf) ?: clientFor(clients, text)
+            ?: return "Which client's quote should the ${request.item} go on?"
+        val item = PriceList.search(items, request.item, limit = 1).firstOrNull()
+            ?: return "I couldn't find ${request.item} on the Country Supplies price list. Try the name as the website has it."
+        val vatRegistered = runCatching { repository.getSettings() }.getOrNull()?.vatRegistered == true
+        val unit = QuoteMaterials.unitPrice(item, markupPercent, vatRegistered)
+        val quantity = request.quantity
+        val qtyText = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else quantity.toString()
+        val line = QuoteItemDraft(description = QuoteMaterials.description(item), quantity = quantity, unitPrice = unit)
+        val draft = repository.observeQuotes().first()
+            .filter { it.clientId == client.id && it.status == "draft" }
+            .maxByOrNull { it.updatedAt ?: it.createdAt ?: it.issueDate }
+        val basis = "${money(if (vatRegistered) item.priceExVat else item.priceIncVat)}" +
+            (if (vatRegistered) " ex VAT" else "") + " plus ${markupPercent.toInt()}%"
+        val where = if (draft != null) "${client.name}'s draft quote ${draft.number}" else "a new draft quote for ${client.name}"
+        return commit("Add $qtyText × ${item.label} at ${money(unit)} each ($basis) = ${money(unit * quantity)} to $where") {
+            try {
+                if (draft != null) {
+                    val existing = repository.quoteItems(draft.id).sortedBy { it.sortOrder }
+                        .map { QuoteItemDraft(it.description, it.quantity, it.unitPrice) }
+                    repository.updateQuote(
+                        draft.id,
+                        QuoteDraft(
+                            id = draft.id,
+                            clientId = draft.clientId,
+                            enquiryId = draft.enquiryId,
+                            contactName = draft.contactName,
+                            contactEmail = draft.contactEmail,
+                            contactPhone = draft.contactPhone,
+                            contactAddress = draft.contactAddress,
+                            validUntil = draft.validUntil,
+                            notes = draft.notes,
+                            terms = draft.terms,
+                            items = existing + line,
+                        ),
+                    )
+                } else {
+                    val id = repository.createQuote(
+                        QuoteDraft(
+                            clientId = client.id,
+                            contactName = client.name,
+                            contactEmail = client.email,
+                            contactPhone = client.phone,
+                            contactAddress = client.address,
+                            items = listOf(line),
+                        ),
+                    )
+                    CallLedger.record("Quote drafted for ${client.name}: ${item.label}") {
+                        repository.deleteQuote(id)
+                        "Removed that draft quote."
+                    }
+                }
+            } catch (error: Exception) {
+                return@commit "I couldn't update that quote. Quotes need signal to save, so try again when you're connected."
+            }
+            fast("${done()} $qtyText × ${item.label} at ${money(unit)} each is on $where. It's in Quotes to check and send.")
         }
     }
 

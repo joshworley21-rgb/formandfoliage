@@ -102,6 +102,7 @@ private val PHONON_VOICE_KEY = stringPreferencesKey("phonon_voice")
 private val PHONON_MODEL_KEY = stringPreferencesKey("phonon_model")
 private val HF_TOKEN_KEY = stringPreferencesKey("hf_token")
 private val OPENROUTER_KEY = stringPreferencesKey("openrouter_key")
+private val MATERIALS_MARKUP_KEY = floatPreferencesKey("materials_markup")
 private val ASR_ENGINE_KEY = stringPreferencesKey("asr_engine")
 private val FOLLOW_UP_KEY = booleanPreferencesKey("follow_up")
 private val OWNER_NAME_KEY = stringPreferencesKey("owner_name")
@@ -257,6 +258,16 @@ object AssistantPreferences {
     suspend fun setHfToken(context: Context, token: String) {
         context.assistantDataStore.edit { it[HF_TOKEN_KEY] = token.trim() }
     }
+
+    /** The percentage added to supplier prices when materials go on a quote. */
+    fun materialsMarkupFlow(context: Context): Flow<Float> =
+        context.assistantDataStore.data.map { it[MATERIALS_MARKUP_KEY] ?: DEFAULT_MARKUP }
+
+    suspend fun setMaterialsMarkup(context: Context, percent: Float) {
+        context.assistantDataStore.edit { it[MATERIALS_MARKUP_KEY] = percent.coerceIn(0f, 300f) }
+    }
+
+    const val DEFAULT_MARKUP = 20f
 
     /** An OpenRouter key, kept on this phone only, used to write web answers. Empty means off. */
     fun openRouterKeyFlow(context: Context): Flow<String> =
