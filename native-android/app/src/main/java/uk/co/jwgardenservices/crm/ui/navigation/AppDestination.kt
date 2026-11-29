@@ -16,8 +16,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 /**
  * The app opens on Home, the first tab. Secretary is the next one along.
  * The bar then keeps the owner's working day: the round, the calendar, clients
- * and billing. Business (running costs, profit, the coach) sits behind More
- * with quotes, enquiries and visits. Staff keep their shorter bar (Schedule +
+ * and billing (invoices and visits, as tabs). Business (running costs,
+ * profit, the coach) sits behind More with Work in (enquiries and quotes). Staff keep their shorter bar (Schedule +
  * Clients).
  */
 enum class AppDestination(
@@ -30,9 +30,9 @@ enum class AppDestination(
     Secretary("assistant", "Secretary", Icons.Outlined.AutoAwesome, true),
     Schedule("schedule", "Rota", Icons.Outlined.CalendarMonth, true),
     Clients("clients", "Clients", Icons.Outlined.People, true),
-    Invoices("invoices", "Invoice", Icons.AutoMirrored.Outlined.ReceiptLong, true),
+    Invoices("invoices", "Billing", Icons.AutoMirrored.Outlined.ReceiptLong, true),
     Business("business", "Business", Icons.Outlined.Insights, false),
-    Enquiries("enquiries", "Enquiries", Icons.Outlined.Inbox, false),
+    Enquiries("enquiries", "Work in", Icons.Outlined.Inbox, false),
     Quotes("quotes", "Quotes", Icons.Outlined.RequestQuote, false),
     Visits("visits", "Visits", Icons.Outlined.Checklist, false),
     Settings("settings", "Settings", Icons.Outlined.Settings, false),
@@ -40,6 +40,7 @@ enum class AppDestination(
 
     companion object {
         val primaryItems: List<AppDestination> = entries.filter { it.primary }
-        val moreItems: List<AppDestination> = entries.filter { !it.primary }
+        /** Visits sit inside Billing and Quotes inside Work in, so neither is listed on its own. */
+        val moreItems: List<AppDestination> = entries.filter { !it.primary && it != Visits && it != Quotes }
     }
 }

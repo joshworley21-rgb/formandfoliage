@@ -144,7 +144,8 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                 BottomBarEntry(
                     label = destination.label,
                     icon = destination.icon,
-                    selected = currentRoute == destination.route,
+                    selected = currentRoute == destination.route ||
+                        (destination == AppDestination.Invoices && currentRoute == AppDestination.Visits.route),
                     onClick = { navigate(destination) },
                     badge = if (destination == AppDestination.Schedule && !isStaff) markingCount else 0,
                 )
@@ -154,6 +155,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                         label = "More",
                         icon = Icons.Outlined.MoreHoriz,
                         selected = moreItems.any { it.route == currentRoute } ||
+                            currentRoute == AppDestination.Quotes.route ||
                             currentRoute == "assistant-settings",
                         onClick = { moreOpen = true },
                     ),
@@ -221,22 +223,23 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                         )
                     }
                     composable(AppDestination.Invoices.route) {
-                        InvoicesScreen(viewModel = crmViewModel)
+                        BillingPages(viewModel = crmViewModel)
                     }
                     composable(AppDestination.Visits.route) {
-                        VisitsScreen(viewModel = crmViewModel)
+                        BillingPages(viewModel = crmViewModel, startOnVisits = true)
                     }
                     composable(AppDestination.Enquiries.route) {
-                        EnquiriesScreen(
+                        WorkInPages(
                             viewModel = crmViewModel,
-                            onStartQuote = { enquiry ->
-                                crmViewModel.startQuoteFromEnquiry(enquiry)
-                                navigate(AppDestination.Quotes)
-                            },
+                            onStartQuote = { enquiry -> crmViewModel.startQuoteFromEnquiry(enquiry) },
                         )
                     }
                     composable(AppDestination.Quotes.route) {
-                        QuotesScreen(viewModel = crmViewModel)
+                        WorkInPages(
+                            viewModel = crmViewModel,
+                            startOnQuotes = true,
+                            onStartQuote = { enquiry -> crmViewModel.startQuoteFromEnquiry(enquiry) },
+                        )
                     }
                     composable(AppDestination.Secretary.route) {
                         AssistantScreen(

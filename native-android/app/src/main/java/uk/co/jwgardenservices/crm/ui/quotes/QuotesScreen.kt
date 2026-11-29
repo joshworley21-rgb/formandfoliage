@@ -114,7 +114,7 @@ private data class QuoteItemForm(
 )
 
 @Composable
-fun QuotesScreen(viewModel: CrmViewModel) {
+fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -273,6 +273,7 @@ fun QuotesScreen(viewModel: CrmViewModel) {
                     )
                 },
             )
+            tabs?.invoke()
 
             LazyColumn(
                 modifier = Modifier

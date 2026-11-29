@@ -69,7 +69,7 @@ private val MOVE_TO_STATUSES = listOf(
 )
 
 @Composable
-fun EnquiriesScreen(viewModel: CrmViewModel, onStartQuote: (Enquiry) -> Unit) {
+fun EnquiriesScreen(viewModel: CrmViewModel, onStartQuote: (Enquiry) -> Unit, tabs: (@Composable () -> Unit)? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -153,6 +153,7 @@ fun EnquiriesScreen(viewModel: CrmViewModel, onStartQuote: (Enquiry) -> Unit) {
             title = "Enquiries",
             subtitle = "From the website, ready to quote",
         )
+        tabs?.invoke()
         LazyColumn(
             modifier = Modifier
                 .weight(1f)

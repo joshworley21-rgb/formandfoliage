@@ -87,7 +87,7 @@ import uk.co.jwgardenservices.crm.ui.common.SectionLabel
 import uk.co.jwgardenservices.crm.ui.common.StatusTile
 
 @Composable
-fun InvoicesScreen(viewModel: CrmViewModel) {
+fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -291,6 +291,7 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                 )
             },
         )
+        tabs?.invoke()
         LazyColumn(
             modifier = Modifier
                 .weight(1f)

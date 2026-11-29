@@ -83,7 +83,7 @@ import uk.co.jwgardenservices.crm.ui.common.PillStyle
 import uk.co.jwgardenservices.crm.ui.common.StatTile
 
 @Composable
-fun VisitsScreen(viewModel: CrmViewModel) {
+fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val unbilled = state.visits.filter { !it.billed && !it.missed }
@@ -133,6 +133,7 @@ fun VisitsScreen(viewModel: CrmViewModel) {
                 )
             },
         )
+        tabs?.invoke()
         LazyColumn(
             modifier = Modifier
                 .weight(1f)

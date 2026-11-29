@@ -166,4 +166,10 @@ class PageScreenshotTest {
     @Test fun settingsLight() = shoot("settings", dark = false) { uk.co.jwgardenservices.crm.ui.settings.SettingsScreen(viewModel) }
 
     @Test fun enquiriesLight() = shoot("enquiries", dark = false) { uk.co.jwgardenservices.crm.ui.enquiries.EnquiriesScreen(viewModel, onStartQuote = {}) }
+
+    @Test fun billingLight() = shoot("billing", dark = false) { uk.co.jwgardenservices.crm.ui.main.BillingPages(viewModel) }
+
+    @Test fun workInLight() = shoot("work_in", dark = false) {
+        uk.co.jwgardenservices.crm.ui.main.WorkInPages(viewModel, startOnQuotes = true, onStartQuote = {})
+    }
 }
