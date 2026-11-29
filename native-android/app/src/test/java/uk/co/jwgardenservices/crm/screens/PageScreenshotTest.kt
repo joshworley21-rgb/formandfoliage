@@ -152,4 +152,18 @@ class PageScreenshotTest {
     @Test fun rotaLight() = shoot("rota", dark = false) { ScheduleScreen(viewModel, isStaff = false) }
 
     @Test fun clientsLight() = shoot("clients", dark = false) { ClientsScreen(viewModel, isStaff = false) }
+
+    @Test fun invoicesLight() = shoot("invoices", dark = false) { uk.co.jwgardenservices.crm.ui.invoices.InvoicesScreen(viewModel) }
+
+    @Test fun visitsLight() = shoot("visits", dark = false) { uk.co.jwgardenservices.crm.ui.visits.VisitsScreen(viewModel) }
+
+    @Test fun quotesLight() = shoot("quotes", dark = false) { uk.co.jwgardenservices.crm.ui.quotes.QuotesScreen(viewModel) }
+
+    @Test fun businessLight() = shoot("business", dark = false) {
+        uk.co.jwgardenservices.crm.ui.business.BusinessRunningScreen(viewModel, onOpenInvoices = {}, onOpenSchedule = {}, onOpenClients = {})
+    }
+
+    @Test fun settingsLight() = shoot("settings", dark = false) { uk.co.jwgardenservices.crm.ui.settings.SettingsScreen(viewModel) }
+
+    @Test fun enquiriesLight() = shoot("enquiries", dark = false) { uk.co.jwgardenservices.crm.ui.enquiries.EnquiriesScreen(viewModel, onStartQuote = {}) }
 }
