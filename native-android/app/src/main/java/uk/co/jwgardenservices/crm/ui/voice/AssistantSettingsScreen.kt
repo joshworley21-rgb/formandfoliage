@@ -1173,10 +1173,27 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                 )
+                var newNote by remember { mutableStateOf("") }
+                OutlinedTextField(
+                    value = newNote,
+                    onValueChange = { newNote = it },
+                    label = { Text("Add a note, e.g. Mrs Smith's gate code is 4321") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    enabled = newNote.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            AssistantMemory.remember(context, newNote)
+                            newNote = ""
+                        }
+                    },
+                ) { Text("Remember this") }
                 if (facts.isEmpty()) {
                     Text(
-                        text = "Say “remember that …” to teach it something about the business. " +
-                            "“What do you remember?” reads the list back, “forget …” removes one.",
+                        text = "Or say “remember that …” or “make a note that …”. " +
+                            "“What do you remember about the Smiths?” finds notes, “forget …” removes one. " +
+                            "The chat uses the notes that match your question.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

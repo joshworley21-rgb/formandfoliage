@@ -282,11 +282,15 @@ object ChatBrain {
         if (style.isNotBlank()) appendLine(style)
         appendLine("Business data:")
         appendLine(snapshot)
-        if (remembered.isNotEmpty()) appendLine("Remembered: " + remembered.take(6).joinToString("; ") + ".")
+        if (remembered.isNotEmpty()) {
+            // Notes the owner asked to be remembered; they outrank a guess.
+            appendLine("Things $owner asked you to remember:")
+            remembered.take(MemoryRecall.MAX_IN_PROMPT).forEach { appendLine("- $it") }
+        }
         if (recent.isNotEmpty()) {
             // The last few messages, so a follow-up question keeps its meaning.
             appendLine("Conversation so far:")
-            recent.takeLast(4).forEach { (fromOwner, text) ->
+            recent.takeLast(6).forEach { (fromOwner, text) ->
                 appendLine((if (fromOwner) "$owner: " else "You: ") + text.replace(Regex("\\s+"), " ").take(200))
             }
         }

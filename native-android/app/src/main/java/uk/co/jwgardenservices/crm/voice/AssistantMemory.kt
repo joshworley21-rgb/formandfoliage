@@ -40,7 +40,7 @@ private val Context.assistantMemoryStore by preferencesDataStore(name = "assista
 object AssistantMemory {
 
     const val MAX_TURNS = 24
-    const val MAX_FACTS = 50
+    const val MAX_FACTS = 100
 
     /**
      * The last sentence the assistant actually spoke, so "say again" can

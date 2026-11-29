@@ -2592,9 +2592,11 @@ class AssistantService : Service() {
         if (!_callActive.value) runCatching { speech.releaseIdle() }
         val data = chatSnapshotData()
         // The message being answered is already the last turn; the ones before it are the conversation.
-        val recent = _turns.value.dropLast(1).takeLast(4).map { it.fromUser to it.text }
+        val recent = _turns.value.dropLast(1).takeLast(6).map { it.fromUser to it.text }
         val snapshot = ChatSnapshot.format(data, question, recent.joinToString(" ") { it.second })
-        val facts = runCatching { AssistantMemory.facts(this).map { it.text } }.getOrDefault(emptyList())
+        val facts = runCatching {
+            MemoryRecall.pick(AssistantMemory.facts(this).map { it.text }, question, recent.map { it.second })
+        }.getOrDefault(emptyList())
         val system = ChatBrain.system(
             owner = VoiceLines.OWNER_NAME,
             snapshot = snapshot,
@@ -2901,13 +2903,22 @@ class AssistantService : Service() {
      */
     private suspend fun memoryCommand(text: String): String? {
         val lower = text.lowercase().trim()
+        MemoryRecall.recallTopic(text)?.let { topic ->
+            val all = AssistantMemory.facts(this).map { it.text }
+            val found = MemoryRecall.about(all, topic)
+            return if (found.isEmpty()) "I don't have anything noted about $topic."
+            else "About $topic: " + found.joinToString("; ") + "."
+        }
         if (lower.contains("what do you remember") ||
             lower.contains("what have you remembered") ||
             lower == "what do you know"
         ) {
             val facts = AssistantMemory.facts(this)
             if (facts.isEmpty()) return "I haven't been told anything to remember yet."
-            return "I remember: " + facts.joinToString("; ") { it.text } + "."
+            // The newest ten; the full list is in Settings.
+            val newest = facts.takeLast(10).joinToString("; ") { it.text }
+            val more = facts.size - 10
+            return "I remember: $newest." + if (more > 0) " And $more older notes, all listed in Settings." else ""
         }
         if (lower.startsWith("forget everything") ||
             lower == "forget it all" ||
@@ -2916,12 +2927,7 @@ class AssistantService : Service() {
             AssistantMemory.forgetEverything(this)
             return "Done. My memory is empty."
         }
-        Regex(
-            "^\\s*(?:please\\s+)?remember(?:\\s+that)?\\s+(.+)$",
-            RegexOption.IGNORE_CASE,
-        ).find(text)?.let { match ->
-            val fact = match.groupValues[1].trim()
-            if (fact.isBlank()) return null
+        MemoryRecall.noteIn(text)?.let { fact ->
             val added = AssistantMemory.remember(this, fact)
             return if (added) "I'll remember that." else "I already had that one."
         }
