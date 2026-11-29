@@ -238,7 +238,7 @@ fun PhoneCheckCard() {
                         answer.isNullOrBlank() -> "${model.label}: FAILED to answer (memory or files)"
                         used != null && used != model ->
                             "${model.label}: could not load, ${used.label} answered instead (${"%.1f".format(seconds)} s)"
-                        else -> "${model.label}: works, answered in ${"%.1f".format(seconds)} s (including loading)"
+                        else -> "${model.label}: works on the ${LocalLlm.lastBackend}, answered in ${"%.1f".format(seconds)} s (including loading)"
                     }
                 }
                 lines += "Free memory at end: ${freeMemoryMb(context)} MB"

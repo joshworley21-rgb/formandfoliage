@@ -317,29 +317,80 @@ object LocalLlm {
             return@synchronized null
         }
         for (model in options) {
-            val engine = runCatching {
-                enableTimings()
-                val started = System.currentTimeMillis()
-                Engine(
-                    EngineConfig(
-                        modelPath = file(app, model).absolutePath,
-                        backend = Backend.CPU(),
-                        cacheDir = app.cacheDir.path,
-                    ),
-                ).also {
-                    it.initialize()
-                    CrashLog.note(
-                        app,
-                        TAG,
-                        "${model.id} loaded in ${System.currentTimeMillis() - started} ms",
-                    )
-                }
-            }.onFailure {
-                CrashLog.note(app, TAG, "${model.id} load failed: ${it.message}")
-            }.getOrNull()
+            // The clever model's file is built for a phone's graphics chip, where it runs
+            // several times faster than on the processor. Try that first, once a device has
+            // not crashed on it, and fall back to the processor.
+            val tryGpu = model == LlmModel.Large && GpuGuard.allowed(app)
+            var engine: Engine? = null
+            if (tryGpu) {
+                GpuGuard.starting(app)
+                engine = open(app, model, Backend.GPU(), "GPU")
+                GpuGuard.finished(app, worked = engine != null)
+                if (engine != null) lastBackend = "graphics chip"
+            }
+            if (engine == null) {
+                engine = open(app, model, Backend.CPU(), "CPU")
+                if (engine != null) lastBackend = "processor"
+            }
             if (engine != null) return@synchronized Loaded(engine, model, smart).also { loaded = it }
         }
         null
+    }
+
+    private fun open(app: Context, model: LlmModel, backend: Backend, label: String): Engine? = runCatching {
+        enableTimings()
+        val started = System.currentTimeMillis()
+        Engine(
+            EngineConfig(
+                modelPath = file(app, model).absolutePath,
+                backend = backend,
+                cacheDir = app.cacheDir.path,
+            ),
+        ).also {
+            it.initialize()
+            CrashLog.note(app, TAG, "${model.id} loaded on $label in ${System.currentTimeMillis() - started} ms")
+        }
+    }.onFailure {
+        CrashLog.note(app, TAG, "${model.id} $label load failed: ${it.message}")
+    }.getOrNull()
+
+    /** Where the last model ran, for the phone check: "graphics chip" or "processor". */
+    @Volatile
+    var lastBackend: String = "processor"
+        private set
+
+    /**
+     * Remembers whether the graphics chip works for the clever model. A crash while
+     * opening it would kill the app before any error could be caught, so the attempt
+     * is written down first: if the app comes back and finds it unfinished, the
+     * graphics chip is not tried again.
+     */
+    private object GpuGuard {
+        private const val PREFS = "llm-gpu"
+        private const val KEY = "state"
+
+        fun allowed(app: Context): Boolean {
+            val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            return when (prefs.getString(KEY, "untested")) {
+                "trying" -> {
+                    // The last attempt never finished: it took the app down.
+                    prefs.edit().putString(KEY, "bad").commit()
+                    CrashLog.note(app, TAG, "graphics chip crashed the app last time; using the processor")
+                    false
+                }
+                "bad" -> false
+                else -> true
+            }
+        }
+
+        fun starting(app: Context) {
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, "trying").commit()
+        }
+
+        fun finished(app: Context, worked: Boolean) {
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY, if (worked) "ok" else "bad").commit()
+        }
     }
 
     fun release() {
