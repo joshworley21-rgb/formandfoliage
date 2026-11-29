@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.clients
 
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.aspectRatio
@@ -85,10 +86,19 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     var photoHistory by remember { mutableStateOf<Client?>(null) }
     var saveError by remember { mutableStateOf<String?>(null) }
 
-    val filtered = remember(state.clients, query) {
-        filterBy(state.clients, query) { client ->
-            listOf(client.name, client.address, client.phone, client.email)
-        }
+    var sort by rememberSaveable { mutableStateOf(uk.co.jwgardenservices.crm.domain.ClientSort.Name) }
+    val today = java.time.LocalDate.now()
+    val statuses = remember(state.clients, state.visits, state.jobs, state.invoices) {
+        uk.co.jwgardenservices.crm.domain.ClientStatuses.of(state.clients, state.visits, state.jobs, state.invoices, today)
+    }
+    val filtered = remember(state.clients, query, sort, statuses) {
+        uk.co.jwgardenservices.crm.domain.ClientStatuses.sort(
+            filterBy(state.clients, query) { client ->
+                listOf(client.name, client.address, client.phone, client.email)
+            },
+            statuses,
+            sort,
+        )
     }
 
     if (state.loading) {
@@ -157,6 +167,16 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                 )
             }
 
+            if (state.clients.size > 1) item {
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(uk.co.jwgardenservices.crm.domain.ClientSort.entries.filter { !isStaff || it != uk.co.jwgardenservices.crm.domain.ClientSort.Owes }) { option ->
+                        uk.co.jwgardenservices.crm.ui.common.FilterPill(option.label, sort == option, { sort = option })
+                    }
+                }
+            }
+
             if (state.clients.isEmpty()) {
                 item {
                     EmptyState(
@@ -183,6 +203,8 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                 ClientCard(
                     client = client,
                     isStaff = isStaff,
+                    status = statuses[client.id],
+                    today = today,
                     onClick = if (isStaff) {
                         null
                     } else {
@@ -257,17 +279,22 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
 }
 
 @Composable
-private fun ClientCard(client: Client, isStaff: Boolean, onClick: (() -> Unit)?, onPhotos: (() -> Unit)?) {
+private fun ClientCard(
+    client: Client,
+    isStaff: Boolean,
+    onClick: (() -> Unit)?,
+    onPhotos: (() -> Unit)?,
+    status: uk.co.jwgardenservices.crm.domain.ClientStatus? = null,
+    today: java.time.LocalDate = java.time.LocalDate.now(),
+) {
     JwCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = onClick != null) { onClick?.invoke() },
         padding = PaddingValues(0.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column(modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 4.dp)) {
+        Row(verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -301,15 +328,22 @@ private fun ClientCard(client: Client, isStaff: Boolean, onClick: (() -> Unit)?,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
-            ContactButtons(
-                phone = client.phone,
-                address = client.address,
-                clientName = client.name,
-                defaultMessage = "Hi ${client.name}, ",
-            )
-            IconButton(onClick = { onPhotos?.invoke() }) {
-                Icon(Icons.Outlined.PhotoCamera, contentDescription = "Job photos for ${client.name}")
+                // At a glance: when they were last done, when they're next booked, what they owe.
+                uk.co.jwgardenservices.crm.domain.ClientStatuses.line(status, today)?.let { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (!isStaff && (status?.owed ?: 0.0) > 0.0) {
+                    Text(
+                        text = "Owes ${money(status!!.owed)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
             if (!isStaff) {
                 Icon(
@@ -318,6 +352,25 @@ private fun ClientCard(client: Client, isStaff: Boolean, onClick: (() -> Unit)?,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+        // The actions along the bottom, so the name and address get the card's full width.
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.offset(x = (-12).dp)) {
+            ContactButtons(
+                phone = client.phone,
+                address = client.address,
+                clientName = client.name,
+                defaultMessage = "Hi ${client.name}, ",
+                alwaysShow = true,
+            )
+            IconButton(onClick = { onPhotos?.invoke() }) {
+                Icon(
+                    Icons.Outlined.PhotoCamera,
+                    contentDescription = "Job photos for ${client.name}",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
         }
     }
 }

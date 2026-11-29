@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.visits
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -89,6 +90,7 @@ fun VisitsScreen(viewModel: CrmViewModel) {
     val clientNames = remember(state.clients) { state.clients.associate { it.id to it.name } }
 
     var creating by remember { mutableStateOf(false) }
+    var showUnbilledOnly by rememberSaveable { mutableStateOf(true) }
     var defaultMissed by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Visit?>(null) }
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -173,15 +175,49 @@ fun VisitsScreen(viewModel: CrmViewModel) {
             return@LazyColumn
         }
 
-        items(state.visits, key = { it.id }) { visit ->
-            VisitCard(
-                visit = visit,
-                clientName = clientNames[visit.clientId] ?: "Client",
-                onClick = {
-                    saveError = null
-                    editing = visit
-                },
-            )
+        // Unbilled first, as that is what needs doing; All shows the history by month.
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                uk.co.jwgardenservices.crm.ui.common.FilterPill(
+                    "Unbilled (${unbilled.size})", showUnbilledOnly, { showUnbilledOnly = true },
+                )
+                uk.co.jwgardenservices.crm.ui.common.FilterPill("All", !showUnbilledOnly, { showUnbilledOnly = false })
+            }
+        }
+        val shown = (if (showUnbilledOnly) unbilled else state.visits).sortedByDescending { it.visitDate }
+        if (shown.isEmpty()) {
+            item {
+                Text(
+                    text = "Nothing waiting to be billed. Every visit is on an invoice.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        shown.groupBy { it.visitDate.take(7) }.forEach { (month, rows) ->
+            item(key = "month-$month") {
+                val label = runCatching {
+                    java.time.YearMonth.parse(month).format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.UK))
+                }.getOrDefault(month)
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Text(
+                        "${money(rows.filter { !it.missed }.sumOf { it.amount })} · ${rows.size} ${if (rows.size == 1) "visit" else "visits"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            items(rows, key = { it.id }) { visit ->
+                VisitCard(
+                    visit = visit,
+                    clientName = clientNames[visit.clientId] ?: "Client",
+                    onClick = {
+                        saveError = null
+                        editing = visit
+                    },
+                )
+            }
         }
     }
     }
