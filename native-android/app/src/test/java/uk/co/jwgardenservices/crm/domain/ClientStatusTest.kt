@@ -54,3 +54,13 @@ class ClientStatusTest {
         assertEquals("c", ClientStatuses.sort(all, statuses, ClientSort.Next).first().id)
     }
 }
+
+class ShortAddressTest {
+    @Test
+    fun keepsFirstLineAndPostcode() {
+        assertEquals("4 Mill Lane, HP22 5DF", uk.co.jwgardenservices.crm.ui.clients.shortAddress("4 Mill Lane, Bierton, Aylesbury HP22 5DF"))
+        assertEquals("Badgers Oak", uk.co.jwgardenservices.crm.ui.clients.shortAddress("Badgers Oak, Wendover"))
+        assertEquals("HP22 5DF", uk.co.jwgardenservices.crm.ui.clients.shortAddress("HP22 5DF"))
+        assertNull(uk.co.jwgardenservices.crm.ui.clients.shortAddress("  "))
+    }
+}

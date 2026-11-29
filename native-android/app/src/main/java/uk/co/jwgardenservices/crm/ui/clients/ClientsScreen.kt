@@ -312,28 +312,38 @@ private fun ClientCard(
                         )
                     }
                 }
+                // One line of address (first line and postcode) and one line of rate,
+                // last and next visit: short enough to scan, with gaps shown in amber.
+                val address = shortAddress(client.address)
                 Text(
-                    text = client.address ?: "No address saved",
+                    text = address ?: "No address",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (address == null) JwTheme.colors.attention else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
-                if (!isStaff) {
-                    Text(
-                        text = if (client.billingMode == "fixed") {
-                            "${money(client.fixedPrice)} per visit"
-                        } else {
-                            "${money(client.hourlyRate)} per hour"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                val rate = when {
+                    isStaff -> null
+                    client.billingMode == "fixed" && client.fixedPrice > 0 -> "${money(client.fixedPrice)}/visit"
+                    client.billingMode != "fixed" && client.hourlyRate > 0 -> "${money(client.hourlyRate)}/h"
+                    else -> ""
                 }
-                // At a glance: when they were last done, when they're next booked, what they owe.
-                uk.co.jwgardenservices.crm.domain.ClientStatuses.line(status, today)?.let { line ->
+                val visits = uk.co.jwgardenservices.crm.domain.ClientStatuses.line(status, today)
+                androidx.compose.foundation.layout.Row {
+                    if (rate == "") {
+                        Text(
+                            text = "Rate not set",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JwTheme.colors.attention,
+                        )
+                    }
                     Text(
-                        text = line,
+                        text = listOfNotNull(rate?.takeIf { it.isNotEmpty() }, visits).joinToString(" · ")
+                            .let { if (rate == "" && it.isNotEmpty()) " · $it" else it },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                 }
                 if (!isStaff && (status?.owed ?: 0.0) > 0.0) {
@@ -633,4 +643,18 @@ private fun ClientPhotosDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
+}
+
+
+private val POSTCODE = Regex("""\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b""", RegexOption.IGNORE_CASE)
+
+/** "4 Mill Lane, Bierton, Aylesbury HP22 5DF" → "4 Mill Lane, HP22 5DF"; null when blank. */
+internal fun shortAddress(address: String?): String? {
+    val full = address?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val first = full.split(',', '\n').first().trim()
+    val postcode = POSTCODE.find(full)?.value?.uppercase()
+    return when {
+        postcode == null || first.contains(postcode, ignoreCase = true) -> first
+        else -> "$first, $postcode"
+    }
 }

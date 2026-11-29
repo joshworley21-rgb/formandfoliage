@@ -77,14 +77,19 @@ fun costBreakdown(costs: List<RunningCost>): List<CostBreakdown> {
         .sortedWith(compareByDescending<CostBreakdown> { it.monthly }.thenBy { it.category.label })
 }
 
-/** £1.5k rather than £1,500.00 — for the one number that has to fit a card. */
+/**
+ * The money on a card: exact pounds, with pence only when there are some
+ * ("£1,080", "£1,080.50"), because "£1.1k" hides what is actually owed or
+ * earned. Only six-figure sums shorten ("£125k"), as they would not fit a card.
+ */
 fun moneyCompact(value: Double?): String {
     val amount = value ?: 0.0
     val abs = kotlin.math.abs(amount)
+    val pence = Math.round(abs * 100) % 100 != 0L
     return when {
         abs >= 1_000_000 -> String.format(java.util.Locale.UK, "£%.1fm", amount / 1_000_000)
-        abs >= 10_000 -> String.format(java.util.Locale.UK, "£%.0fk", amount / 1_000)
-        abs >= 1_000 -> String.format(java.util.Locale.UK, "£%.1fk", amount / 1_000)
-        else -> String.format(java.util.Locale.UK, "£%.0f", amount)
+        abs >= 100_000 -> String.format(java.util.Locale.UK, "£%.0fk", amount / 1_000)
+        abs >= 10_000 || !pence -> String.format(java.util.Locale.UK, "£%,.0f", amount)
+        else -> String.format(java.util.Locale.UK, "£%,.2f", amount)
     }
 }

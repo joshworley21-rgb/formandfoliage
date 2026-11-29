@@ -1308,8 +1308,7 @@ internal fun ReadyToBillCard(
                 HorizontalDivider()
             }
             Text(
-                text = "Bill all shows the invoice first. Confirming makes a draft in the list below, " +
-                    "so you can still adjust it before sending.",
+                text = "You'll see the invoice before anything is made.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 10.dp),

@@ -406,6 +406,8 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                     net = weekNet,
                     materials = weekMaterials,
                     hideMoney = hideMoney,
+                    done = totals.visitIncome,
+                    booked = totals.scheduledIncome,
                 )
             }
             if (!isStaff) {
@@ -1025,6 +1027,8 @@ private fun WeekTotals(
     net: Double,
     materials: Double,
     hideMoney: Boolean,
+    done: Double = income,
+    booked: Double = 0.0,
 ) {
     fun value(amount: Double): String = if (hideMoney) "•••" else moneyCompact(amount)
     ForestCard(modifier = Modifier.fillMaxWidth()) {
@@ -1039,6 +1043,15 @@ private fun WeekTotals(
             if (labour > 0.0) ForestFigure("Labour", value(labour), Modifier.weight(1f))
             if (overheads > 0.0) ForestFigure("Overheads", value(overheads), Modifier.weight(1f))
             if (labour > 0.0 || overheads > 0.0) ForestFigure("Net profit", value(net), Modifier.weight(1f))
+        }
+        // The split Home shows: logged visits, then jobs booked but not logged yet.
+        if (booked > 0.0) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "${value(done)} done · ${value(booked)} booked",
+                style = MaterialTheme.typography.bodySmall,
+                color = JwTheme.colors.onForestMuted.copy(alpha = 0.75f),
+            )
         }
         if (materials > 0.0) {
             Spacer(Modifier.height(8.dp))
@@ -1196,7 +1209,8 @@ private fun WeekJobTile(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             JwTokens.hairline,
-            if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+            // Brass is kept for create/review actions; a booking is outlined in the page's own line colour.
+            if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {

@@ -50,14 +50,20 @@ fun glassEdge(): Brush {
         if (dark) {
             listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.04f))
         } else {
-            listOf(Color.White.copy(alpha = 0.95f), JwTheme.colors.cardBorder.copy(alpha = 0.60f))
+            // A real edge, not a white-to-faint fade: cards have to stay distinct on a
+            // cream page in bright daylight. Slightly darker at the foot, like a shadow.
+            listOf(JwTheme.colors.cardBorder, JwTheme.colors.cardBorder.copy(red = JwTheme.colors.cardBorder.red * 0.92f, green = JwTheme.colors.cardBorder.green * 0.92f, blue = JwTheme.colors.cardBorder.blue * 0.92f))
         },
     )
 }
 
 /** The fill of a glass card: the card colour, let through a little. */
 @Composable
-fun glassFill(strength: Float = 0.80f): Color = MaterialTheme.colorScheme.surface.copy(alpha = strength)
+fun glassFill(strength: Float = 0.80f): Color {
+    // In light mode the card is nearly solid: see-through cream on cream washes out outdoors.
+    val light = MaterialTheme.colorScheme.surface.luminance() >= 0.5f
+    return MaterialTheme.colorScheme.surface.copy(alpha = if (light) maxOf(strength, 0.94f) else strength)
+}
 
 /** The colour the backdrop wash ends on, for anything docked at the bottom edge. */
 @Composable

@@ -67,6 +67,7 @@ import uk.co.jwgardenservices.crm.domain.hoursLabel
 import uk.co.jwgardenservices.crm.domain.localDate
 import uk.co.jwgardenservices.crm.domain.money
 import uk.co.jwgardenservices.crm.domain.moneyCompact
+import uk.co.jwgardenservices.crm.domain.rotaWeekTotals
 import uk.co.jwgardenservices.crm.domain.monthlyRunningCosts
 import uk.co.jwgardenservices.crm.domain.overdueInvoices
 import uk.co.jwgardenservices.crm.domain.parseDate
@@ -132,14 +133,23 @@ fun DashboardScreen(
     val weekMaterials = weekVisits.sumOf { it.materialsCost }
     val weekLabour = weekVisits.sumOf { it.hours } * labourRate
     val weekOverheads = state.runningCosts.monthlyRunningCosts() * 12.0 / 52.0
-    val lastWeekNet = lastWeekVisits.sumOf { it.amount } -
-        lastWeekVisits.sumOf { it.materialsCost } -
-        lastWeekVisits.sumOf { it.hours } * labourRate - weekOverheads
-    val weekNet = weekIncome - weekMaterials - weekLabour - weekOverheads
+    // Like for like: last week up to the same weekday, not all of it against a part week.
+    val sameDayLastWeek = today.minusDays(7)
+    val lastWeekSoFar = lastWeekVisits.filter { parseDate(it.visitDate)?.isAfter(sameDayLastWeek) != true }
+    val elapsedShare = today.dayOfWeek.value / 7.0
+    val lastWeekNet = lastWeekSoFar.sumOf { it.amount } -
+        lastWeekSoFar.sumOf { it.materialsCost } -
+        lastWeekSoFar.sumOf { it.hours } * labourRate - weekOverheads * elapsedShare
+    val weekNet = weekIncome - weekMaterials - weekLabour - weekOverheads * (today.dayOfWeek.value / 7.0)
     val monthIncome = monthVisits.sumOf { it.amount }
-    val weekProjected = weekIncome / today.dayOfWeek.value.coerceAtLeast(1) * 7
-    val monthProjected = monthIncome / today.dayOfMonth.coerceAtLeast(1) *
-        month.lengthOfMonth()
+    // "Done + booked" is the Rota's own sum (logged visits plus booked jobs not yet
+    // logged), so Home and the Rota's Week totals always show the same figure.
+    val weekTotals = rotaWeekTotals(weekStart, weekEnd, state.visits, state.jobs, state.clients, labourRate, weekOverheads)
+    val monthTotals = rotaWeekTotals(
+        month.atDay(1), month.atEndOfMonth(), state.visits, state.jobs, state.clients, labourRate, 0.0,
+    )
+    val weekProjected = weekTotals.income
+    val monthProjected = monthTotals.income
 
     val scheduled = state.jobs.filter { it.status == "scheduled" }
     val weekJobs = scheduled.filter { job ->
@@ -149,7 +159,6 @@ fun DashboardScreen(
     }
     val todayJobs = scheduled.onDay(today)
     val weekHours = weekJobs.sumOf { it.durationMinutes / 60.0 }
-    val capacity = ((weekHours / 40.0) * 100).toInt()
 
     val outstanding = state.invoices.filter { it.status == "sent" }
         .sumOf { it.total }
@@ -221,7 +230,7 @@ fun DashboardScreen(
                         projectedValue = moneyCompact(weekProjected),
                         projected = projected,
                         detail = "${weekVisits.size} ${if (weekVisits.size == 1) "visit" else "visits"} · so far",
-                        hint = if (projected) "Projected to Sunday" else "Swipe to see projected →",
+                        hint = if (projected) "Done + booked, as on the Rota" else "Swipe for done + booked →",
                         modifier = Modifier.weight(1f),
                     )
                     HomeStat(
@@ -230,7 +239,7 @@ fun DashboardScreen(
                         projectedValue = moneyCompact(monthProjected),
                         projected = projected,
                         detail = "${monthVisits.size} ${if (monthVisits.size == 1) "visit" else "visits"} · so far",
-                        hint = if (projected) "Projected month end" else "Swipe to see projected →",
+                        hint = if (projected) "Done + booked this month" else "Swipe for done + booked →",
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -297,7 +306,8 @@ fun DashboardScreen(
                             busiest = busiest,
                             topClientName = topClient?.key?.let { clientNames[it] ?: "Client" },
                             topClientValue = topClient?.value ?: 0.0,
-                            capacity = capacity,
+                            hoursDone = weekVisits.sumOf { it.hours },
+                            totals = weekTotals,
                             weekHours = weekHours,
                         )
                         HomeTab.Today -> TodayPanel(
@@ -368,7 +378,7 @@ private fun HomeStat(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = if (projected) "projected" else detail,
+            text = if (projected) "done + booked" else detail,
             style = MaterialTheme.typography.bodySmall,
             color = palette.onForestMuted.copy(alpha = 0.8f),
             maxLines = 1,
@@ -473,7 +483,8 @@ private fun WeekPanel(
     busiest: DaySeries?,
     topClientName: String?,
     topClientValue: Double,
-    capacity: Int,
+    hoursDone: Double,
+    totals: uk.co.jwgardenservices.crm.domain.RotaWeekTotals,
     weekHours: Double,
 ) {
     val delta = weekNet - lastWeekNet
@@ -492,7 +503,7 @@ private fun WeekPanel(
                 color = if (delta < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = " vs last week",
+                text = " vs last week by this day",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -509,15 +520,16 @@ private fun WeekPanel(
             "—"
         })
         SummaryRow("Top client", if (topClientName != null) "$topClientName · ${money(topClientValue)}" else "—")
-        SummaryRow("Capacity", "$capacity% · ${hoursLabel(weekHours)} of 40h")
+        SummaryRow("Hours", "${hoursLabel(hoursDone)} done · ${hoursLabel(weekHours)} still booked")
         HorizontalDivider()
         Spacer(Modifier.height(12.dp))
-        SectionLabel("Profit & loss")
-        SummaryRow("Income", money(weekIncome))
-        SummaryRow("Labour", money(weekLabour))
-        SummaryRow("Materials", money(weekMaterials))
-        SummaryRow("Overheads", money(weekOverheads))
-        SummaryRow("Net profit", money(weekNet), emphasis = true)
+        // The same figures as the Rota's Week totals: logged visits plus booked jobs.
+        SectionLabel("Profit & loss · done + booked")
+        SummaryRow("Income", money(totals.income))
+        if (totals.labour > 0.0) SummaryRow("Labour", money(totals.labour))
+        if (totals.materials > 0.0) SummaryRow("Materials", money(totals.materials))
+        if (weekOverheads > 0.0) SummaryRow("Running costs", money(weekOverheads))
+        SummaryRow("Net profit", money(totals.net), emphasis = true)
     }
 }
 

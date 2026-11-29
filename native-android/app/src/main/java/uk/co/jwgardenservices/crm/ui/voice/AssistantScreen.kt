@@ -123,6 +123,22 @@ fun AssistantScreen(onOpenSettings: (() -> Unit)? = null) {
     var granted by remember { mutableStateOf(micGranted(context)) }
     var draft by remember { mutableStateOf("") }
     var speakReplies by remember { mutableStateOf(false) }
+    // Live connection state, from the system's own network callbacks (no polling).
+    var online by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+        online = uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.online(context)
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                online = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }
+            override fun onLost(network: android.net.Network) {
+                online = false
+            }
+        }
+        runCatching { manager?.registerDefaultNetworkCallback(callback) }
+        onDispose { runCatching { manager?.unregisterNetworkCallback(callback) } }
+    }
     LaunchedEffect(service, speakReplies) { service?.setChatSpeak(speakReplies) }
 
     val permission = rememberLauncherForActivityResult(
@@ -317,6 +333,11 @@ fun AssistantScreen(onOpenSettings: (() -> Unit)? = null) {
             SetupBanner(onOpen = onOpenSettings)
             Spacer(Modifier.height(8.dp))
         }
+
+        // Where the Secretary is at a glance: on a call (and what it is doing), and
+        // whether it can reach the internet or is answering from the phone alone.
+        SecretaryStatus(callActive = callActive, muted = muted, speaking = speaking, thinking = thinking, online = online)
+        Spacer(Modifier.height(6.dp))
 
         Transcript(
             turns = turns,
@@ -778,3 +799,28 @@ private fun micGranted(context: Context): Boolean = ContextCompat.checkSelfPermi
     context,
     Manifest.permission.RECORD_AUDIO,
 ) == PackageManager.PERMISSION_GRANTED
+
+
+@Composable
+private fun SecretaryStatus(callActive: Boolean, muted: Boolean, speaking: Boolean, thinking: Boolean, online: Boolean) {
+    val (dot, text) = when {
+        callActive && muted -> JwTheme.colors.attention to "On call · muted"
+        callActive && speaking -> MaterialTheme.colorScheme.primary to "On call · speaking"
+        callActive && thinking -> MaterialTheme.colorScheme.primary to "On call · thinking"
+        callActive -> MaterialTheme.colorScheme.primary to "On call · listening"
+        else -> MaterialTheme.colorScheme.outline to "Type below, or tap the phone to talk"
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+        Box(Modifier.size(8.dp).background(dot, CircleShape))
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!online) {
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "Offline: answers from the phone only",
+                style = MaterialTheme.typography.labelMedium,
+                color = JwTheme.colors.attention,
+            )
+        }
+    }
+}
