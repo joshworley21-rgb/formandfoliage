@@ -301,8 +301,17 @@ class FreeWebAnswers(private val context: Context) {
         val results = search(topic)
         if (results.isEmpty()) return null
         CrashLog.note(context, TAG, "web results: " + results.take(3).joinToString { it.site })
+        val key = AssistantPreferences.openRouterKeyFlow(context).first()
         if (!deep) {
-            // On a call: the best snippet, said straight away.
+            // On a call: the big model can write a proper answer from the snippets in a few
+            // seconds; without it (or if it is slow), the best snippet is said straight away.
+            if (key.isNotBlank()) {
+                onStatus("Writing the answer…")
+                val snippets = results.take(5).filter { it.snippet.isNotBlank() }
+                    .map { it to it.snippet }
+                OpenRouterWeb.ask(key, sourcesPrompt(snippets, spoken = true), question, maxTokens = 160, timeoutSeconds = 8)
+                    ?.let(ChatBrain::tidy)?.takeIf { it.isNotBlank() }?.let { return it }
+            }
             val best = results.firstOrNull { it.snippet.length > 40 } ?: return null
             return "From ${best.site}: ${spokenSummary(best.snippet)}"
         }
@@ -318,25 +327,35 @@ class FreeWebAnswers(private val context: Context) {
             return "From ${best.site}: ${spokenSummary(best.snippet)}"
         }
         onStatus("Writing the answer…")
-        val system = buildString {
-            appendLine("Answer the question using only the sources below, for a UK gardener.")
-            appendLine("Two to four plain sentences, British spelling, no lists. Say which source you used in brackets, e.g. (rhs.org.uk).")
-            appendLine("If the sources do not answer it, say you couldn't find a clear answer.")
-            sources.forEachIndexed { index, (result, text) ->
-                appendLine()
-                appendLine("Source ${index + 1}: ${result.site} — ${result.title}")
-                appendLine(text)
-            }
-        }
-        val written = LocalLlm.generate(context, system, question, maxTokens = 220, temperature = 0.2, smart = true)
-            ?.let(ChatBrain::tidy)
-            ?.takeIf { it.isNotBlank() }
+        val system = sourcesPrompt(sources, spoken = false)
+        // The large free model first when a key is set; the phone's own model otherwise or if it fails.
+        val written = (if (key.isNotBlank()) OpenRouterWeb.ask(key, system, question) else null)
+            ?.let(ChatBrain::tidy)?.takeIf { it.isNotBlank() }
+            ?: LocalLlm.generate(context, system, question, maxTokens = 220, temperature = 0.2, smart = true)
+                ?.let(ChatBrain::tidy)
+                ?.takeIf { it.isNotBlank() }
         val cited = sources.joinToString(", ") { it.first.site }
         return if (written != null) {
             "$written\n\nSources: $cited"
         } else {
             // No model to hand: the first source's best paragraph.
             "From ${sources.first().first.site}: ${spokenSummary(sources.first().second)}"
+        }
+    }
+
+    /** Instructions plus the sources; only public web text, never business data. */
+    private fun sourcesPrompt(sources: List<Pair<WebResult, String>>, spoken: Boolean): String = buildString {
+        appendLine("Answer the question using only the sources below, for a UK gardener.")
+        if (spoken) {
+            appendLine("One or two short spoken sentences, British spelling, no lists or symbols. Mention the source site once.")
+        } else {
+            appendLine("Two to four plain sentences, British spelling, no lists. Say which source you used in brackets, e.g. (rhs.org.uk).")
+        }
+        appendLine("If the sources do not answer it, say you couldn't find a clear answer.")
+        sources.forEachIndexed { index, (result, text) ->
+            appendLine()
+            appendLine("Source ${index + 1}: ${result.site} — ${result.title}")
+            appendLine(text)
         }
     }
 

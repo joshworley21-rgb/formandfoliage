@@ -101,6 +101,7 @@ private val PERSONA_LENGTH_KEY = stringPreferencesKey("persona_length")
 private val PHONON_VOICE_KEY = stringPreferencesKey("phonon_voice")
 private val PHONON_MODEL_KEY = stringPreferencesKey("phonon_model")
 private val HF_TOKEN_KEY = stringPreferencesKey("hf_token")
+private val OPENROUTER_KEY = stringPreferencesKey("openrouter_key")
 private val ASR_ENGINE_KEY = stringPreferencesKey("asr_engine")
 private val FOLLOW_UP_KEY = booleanPreferencesKey("follow_up")
 private val OWNER_NAME_KEY = stringPreferencesKey("owner_name")
@@ -255,6 +256,14 @@ object AssistantPreferences {
 
     suspend fun setHfToken(context: Context, token: String) {
         context.assistantDataStore.edit { it[HF_TOKEN_KEY] = token.trim() }
+    }
+
+    /** An OpenRouter key, kept on this phone only, used to write web answers. Empty means off. */
+    fun openRouterKeyFlow(context: Context): Flow<String> =
+        context.assistantDataStore.data.map { it[OPENROUTER_KEY].orEmpty() }
+
+    suspend fun setOpenRouterKey(context: Context, key: String) {
+        context.assistantDataStore.edit { it[OPENROUTER_KEY] = key.trim() }
     }
 
     /** Which Phonon checkpoint speaks. 31m unless the optional 40m was chosen. */

@@ -1,5 +1,8 @@
 package uk.co.jwgardenservices.crm.ui.voice
 
+import kotlinx.coroutines.flow.first
+import uk.co.jwgardenservices.crm.voice.AssistantPreferences
+import uk.co.jwgardenservices.crm.voice.OpenRouterWeb
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import android.app.ActivityManager
@@ -269,6 +272,14 @@ fun PhoneCheckCard() {
                 val web = uk.co.jwgardenservices.crm.voice.FreeWebAnswers(context)
                 withContext(Dispatchers.IO) { runCatching { web.search("when to prune wisteria") } }
                 lines += "Web search (DuckDuckGo): ${web.lastSearchNote}"
+                val routerKey = AssistantPreferences.openRouterKeyFlow(context).first()
+                if (routerKey.isBlank()) {
+                    lines += "Web answers (${OpenRouterWeb.LABEL}): not set up, the phone's model writes them"
+                } else {
+                    step = "Testing web answers…"
+                    OpenRouterWeb.ask(routerKey, "Reply with the single word OK.", "Are you working?", maxTokens = 8)
+                    lines += "Web answers (${OpenRouterWeb.LABEL}): ${OpenRouterWeb.lastNote}"
+                }
                 lines += "Free memory at end: ${freeMemoryMb(context)} MB"
             } finally {
                 report = lines

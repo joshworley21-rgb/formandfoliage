@@ -1141,6 +1141,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
         if (section == SettingsSection.Brain) {
         SettingsGroupHeader("Assistant brain", "How it thinks and what it remembers.")
         LocalModelsCard()
+        WebAnswersCard()
 
         SectionCard(
             title = "Conversation & memory",
@@ -1919,6 +1920,86 @@ private fun SettingsNote(text: String) {
 }
 
 /** The two on-device models, each with one fixed job, and the switch for using them at all. */
+/** Optional: a large free model on OpenRouter writes web answers from what the phone found. */
+@Composable
+private fun WebAnswersCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val savedKey by AssistantPreferences.openRouterKeyFlow(context).collectAsStateWithLifecycle(initialValue = "")
+    var draft by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(savedKey) { if (draft.isEmpty()) draft = savedKey }
+    SectionCard(
+        title = "Smarter web answers (optional)",
+        subtitle = uk.co.jwgardenservices.crm.voice.OpenRouterWeb.LABEL,
+        leadingIcon = Icons.Outlined.Chat,
+    ) {
+        Column(
+            modifier = Modifier.padding(JwTokens.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "When the secretary searches the web, a large free model can write the answer from " +
+                    "the pages it found: faster and clearer than the phone's own model. Only the question " +
+                    "and text from public web pages are sent, never your clients, money or diary. Free " +
+                    "models may keep what they are sent. Leave the key empty to keep everything on the phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "To switch it on: make a free account at openrouter.ai, create a key under Keys, and " +
+                    "paste it here. Free use is limited to a set number of questions a day; past that, the " +
+                    "phone's own model answers.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it.trim() },
+                label = { Text("OpenRouter key") },
+                singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = draft != savedKey,
+                    onClick = {
+                        scope.launch {
+                            AssistantPreferences.setOpenRouterKey(context, draft)
+                            result = if (draft.isBlank()) "Switched off." else "Saved."
+                        }
+                    },
+                ) { Text(if (draft.isBlank() && savedKey.isNotBlank()) "Switch off" else "Save") }
+                OutlinedButton(
+                    enabled = savedKey.isNotBlank() && !testing,
+                    onClick = {
+                        scope.launch {
+                            testing = true
+                            val reply = uk.co.jwgardenservices.crm.voice.OpenRouterWeb.ask(
+                                savedKey,
+                                "Reply with the single word OK.",
+                                "Are you working?",
+                                maxTokens = 8,
+                            )
+                            result = if (reply != null) {
+                                "Working: ${uk.co.jwgardenservices.crm.voice.OpenRouterWeb.lastNote}."
+                            } else {
+                                "Not working: ${uk.co.jwgardenservices.crm.voice.OpenRouterWeb.lastNote}."
+                            }
+                            testing = false
+                        }
+                    },
+                ) { Text(if (testing) "Testing…" else "Test") }
+            }
+            result?.let {
+                Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 @Composable
 private fun LocalModelsCard() {
     val context = LocalContext.current
