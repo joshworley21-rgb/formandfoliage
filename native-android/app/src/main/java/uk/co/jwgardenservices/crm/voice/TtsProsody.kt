@@ -37,7 +37,7 @@ object TtsProsody {
         RegexOption.IGNORE_CASE,
     )
 
-    private val money = Regex("£(\\d+(?:\\.\\d+)?)")
+    private val money = Regex("£(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?)")
     private val commaRun = Regex("\\s*,\\s*")
     private val controlCharacters = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]")
     private val shortHours = Regex("\\b(\\d+(?:\\.\\d+)?)\\s*(?:h|hr|hrs)\\b", RegexOption.IGNORE_CASE)
@@ -129,6 +129,8 @@ object TtsProsody {
      */
     fun forPhonon(text: String): String {
         var shaped = smooth(text)
+        // Money first, so the comma in "£1,234" is not taken for a pause.
+        shaped = money.replace(shaped) { match -> spokenMoney(match.groupValues[1]) }
         // Original spoken commas become breath pauses; commas added around a
         // parenthetical name stay as commas so the aside reads naturally.
         shaped = commaRun.replace(shaped, " — ")
@@ -154,7 +156,7 @@ object TtsProsody {
         shaped = monthAbbreviation.replace(shaped) { match ->
             monthName(match.groupValues[1])
         }
-        return money.replace(shaped) { match -> spokenMoney(match.groupValues[1]) }
+        return shaped
     }
 
     /** "14/11" / "14 Nov" / "14th November" -> "the fourteenth of November". */
@@ -224,13 +226,14 @@ object TtsProsody {
 
     /** "£180" -> "one hundred and eighty quid"; "£845" -> "845 pounds". */
     private fun spokenMoney(raw: String): String {
-        val value = raw.toDoubleOrNull() ?: return "$raw pounds"
+        val value = raw.replace(",", "").toDoubleOrNull() ?: return "$raw pounds"
         val pounds = value.toInt()
-        val pence = ((value - pounds) * 100).toInt().coerceIn(0, 99)
+        val pence = Math.round((value - pounds) * 100).toInt().coerceIn(0, 99)
+        val unit = if (pounds == 1) "pound" else "pounds"
         return if (pence > 0) {
-            "$pounds pounds ${penceWords(pence)}"
+            "$pounds $unit ${penceWords(pence)}"
         } else {
-            "$pounds pounds"
+            "$pounds $unit"
         }
     }
 

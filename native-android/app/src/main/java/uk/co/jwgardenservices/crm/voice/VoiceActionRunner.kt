@@ -172,6 +172,10 @@ class VoiceActionRunner(
     /** The last client named or resolved in this call, for "it/that/them". */
     private var lastMentionedClientId: String? = null
 
+    /** The client the conversation is about, for follow-ups like "what about Simon?". */
+    suspend fun lastClientName(): String? =
+        lastMentionedClientId?.let { id -> repository.observeClients().first().firstOrNull { it.id == id }?.name }
+
     /** The visit voice most recently wrote, for follow-up corrections. */
     private data class VoiceVisit(
         val id: String,

@@ -138,6 +138,10 @@ class AssistantService : Service() {
     /** The last real command, replayed by "same again" / "the usual". */
     private var lastCommand: String? = null
 
+    /** The last full question, so "and tomorrow?" can lean on it. */
+    private var lastQuestion: String? = null
+    private var lastQuestionAt = 0L
+
     /** When the owner last talked over a reply, for "stop" / "go on" just after. */
     @Volatile
     private var lastBargeAt = 0L
@@ -2012,7 +2016,20 @@ class AssistantService : Service() {
                     CrashLog.note(this, TAG, "pending reply: ${followUp.take(120)}")
                     sayAnswer(followUp, ReplyEnding.TaskComplete)
                 } else {
-                    answerWithWatch(heard)
+                    // "And tomorrow?", "What about Simon?": rebuilt from the
+                    // last question while it is still fresh.
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val fresh = now - lastQuestionAt < FOLLOW_UP_WINDOW_MS
+                    val expanded = if (fresh) {
+                        FollowUp.expand(heard, lastQuestion, runCatching { actions.lastClientName() }.getOrNull())
+                    } else {
+                        null
+                    }
+                    if (expanded != null) CrashLog.note(this@AssistantService, TAG, "follow-up: $heard -> $expanded")
+                    val asked = expanded ?: heard
+                    lastQuestion = asked
+                    lastQuestionAt = now
+                    answerWithWatch(asked)
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "Kokoro playback failed", error)
@@ -3472,6 +3489,9 @@ class AssistantService : Service() {
 
         /** How long after a barge-in "stop" or "go on" still refers to it. */
         const val BARGE_FOLLOW_UP_MS = 8_000L
+
+        /** How long "and tomorrow?" can still lean on the last question. */
+        const val FOLLOW_UP_WINDOW_MS = 3 * 60_000L
         const val ACTION_CHAT_KEEPALIVE = "uk.co.jwgardenservices.crm.CHAT_KEEPALIVE"
         private val BUSINESS_WORDS = listOf(
             "invoice", "invoices", "owe", "owed", "owes", "owing", "paid", "pay", "bill", "billed", "quote", "quotes",
