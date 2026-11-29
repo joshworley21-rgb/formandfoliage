@@ -117,6 +117,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
     /** The voice whose sample is playing, so only one plays at a time. */
     var previewingName by remember { mutableStateOf<String?>(null) }
     var section by rememberSaveable { mutableStateOf(SettingsSection.Voice) }
+    val phononModelInUse by AssistantPreferences.phononModelFlow(context)
+        .collectAsStateWithLifecycle(initialValue = PhononModel.Phonon31)
     var previewingOnline by remember { mutableStateOf(false) }
     var previewingOnlineVoice by remember { mutableStateOf<OpenAiVoice?>(null) }
     var onlinePreviewError by remember { mutableStateOf<String?>(null) }
@@ -308,8 +310,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
         if (section == SettingsSection.Voice) {
         SettingsGroupHeader("Voice", "How the assistant sounds.")
         SectionCard(
-            title = "Phonon 31m (call voice)",
-            subtitle = "The only in-call TTS engine.",
+            title = "Call voice",
+            subtitle = if (phononModelInUse == PhononModel.Phonon40) "Phonon 40m in use" else "Phonon 31m in use",
             leadingIcon = Icons.Outlined.RecordVoiceOver,
         ) {
             Column(
@@ -317,9 +319,9 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Phonon 31m is Apache 2.0, about 62 MB, and streams audio while it " +
-                        "speaks on the CPU. It is the only in-call voice: fillers, backchannels, " +
-                        "pickups and replies all use the selected Phonon voice.",
+                    text = "Phonon speaks every reply, on the phone, streaming as it goes. The standard " +
+                        "31m model is Apache 2.0, about 62 MB; the optional 40m model below uses the " +
+                        "same voices. 25 English voices, British and American.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -415,7 +417,15 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                         }
                     }
 
-                    PhononVoice.entries.forEach { option ->
+                    PhononVoice.entries.forEachIndexed { index, option ->
+                        if (index == 0 || PhononVoice.entries[index - 1].accent != option.accent) {
+                            Text(
+                                text = "${option.accent} voices",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -459,14 +469,14 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                     if (voiceDownloading) {
                         Text(
                             text = "Downloading voice…",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     voiceError?.let { message ->
                         Text(
                             text = message,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
@@ -565,7 +575,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                             "from Gradium Studio, or with the download-voice.py script, then " +
                             "import the .safetensors file here. It is copied into the app and " +
                             "spoken on-device.",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
@@ -840,7 +850,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                     text = "Takes effect on the next call. Nemotron streams live words. Offline " +
                         "waits until you stop and then uses the Parakeet or Whisper you choose " +
                         "below. If Nemotron fails, the call carries on with that choice.",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -887,7 +897,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                 if (nemotronInstalled) {
                     Text(
                         text = "Remove it to free the storage.",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     TextButton(

@@ -39,14 +39,35 @@ import java.util.concurrent.TimeUnit
  * model's `voices/` folder, where the runtime registers them by file name.
  */
 enum class PhononVoice(val label: String, val voiceId: String) {
-    Zoey("Zoey — American female", "NbpkqMVS3CJeq2j8"),
-    Easton("Easton — American male", "LMDIYE0Oa377Qh6Z"),
-    Juniper("Juniper — American female", "NIWIOv5vTi5eRMj8"),
-    Micah("Micah — American male", "40QrMVgAxFiUnP9f"),
     Maeve("Maeve — British female", "6PWnV0Nq4wu7RVBT"),
     Freya("Freya — young British female (Gradium demo)", "GgfEkEJtxZR7gnpy"),
+    Pippa("Pippa — British female", "uem82D50GRv2Dwma"),
+    ElodieRose("Elodie-Rose — British female", "y9bQqIDnyxwqK01t"),
+    Imogen("Imogen — British female", "gDT1nz7Ie36ZhL-C"),
+    Lottie("Lottie — British female", "m9MxpY6IUGXtWp76"),
+    Bryony("Bryony — British female", "gfP44RlHwr2kEwk7"),
     Alfie("Alfie — British male", "X6NceqF285Gr04gb"),
     Hugh("Hugh — British male", "YyKcxPG7iIgS3jsK"),
+    Edwin("Edwin — British male", "zUCxzrOrugTSis03"),
+    Spencer("Spencer — British male", "JOW0vchyswkQUMDS"),
+    Toby("Toby — British male", "dME3IWyZBvmh1n1q"),
+    Teddy("Teddy — British male", "Zn7g6NxLqXlJb7Qi"),
+    Zoey("Zoey — American female", "NbpkqMVS3CJeq2j8"),
+    Juniper("Juniper — American female", "NIWIOv5vTi5eRMj8"),
+    Everly("Everly — American female", "vjFyp2BcCyTlUmYb"),
+    Harper("Harper — American female", "4SZHfMpw-p46Ywgs"),
+    Hadley("Hadley — American female", "bXwrkHhURL1VFJdG"),
+    Delia("Delia — American female", "nGzMHMPAWGaJFHOo"),
+    Easton("Easton — American male", "LMDIYE0Oa377Qh6Z"),
+    Micah("Micah — American male", "40QrMVgAxFiUnP9f"),
+    Trevor("Trevor — American male", "0zLApsZfVLLNaEGl"),
+    Russell("Russell — American male", "_6Aslh2DxfmnRLmP"),
+    Preston("Preston — American male", "qIxlZ7Ei8KvWlyQH"),
+    Miles("Miles — American male", "d9XCyhjo4JhkHF1d"),
+    ;
+
+    /** British or American, for grouping the list. */
+    val accent: String get() = if (label.contains("British")) "British" else "American"
 }
 
 /**

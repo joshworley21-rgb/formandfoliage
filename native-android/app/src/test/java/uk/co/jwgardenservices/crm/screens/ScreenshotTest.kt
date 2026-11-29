@@ -120,6 +120,10 @@ class ScreenshotTest {
 
     @Test fun galleryDark() = shoot("gallery", dark = true) { Gallery() }
 
+    @Test fun settingsVoiceLight() = shoot("settings_voice", dark = false) {
+        uk.co.jwgardenservices.crm.ui.voice.AssistantSettingsScreen(onBack = {})
+    }
+
     @Test fun billPreview() = shoot("bill_preview", dark = false) {
         BillPreviewDialog(client = hazel, visits = visits.filter { it.clientId == "c2" }, vatRate = 0.0, onDismiss = {}, onConfirm = {})
     }
