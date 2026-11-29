@@ -268,6 +268,13 @@ fun PhoneCheckCard() {
                         }
                     }
                 }
+                step = "Checking the connection…"
+                val reach = withContext(Dispatchers.IO) {
+                    listOf("wikipedia.org", "duckduckgo.com", "openrouter.ai").joinToString(", ") { host ->
+                        "$host ${uk.co.jwgardenservices.crm.core.FallbackDns.check(host)}"
+                    }
+                }
+                lines += "Internet: $reach"
                 step = "Testing web search…"
                 val web = uk.co.jwgardenservices.crm.voice.FreeWebAnswers(context)
                 withContext(Dispatchers.IO) { runCatching { web.search("when to prune wisteria") } }

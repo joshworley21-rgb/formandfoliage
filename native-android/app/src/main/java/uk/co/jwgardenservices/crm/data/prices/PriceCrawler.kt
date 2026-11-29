@@ -53,6 +53,7 @@ object PriceCrawler {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val client = OkHttpClient.Builder()
+        .dns(uk.co.jwgardenservices.crm.core.FallbackDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()

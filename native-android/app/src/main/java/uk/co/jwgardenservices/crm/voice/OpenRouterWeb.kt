@@ -36,6 +36,7 @@ object OpenRouterWeb {
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun client(timeoutSeconds: Long) = OkHttpClient.Builder()
+        .dns(uk.co.jwgardenservices.crm.core.FallbackDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
         .callTimeout(timeoutSeconds + 5, TimeUnit.SECONDS)

@@ -27,6 +27,7 @@ import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
 class FreeWebAnswers(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
+        .dns(uk.co.jwgardenservices.crm.core.FallbackDns)
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
@@ -35,6 +36,7 @@ class FreeWebAnswers(private val context: Context) {
 
     /** Search and page reads: a little more patience than the JSON services. */
     private val pageClient = OkHttpClient.Builder()
+        .dns(uk.co.jwgardenservices.crm.core.FallbackDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
