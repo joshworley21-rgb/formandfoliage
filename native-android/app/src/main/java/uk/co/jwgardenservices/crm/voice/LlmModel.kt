@@ -17,10 +17,17 @@ enum class LlmModel(
     val bytes: Long,
     /** Memory the system must report as available before this model is loaded. */
     val minFreeMb: Long,
-    /** Qwen3-1.7B reasons by default; the answer would be buried in a long preamble. */
+    /** Models that reason by default bury the answer in a long preamble unless told not to. */
     val reasonsByDefault: Boolean,
     /** Slower models take a short prompt: time to the first word is mostly prefill. */
     val leanPrompts: Boolean,
+    /**
+     * LFM2.5 on LiteRT-LM 0.18 carries one conversation's memory into the next on the
+     * same engine, so its engine is closed after every reply and opened afresh.
+     */
+    val freshEngineEachReply: Boolean = false,
+    /** Files an earlier version of the app downloaded for this role, deleted to free space. */
+    val retiredFiles: List<String> = emptyList(),
 ) {
     Small(
         id = "qwen3-0.6b",
@@ -34,22 +41,27 @@ enum class LlmModel(
         leanPrompts = false,
     ),
     Large(
-        id = "qwen3-1.7b",
-        label = "Qwen3 1.7B (clever, for chat)",
-        fileName = "qwen3-1.7b-wi4b32.litertlm",
-        url = "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/" +
-            "Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
-        bytes = 977_184_032L,
-        // The int4 file is under 1 GB; 2.4 GB was a cautious guess that the phone check
-        // showed was never met with the voice and listening loaded (about 2 GB free).
-        minFreeMb = 1_700L,
-        reasonsByDefault = true,
+        id = "lfm2.5-1.2b",
+        label = "LFM2.5 1.2B (clever, for chat)",
+        fileName = "lfm2.5-1.2b-instruct-int4-gpu.litertlm",
+        // The int4 file re-exported to run on a phone's graphics chip as well as the processor.
+        url = "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/main/" +
+            "LFM2.5-1.2B-Instruct_int4_gpu.litertlm",
+        bytes = 736_220_768L,
+        minFreeMb = 1_300L,
+        reasonsByDefault = false,
         leanPrompts = true,
+        freshEngineEachReply = true,
+        retiredFiles = listOf("qwen3-1.7b-wi4b32.litertlm"),
     ),
     ;
 
     companion object {
-        fun fromId(id: String?): LlmModel = entries.firstOrNull { it.id == id } ?: Small
+        fun fromId(id: String?): LlmModel = when (id) {
+            // The clever model before LFM2.5.
+            "qwen3-1.7b" -> Large
+            else -> entries.firstOrNull { it.id == id } ?: Small
+        }
 
         /**
          * The models to try, best first: the one wanted when it is installed and

@@ -15,7 +15,7 @@ object RecommendedSetup {
         Listening("Nemotron", "live listening", NemotronDownloader.TOTAL_BYTES / MB),
         SecondLook("whisper.cpp small.en", "second look at each sentence", WhisperCppDownloader.TOTAL_BYTES / MB),
         FastModel("Qwen3 0.6B", "understanding, and answers on calls", LlmModel.Small.bytes / MB),
-        CleverModel("Qwen3 1.7B", "typed chat", LlmModel.Large.bytes / MB),
+        CleverModel("LFM2.5 1.2B", "typed chat", LlmModel.Large.bytes / MB),
     }
 
     private const val MB = 1024L * 1024L

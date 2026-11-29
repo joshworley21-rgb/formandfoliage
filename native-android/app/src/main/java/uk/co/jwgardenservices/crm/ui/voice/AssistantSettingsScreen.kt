@@ -1933,8 +1933,8 @@ private fun LocalModelsCard() {
             LocalModelRow(
                 model = LlmModel.Large,
                 blurb = "Clever. Used in typed chat, where it reads a summary of your diary, " +
-                    "money and clients to answer. Slower, so it is never used on a call. " +
-                    "Needs about 2.4 GB of free memory; without it the fast model answers.",
+                    "money and clients to answer. Never used on a call. " +
+                    "Needs about 1.3 GB of free memory; without it the fast model answers.",
             )
         }
     }

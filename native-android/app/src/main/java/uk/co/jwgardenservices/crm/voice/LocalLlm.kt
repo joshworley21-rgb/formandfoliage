@@ -38,7 +38,7 @@ import uk.co.jwgardenservices.crm.core.CrashLog
  * Free, fully local "thinking".
  *
  * A small instruct model is enough for short answers and for labelling a
- * sentence without a cloud key. The owner can also install a larger Qwen3 and
+ * sentence without a cloud key. The owner can also install a larger model and
  * switch to it; the small one stays the fallback when memory is short. Nothing
  * is loaded at startup: the first question that needs a model pays a one-off
  * load, and it is closed again after a few idle minutes so the speech models
@@ -80,8 +80,25 @@ object LocalLlm {
     private var loaded: Loaded? = null
     private val loadLock = Any()
 
-    fun file(context: Context, model: LlmModel = LlmModel.Small): File =
-        File(File(context.filesDir, DIR), model.fileName)
+    fun file(context: Context, model: LlmModel = LlmModel.Small): File {
+        removeRetired(context)
+        return File(File(context.filesDir, DIR), model.fileName)
+    }
+
+    @Volatile
+    private var retiredChecked = false
+
+    /** Deletes models an earlier version downloaded and no longer uses (Qwen3 1.7B, ~1 GB). */
+    private fun removeRetired(context: Context) {
+        if (retiredChecked) return
+        retiredChecked = true
+        val dir = File(context.filesDir, DIR)
+        for (name in LlmModel.entries.flatMap { it.retiredFiles }) {
+            for (f in listOf(File(dir, name), File(dir, "$name.part"))) {
+                if (f.exists() && f.delete()) CrashLog.note(context, TAG, "removed old model $name")
+            }
+        }
+    }
 
     private fun partFile(context: Context, model: LlmModel): File =
         File(File(context.filesDir, DIR), "${model.fileName}.part")
@@ -176,7 +193,7 @@ object LocalLlm {
         }.onFailure {
             CrashLog.note(app, TAG, "generate failed: ${it.message}")
         }.getOrNull()?.trim()
-        scheduleIdleClose()
+        afterReply(ready)
         answer?.takeIf { it.isNotBlank() }
     }
 
@@ -229,7 +246,7 @@ object LocalLlm {
         } finally {
             if (!finished) runCatching { conversation.cancelProcess() }
             runCatching { conversation.close() }
-            scheduleIdleClose()
+            afterReply(ready)
         }
     }.flowOn(Dispatchers.Default)
 
@@ -320,12 +337,12 @@ object LocalLlm {
             // The clever model's file is built for a phone's graphics chip, where it runs
             // several times faster than on the processor. Try that first, once a device has
             // not crashed on it, and fall back to the processor.
-            val tryGpu = model == LlmModel.Large && GpuGuard.allowed(app)
+            val tryGpu = model == LlmModel.Large && GpuGuard.allowed(app, model)
             var engine: Engine? = null
             if (tryGpu) {
-                GpuGuard.starting(app)
+                GpuGuard.starting(app, model)
                 engine = open(app, model, Backend.GPU(), "GPU")
-                GpuGuard.finished(app, worked = engine != null)
+                GpuGuard.finished(app, model, worked = engine != null)
                 if (engine != null) lastBackend = "graphics chip"
             }
             if (engine == null) {
@@ -367,14 +384,15 @@ object LocalLlm {
      */
     private object GpuGuard {
         private const val PREFS = "llm-gpu"
-        private const val KEY = "state"
+        private fun key(model: LlmModel) = "state-${model.id}"
 
-        fun allowed(app: Context): Boolean {
+        fun allowed(app: Context, model: LlmModel): Boolean {
+            val k = key(model)
             val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            return when (prefs.getString(KEY, "untested")) {
+            return when (prefs.getString(k, "untested")) {
                 "trying" -> {
                     // The last attempt never finished: it took the app down.
-                    prefs.edit().putString(KEY, "bad").commit()
+                    prefs.edit().putString(k, "bad").commit()
                     CrashLog.note(app, TAG, "graphics chip crashed the app last time; using the processor")
                     false
                 }
@@ -383,13 +401,13 @@ object LocalLlm {
             }
         }
 
-        fun starting(app: Context) {
-            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, "trying").commit()
+        fun starting(app: Context, model: LlmModel) {
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(key(model), "trying").commit()
         }
 
-        fun finished(app: Context, worked: Boolean) {
+        fun finished(app: Context, model: LlmModel, worked: Boolean) {
             app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(KEY, if (worked) "ok" else "bad").commit()
+                .putString(key(model), if (worked) "ok" else "bad").commit()
         }
     }
 
@@ -399,6 +417,20 @@ object LocalLlm {
         synchronized(loadLock) {
             runCatching { loaded?.engine?.close() }
             loaded = null
+        }
+    }
+
+    /** Keeps the engine for the next question, unless the model must start each reply fresh. */
+    private fun afterReply(ready: Loaded) {
+        if (ready.model.freshEngineEachReply) {
+            synchronized(loadLock) {
+                if (loaded === ready) {
+                    runCatching { ready.engine.close() }
+                    loaded = null
+                }
+            }
+        } else {
+            scheduleIdleClose()
         }
     }
 

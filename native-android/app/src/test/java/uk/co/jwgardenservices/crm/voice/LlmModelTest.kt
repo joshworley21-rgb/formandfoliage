@@ -46,14 +46,18 @@ class LlmModelTest {
         assertEquals(LlmModel.Small, LlmModel.fromId(null))
         assertEquals(LlmModel.Small, LlmModel.fromId("gemma3-1b"))
         assertEquals(LlmModel.Large, LlmModel.fromId("qwen3-1.7b"))
+        assertEquals(LlmModel.Large, LlmModel.fromId("lfm2.5-1.2b"))
     }
 
     @Test
     fun `only the clever model takes the short prompt and reasons by default`() {
         assertEquals(false, LlmModel.Small.leanPrompts)
         assertEquals(true, LlmModel.Large.leanPrompts)
-        assertEquals(true, LlmModel.Large.reasonsByDefault)
+        assertEquals(false, LlmModel.Large.reasonsByDefault)
+        assertEquals(true, LlmModel.Large.freshEngineEachReply)
+        assertEquals(false, LlmModel.Small.freshEngineEachReply)
+        assertEquals(listOf("qwen3-1.7b-wi4b32.litertlm"), LlmModel.Large.retiredFiles)
         assertEquals(347_251_840L, LlmModel.Small.bytes)
-        assertEquals(977_184_032L, LlmModel.Large.bytes)
+        assertEquals(736_220_768L, LlmModel.Large.bytes)
     }
 }
