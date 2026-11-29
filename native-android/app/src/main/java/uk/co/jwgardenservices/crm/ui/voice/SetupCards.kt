@@ -1,5 +1,7 @@
 package uk.co.jwgardenservices.crm.ui.voice
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
@@ -263,6 +265,10 @@ fun PhoneCheckCard() {
                         }
                     }
                 }
+                step = "Testing web search…"
+                val web = uk.co.jwgardenservices.crm.voice.FreeWebAnswers(context)
+                withContext(Dispatchers.IO) { runCatching { web.search("when to prune wisteria") } }
+                lines += "Web search (DuckDuckGo): ${web.lastSearchNote}"
                 lines += "Free memory at end: ${freeMemoryMb(context)} MB"
             } finally {
                 report = lines

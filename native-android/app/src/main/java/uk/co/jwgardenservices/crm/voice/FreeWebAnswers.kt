@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import uk.co.jwgardenservices.crm.core.CrashLog
@@ -32,12 +33,29 @@ class FreeWebAnswers(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun answer(question: String, intent: SpokenIntent): String? =
+    /** Search and page reads: a little more patience than the JSON services. */
+    private val pageClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    /**
+     * [deep] reads the top pages and has the clever model write the answer (typed
+     * chat, where a minute is fine); otherwise the best search snippet is said
+     * (a call, where the line cannot sit quiet). [onStatus] shows progress.
+     */
+    suspend fun answer(
+        question: String,
+        intent: SpokenIntent,
+        deep: Boolean = false,
+        onStatus: (String) -> Unit = {},
+    ): String? =
         withContext(Dispatchers.IO) {
             val result = runCatching {
                 when (intent) {
                     SpokenIntent.Weather -> weather(question)
-                    SpokenIntent.Lookup -> lookup(question)
+                    SpokenIntent.Lookup -> lookup(question, deep, onStatus)
                     else -> null
                 }
             }.onFailure {
@@ -193,43 +211,157 @@ class FreeWebAnswers(private val context: Context) {
 
     // --- facts -----------------------------------------------------------
 
-    private suspend fun lookup(question: String): String? {
+    private suspend fun lookup(question: String, deep: Boolean, onStatus: (String) -> Unit): String? {
         val topic = topicFrom(question)
         if (topic.isBlank()) return null
+        // "Who is…", "tell me about…" and short names suit an encyclopaedia; "how",
+        // "when" and "should" questions want the web.
+        return if (encyclopaediaFirst(question, topic)) {
+            wikipedia(topic) ?: web(question, topic, deep, onStatus) ?: instant(topic)
+        } else {
+            web(question, topic, deep, onStatus) ?: wikipedia(topic) ?: instant(topic)
+        }
+    }
 
-        // Wikipedia first: a stable, citable summary rather than a search page.
+    private fun encyclopaediaFirst(question: String, topic: String): Boolean {
+        val lower = question.lowercase(Locale.UK).trim()
+        if (listOf("who is ", "who's ", "who was ", "tell me about ", "where is ").any { lower.startsWith(it) }) return true
+        if (listOf("how ", "when ", "why ", "should ", "can ", "is it ", "best ", "which ").any { lower.startsWith(it) }) return false
+        return topic.split(Regex("\\s+")).size <= 3 && (lower.startsWith("what is ") || lower.startsWith("what's "))
+    }
+
+    private fun wikipedia(topic: String): String? {
+        // A stable, citable summary rather than a search page.
         val search = get(
             "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json" +
                 "&srlimit=1&srsearch=${URLEncoder.encode(topic, "UTF-8")}",
         )
         val title = search?.jsonObject?.get("query")?.jsonObject
             ?.get("search")?.jsonArray?.firstOrNull()?.jsonObject
-            ?.get("title")?.jsonPrimitive?.content
-        if (title != null) {
-            val summary = get(
-                "https://en.wikipedia.org/api/rest_v1/page/summary/" +
-                    URLEncoder.encode(title.replace(' ', '_'), "UTF-8"),
-            )
-            val extract = summary?.jsonObject?.get("extract")?.jsonPrimitive?.content
-            if (!extract.isNullOrBlank()) {
-                return spokenSummary(extract)
-            }
-        }
+            ?.get("title")?.jsonPrimitive?.content ?: return null
+        val summary = get(
+            "https://en.wikipedia.org/api/rest_v1/page/summary/" +
+                URLEncoder.encode(title.replace(' ', '_'), "UTF-8"),
+        )
+        val extract = summary?.jsonObject?.get("extract")?.jsonPrimitive?.content
+        return extract?.takeIf { it.isNotBlank() }?.let(::spokenSummary)
+    }
 
-        // Instant answers cover sums, conversions and short definitions.
+    /** Instant answers cover sums, conversions and short definitions. */
+    private fun instant(topic: String): String? {
         val instant = get(
             "https://api.duckduckgo.com/?format=json&no_html=1&skip_disambig=1&q=" +
                 URLEncoder.encode(topic, "UTF-8"),
         )
         val abstract = instant?.jsonObject?.get("AbstractText")?.jsonPrimitive?.content
-        if (!abstract.isNullOrBlank()) return spokenSummary(abstract)
-        return null
+        return abstract?.takeIf { it.isNotBlank() }?.let(::spokenSummary)
+    }
+
+    // --- web search --------------------------------------------------------
+
+    /** The last search's outcome, for the phone check. */
+    @Volatile
+    var lastSearchNote: String = "not tried"
+        private set
+
+    /** DuckDuckGo results for [query]; empty when it is unreachable or asks for a human check. */
+    fun search(query: String): List<WebResult> {
+        val started = System.currentTimeMillis()
+        for (attempt in listOf("html", "lite")) {
+            val request = if (attempt == "html") {
+                Request.Builder()
+                    .url(WebSearch.HTML_URL)
+                    .post(FormBody.Builder().add("q", query).add("kl", "uk-en").build())
+            } else {
+                Request.Builder().url(WebSearch.LITE_URL + "?kl=uk-en&q=" + URLEncoder.encode(query, "UTF-8"))
+            }.header("User-Agent", BROWSER).header("Accept-Language", "en-GB,en;q=0.8").build()
+            val html = try {
+                pageClient.newCall(request).execute().use { response -> response.body?.string().orEmpty() }
+            } catch (error: Exception) {
+                lastSearchNote = "unreachable (${error.message})"
+                continue
+            }
+            if (WebSearch.isChallenge(html)) {
+                lastSearchNote = "blocked: DuckDuckGo asked for a human check"
+                CrashLog.note(context, TAG, "DuckDuckGo $attempt asked for a human check")
+                continue
+            }
+            val results = WebSearch.parseResults(html)
+            if (results.isNotEmpty()) {
+                lastSearchNote = "works, ${results.size} results in ${System.currentTimeMillis() - started} ms"
+                return results
+            }
+            lastSearchNote = "no results read from the $attempt page"
+        }
+        return emptyList()
+    }
+
+    private suspend fun web(question: String, topic: String, deep: Boolean, onStatus: (String) -> Unit): String? {
+        onStatus("Searching the web…")
+        val results = search(topic)
+        if (results.isEmpty()) return null
+        CrashLog.note(context, TAG, "web results: " + results.take(3).joinToString { it.site })
+        if (!deep) {
+            // On a call: the best snippet, said straight away.
+            val best = results.firstOrNull { it.snippet.length > 40 } ?: return null
+            return "From ${best.site}: ${spokenSummary(best.snippet)}"
+        }
+        val sources = mutableListOf<Pair<WebResult, String>>()
+        for (result in results.take(5)) {
+            if (sources.size >= 3) break
+            onStatus("Reading ${result.site}…")
+            val text = runCatching { readPage(result.url) }.getOrNull()?.let { WebSearch.readable(it, question) }
+            if (!text.isNullOrBlank()) sources += result to text
+        }
+        if (sources.isEmpty()) {
+            val best = results.firstOrNull { it.snippet.length > 40 } ?: return null
+            return "From ${best.site}: ${spokenSummary(best.snippet)}"
+        }
+        onStatus("Writing the answer…")
+        val system = buildString {
+            appendLine("Answer the question using only the sources below, for a UK gardener.")
+            appendLine("Two to four plain sentences, British spelling, no lists. Say which source you used in brackets, e.g. (rhs.org.uk).")
+            appendLine("If the sources do not answer it, say you couldn't find a clear answer.")
+            sources.forEachIndexed { index, (result, text) ->
+                appendLine()
+                appendLine("Source ${index + 1}: ${result.site} — ${result.title}")
+                appendLine(text)
+            }
+        }
+        val written = LocalLlm.generate(context, system, question, maxTokens = 220, temperature = 0.2, smart = true)
+            ?.let(ChatBrain::tidy)
+            ?.takeIf { it.isNotBlank() }
+        val cited = sources.joinToString(", ") { it.first.site }
+        return if (written != null) {
+            "$written\n\nSources: $cited"
+        } else {
+            // No model to hand: the first source's best paragraph.
+            "From ${sources.first().first.site}: ${spokenSummary(sources.first().second)}"
+        }
+    }
+
+    private fun readPage(url: String): String? {
+        val request = Request.Builder().url(url)
+            .header("User-Agent", BROWSER)
+            .header("Accept-Language", "en-GB,en;q=0.8")
+            .build()
+        return pageClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val type = response.header("Content-Type").orEmpty()
+            if (!type.contains("html", ignoreCase = true)) return null
+            // Enough for the article; some pages are megabytes of script.
+            response.body?.source()?.let { source ->
+                source.request(MAX_PAGE_BYTES)
+                source.buffer.readUtf8(minOf(source.buffer.size, MAX_PAGE_BYTES))
+            }
+        }
     }
 
     private fun topicFrom(question: String): String {
         val trimmed = question.trim().trimEnd('.', '!', '?')
         val prefixes = listOf(
-            "look up ", "search for ", "search the web for ", "search ", "google ",
+            "look up ", "search for ", "search the web for ", "search online for ", "search the internet for ",
+            "look online for ", "search ", "google ",
             "tell me about ", "find out about ", "what is ", "what's ",
             "who is ", "who's ", "where is ",
         )
@@ -288,5 +420,9 @@ class FreeWebAnswers(private val context: Context) {
 
     private companion object {
         const val TAG = "FreeWeb"
+        const val MAX_PAGE_BYTES = 600_000L
+        /** Search pages and many sites turn away anything that does not look like a phone browser. */
+        const val BROWSER = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/124.0 Mobile Safari/537.36"
     }
 }

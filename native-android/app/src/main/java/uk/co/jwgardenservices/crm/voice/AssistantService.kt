@@ -2021,10 +2021,10 @@ class AssistantService : Service() {
         // is free and local by design; nothing multi-step goes to the cloud.
         val lowerText = text.lowercase()
         if (lowerText.contains("search online") || lowerText.contains("search the web")) {
-            val web = freeWeb.answer(text, SpokenIntent.Lookup)
+            val web = freeWeb.answer(text, SpokenIntent.Lookup, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
             sayAnswer(
-                web ?: "I can look things up, but I can't compare live shop prices. " +
-                    "Name the product and I'll find what's known about it.",
+                web ?: "I couldn't get anything back from the web just now. " +
+                    "Check the connection, or ask me again in a minute.",
             )
             return
         }
@@ -2279,7 +2279,7 @@ class AssistantService : Service() {
             !lowBattery &&
             looksLikeQuestion(text)
         ) {
-            val web = freeWeb.answer(text, SpokenIntent.Lookup)
+            val web = freeWeb.answer(text, SpokenIntent.Lookup, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
             if (web != null) {
                 sayAnswer(web)
                 return
@@ -2334,7 +2334,7 @@ class AssistantService : Service() {
     private suspend fun runIntent(text: String, intent: IntentResult) {
         _thinkingStatus.value = "Looking that up…"
         if (intent.intent == SpokenIntent.Weather || intent.intent == SpokenIntent.Lookup) {
-            val lookedUp = freeWeb.answer(text, intent.intent)
+            val lookedUp = freeWeb.answer(text, intent.intent, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
             if (lookedUp != null) {
                 sayAnswer(lookedUp)
             } else {
@@ -2909,6 +2909,14 @@ class AssistantService : Service() {
      * "Remember …", "forget …", "what do you remember?". Handled before the
      * intent classifier so it works even with no GGUF installed.
      */
+    /** Typed chat can wait for pages to be read; a call gets the best snippet straight away. */
+    private fun webDeep(): Boolean {
+        val deep = chatTurn && !_callActive.value
+        // Reading pages ends with the clever model; give it the room the listening models hold.
+        if (deep) runCatching { speech.releaseIdle() }
+        return deep
+    }
+
     /** A price from the supplier price list, or null to let the rest of the pipeline answer. */
     private suspend fun priceAnswer(text: String): String? {
         val material = uk.co.jwgardenservices.crm.data.prices.PriceList.materialAsked(text) ?: return null
