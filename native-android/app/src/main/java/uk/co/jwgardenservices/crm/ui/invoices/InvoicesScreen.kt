@@ -274,6 +274,7 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                 clientNames = clientNames,
                 busy = state.saving,
                 vatRate = state.settings?.takeIf { it.vatRegistered }?.vatRate ?: 0.0,
+                settings = state.settings,
                 onCreate = { client, visitIds ->
                     scope.launch {
                         try {
@@ -1017,9 +1018,25 @@ internal fun BillPreviewDialog(
     vatRate: Double,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    settings: uk.co.jwgardenservices.crm.data.model.Settings? = null,
 ) {
     val subtotal = visits.sumOf { it.amount }
     val vat = subtotal * vatRate / 100.0
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val previewScope = androidx.compose.runtime.rememberCoroutineScope()
+    var pdfPages by remember { mutableStateOf<List<android.graphics.Bitmap>?>(null) }
+    var building by remember { mutableStateOf(false) }
+    var pdfError by remember { mutableStateOf<String?>(null) }
+    pdfPages?.let { pages ->
+        InvoicePdfPreviewDialog(
+            pages = pages,
+            onDismiss = { pdfPages = null },
+            onConfirm = {
+                pdfPages = null
+                onConfirm()
+            },
+        )
+    }
     JwAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Draft invoice for ${client.name}") },
@@ -1077,6 +1094,25 @@ internal fun BillPreviewDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                OutlinedButton(
+                    enabled = !building,
+                    onClick = {
+                        building = true
+                        pdfError = null
+                        previewScope.launch {
+                            pdfPages = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    InvoicePreview.render(InvoicePreview.build(context, client, visits, settings))
+                                }
+                            }.onFailure { pdfError = it.message ?: "Could not build the preview" }.getOrNull()
+                            building = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (building) "Building the PDF…" else "Preview PDF") }
+                pdfError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
             }
             }
         },
@@ -1097,6 +1133,7 @@ internal fun ReadyToBillCard(
     clientNames: Map<String, String>,
     busy: Boolean,
     vatRate: Double = 0.0,
+    settings: uk.co.jwgardenservices.crm.data.model.Settings? = null,
     onCreate: (Client, List<String>) -> Unit,
 ) {
     // Bill all shows the invoice it would make first; nothing is created until Create draft.
@@ -1106,6 +1143,7 @@ internal fun ReadyToBillCard(
             client = client,
             visits = rows,
             vatRate = vatRate,
+            settings = settings,
             onDismiss = { preview = null },
             onConfirm = {
                 preview = null

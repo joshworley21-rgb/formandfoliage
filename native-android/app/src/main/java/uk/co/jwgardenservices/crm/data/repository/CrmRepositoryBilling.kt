@@ -132,19 +132,34 @@ suspend fun CrmRepository.createLocalInvoice(
         notes = input.notes,
         createdAt = Instant.now().toString(),
     )
-    val items = rows.mapIndexed { index, visit ->
-        val quantity = if (visit.hours > 0.0) visit.hours else 1.0
+    // The server's line rules (materials split, rate only when it explains the
+    // figure, repeat visits grouped), so an offline draft reads like an online one.
+    val client = clients.findById(input.clientId)
+    val lines = uk.co.jwgardenservices.crm.domain.InvoiceLines.groupLines(
+        rows.sortedBy { it.visitDate }.flatMap { visit ->
+            uk.co.jwgardenservices.crm.domain.InvoiceLines.linesForVisit(
+                uk.co.jwgardenservices.crm.domain.InvoiceLines.VisitIn(
+                    visit.id, visit.visitDate, visit.hours, visit.description,
+                    visit.materialsCost, visit.materialsNote, visit.amount,
+                ),
+                fixedPrice = client?.billingMode == "fixed",
+                hourlyRate = client?.hourlyRate ?: 0.0,
+            )
+        },
+    )
+    val items = lines.mapIndexed { index, line ->
         InvoiceItem(
             id = UUID.randomUUID().toString(),
             userId = user,
             invoiceId = id,
-            visitId = visit.id,
-            itemDate = visit.visitDate,
-            description = visit.description ?: "Visit on ${visit.visitDate}",
-            quantity = quantity,
-            unitPrice = if (quantity > 0.0) round2(visit.amount / quantity) else 0.0,
-            amount = visit.amount,
+            visitId = line.visitId,
+            itemDate = line.itemDate,
+            description = line.description,
+            quantity = line.quantity,
+            unitPrice = line.unitPrice,
+            amount = line.amount,
             createdAt = Instant.now().toString(),
+            grouped = line.grouped,
             position = index,
         )
     }
