@@ -36,11 +36,13 @@ object ChatSnapshot {
         val quotes: List<Quote> = emptyList(),
         val enquiries: List<Enquiry> = emptyList(),
         val monthlyRunningCosts: Double = 0.0,
+        /** Earlier chat messages, oldest first, for "what did I say about…". */
+        val chats: List<AssistantTurn> = emptyList(),
     )
 
     enum class Topic { Money, Diary, Pipeline }
 
-    private const val MAX_CHARS = 2_200
+    private const val MAX_CHARS = 3_500
     private val monthFormat = DateTimeFormatter.ofPattern("MMM yyyy", Locale.UK)
     private val shortDay = DateTimeFormatter.ofPattern("d MMM", Locale.UK)
     private val dayFormat = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.UK)
@@ -75,7 +77,7 @@ object ChatSnapshot {
             name.isNotEmpty() && (
                 lower.contains(name) ||
                     name.split(Regex("\\s+")).any { word ->
-                        word.length >= 4 && Regex("\\b${Regex.escape(word)}s?\\b").containsMatchIn(lower)
+                        word.length >= 4 && Regex("\\b${Regex.escape(word)}(?:'s|s'|es|s)?(?!\\w)").containsMatchIn(lower)
                     }
                 )
         }.take(2)
@@ -96,6 +98,15 @@ object ChatSnapshot {
         if (Topic.Diary in topics) lines += diaryLines(data)
         if (Topic.Pipeline in topics) lines += pipelineLines(data)
         mentioned.forEach { lines += clientLines(it, data) }
+        // Any period the question names, worked out from the full history.
+        val periods = ChatHistory.periods(question, data.today)
+        periods.forEach { period ->
+            lines += ChatHistory.periodLine(period, data.visits, data.clients)
+            mentioned.forEach { lines += ChatHistory.periodLine(period, data.visits, data.clients, it) }
+        }
+        mentioned.forEach { client -> ChatHistory.yearsLine(client, data.visits)?.let { lines += it } }
+        ChatHistory.visitsMatching(question, data.visits, data.clients, mentioned.firstOrNull())?.let { lines += it }
+        ChatHistory.chatsMatching(question, data.chats.dropLast(1))?.let { lines += it }
         return lines.filter { it.isNotBlank() }.joinToString("\n").take(MAX_CHARS)
     }
 

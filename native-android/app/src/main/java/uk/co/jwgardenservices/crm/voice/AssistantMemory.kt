@@ -131,6 +131,7 @@ object AssistantMemory {
     }
 
     suspend fun forgetEverything(context: Context) {
+        clearArchive(context)
         context.assistantMemoryStore.edit { preferences ->
             preferences.remove(FACTS)
         }
@@ -144,7 +145,37 @@ object AssistantMemory {
             val turns = (readTurns(preferences[TURNS]) + turn).takeLast(MAX_TURNS)
             preferences[TURNS] = json.encodeToString(turns)
         }
+        appendArchive(context, turn)
     }
+
+    // ---- chat archive: every message, for "what did I say about…" ----------
+
+    const val MAX_ARCHIVE = 2_000
+    private val archiveLock = Any()
+
+    private fun archiveFile(context: Context) = java.io.File(context.applicationContext.filesDir, "chat-archive.jsonl")
+
+    private fun appendArchive(context: Context, turn: AssistantTurn) = synchronized(archiveLock) {
+        runCatching {
+            val file = archiveFile(context)
+            file.appendText(json.encodeToString(turn).replace("\n", " ") + "\n")
+            // Trim now and then, not on every message.
+            if (file.length() > 600_000) {
+                val keep = file.readLines().takeLast(MAX_ARCHIVE)
+                file.writeText(keep.joinToString("\n", postfix = "\n"))
+            }
+        }
+    }
+
+    /** Every archived message, oldest first. */
+    fun archive(context: Context): List<AssistantTurn> = synchronized(archiveLock) {
+        runCatching {
+            archiveFile(context).takeIf { it.exists() }?.readLines().orEmpty()
+                .mapNotNull { line -> runCatching { json.decodeFromString<AssistantTurn>(line) }.getOrNull() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun clearArchive(context: Context) = synchronized(archiveLock) { archiveFile(context).delete() }
 
     /** A short summary of the previous call, for continuity across calls. */
     suspend fun lastCall(context: Context): String? =

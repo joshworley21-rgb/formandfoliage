@@ -2683,6 +2683,7 @@ class AssistantService : Service() {
             monthlyRunningCosts = runCatching {
                 repository.observeRunningCosts().first().monthlyRunningCosts()
             }.getOrDefault(0.0),
+            chats = runCatching { AssistantMemory.archive(this@AssistantService) }.getOrDefault(emptyList()),
         )
     }
 
@@ -2763,6 +2764,8 @@ class AssistantService : Service() {
         if (!looksLikeQuestion(text)) return false
         val lower = text.lowercase()
         if (BUSINESS_WORDS.any { Regex("\\b$it\\b").containsMatchIn(lower) }) return false
+        // About the owner's own past work: "when did I last…", "have I ever…".
+        if (Regex("\\b(did i|have i|did we|have we|i've|we've|when was|how often)\\b").containsMatchIn(lower)) return false
         val names = runCatching {
             ServiceLocator.crmRepository.observeClients().first()
                 .flatMap { it.name.lowercase().split(Regex("[^a-z']+")) }
