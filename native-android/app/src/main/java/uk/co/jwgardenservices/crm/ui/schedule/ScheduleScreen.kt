@@ -599,7 +599,8 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     }
     }
 
-    if (!isStaff) {
+    // The week view has a + under every day; a second add button there was the same thing twice.
+    if (!isStaff && rotaView != RotaView.Week) {
         GoldFab(
             onClick = {
                 saveError = null
@@ -1154,10 +1155,12 @@ private fun WeekBoard(
                         }
                     }
                 }
+                val wet = RainPlan.isWet(rain[day])
                 jobs.forEach { job ->
                     WeekJobTile(
                         job = job,
-                        clientName = clientNames[job.clientId] ?: "Client",
+                        clientName = rotaName(clientNames[job.clientId] ?: "Client"),
+                        wet = wet && job.status != "done",
                         onClick = { onOpenJob(job) },
                     )
                 }
@@ -1169,12 +1172,21 @@ private fun WeekBoard(
     }
 }
 
-/** One booking in the seven-day view: time on top, then the client, two lines at most. */
+/**
+ * A client's name short enough for a seventh of the screen: the bracketed part
+ * dropped ("Hazel (Badgers oak)" → "Hazel") and "and" as "&".
+ */
+internal fun rotaName(name: String): String =
+    name.replace(Regex("\\s*\\(.*?\\)"), "").replace(Regex("\\s+and\\s+", RegexOption.IGNORE_CASE), " & ").trim()
+        .ifEmpty { name }
+
+/** One booking in the seven-day view: time on top, then the client, three lines at most. */
 @Composable
 private fun WeekJobTile(
     job: ScheduledJob,
     clientName: String,
     onClick: () -> Unit,
+    wet: Boolean = false,
 ) {
     val starts = parseTimestamp(job.startsAt)
     val done = job.status == "done"
@@ -1189,17 +1201,30 @@ private fun WeekJobTile(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 3.dp, vertical = 4.dp)) {
-            Text(
-                text = starts?.formatTime() ?: "—",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = starts?.formatTime() ?: "—",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                // Rain forecast on the job itself, not only in a banner above.
+                if (wet) {
+                    Icon(
+                        imageVector = Icons.Outlined.WaterDrop,
+                        contentDescription = "Rain likely",
+                        tint = JwTheme.colors.info,
+                        modifier = Modifier.size(10.dp),
+                    )
+                }
+            }
             Text(
                 text = clientName,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                // The body font, not the narrow-column figures font: names wrap between words.
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
         }
