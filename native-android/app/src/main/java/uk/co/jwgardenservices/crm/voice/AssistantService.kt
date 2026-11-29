@@ -1025,7 +1025,8 @@ class AssistantService : Service() {
      * caller keeps running; the clip is queued on the voice lock, so the real
      * answer follows it without overlapping.
      */
-    private fun startThinkingMask() {
+    private fun startThinkingMask(heard: String = "") {
+        val topic = VoiceLines.fillerTopic(heard)
         thinkingMask?.cancel()
         thinkingMask = scope.launch {
             // A local answer under this threshold should start immediately;
@@ -1044,7 +1045,9 @@ class AssistantService : Service() {
                 // could render to nothing while Phonon still reported samples.
                 val fillerFocus = requestAudioFocus()
                 try {
-                    runCatching { speaker.speakFiller(voice.speakerId, speed) }
+                    // What it is doing ("Let me look at the diary…"), then
+                    // just keeping the line warm if it is still going.
+                    runCatching { speaker.speakFiller(voice.speakerId, speed, VoiceLines.filler(topic, rounds)) }
                 } finally {
                     if (fillerFocus) abandonAudioFocus()
                     releaseMicAfterSpeech()
@@ -1122,17 +1125,15 @@ class AssistantService : Service() {
         ) {
             return text
         }
-        if (!VoiceLines.chance(7)) return text
-        val opener = VoiceLines.pick(
-            "Right — ",
-            "Okay, so — ",
-            "So — ",
-            "Ah, right — ",
-            "Right then — ",
-            "Mm, right — ",
-            "Right, so — ",
-        )
-        return (marker?.toString() ?: "") + opener + body
+        // About one plain answer in four opens conversationally; more and it
+        // becomes a tic. Now and then the owner's name goes on the end.
+        if (!VoiceLines.chance(4)) return text
+        val named = if (VoiceLines.chance(5) && body.endsWith(".")) {
+            body.dropLast(1) + ", ${VoiceLines.OWNER_NAME}."
+        } else {
+            body
+        }
+        return (marker?.toString() ?: "") + VoiceLines.opener() + named
     }
 
     private fun onlineSpeaker(): CloudVoice =
@@ -1833,7 +1834,7 @@ class AssistantService : Service() {
             // A short turn should answer immediately; only cover a wait that
             // is actually being felt. The clip plays on the voice thread while
             // the coroutine continues the lookup.
-            if (!speech.fastPath && !pendingAnswer && !chatTurn) startThinkingMask()
+            if (!speech.fastPath && !pendingAnswer && !chatTurn) startThinkingMask(heard)
             // Interlock starts before the filler: from here until Kokoro's
             // last sample the microphone frames are discarded, so neither the
             // filler nor the confirmation can feed back into the recognizer.
@@ -2964,6 +2965,40 @@ class AssistantService : Service() {
                     "That's what I'm here for.",
                     "Any time, ${VoiceLines.OWNER_NAME}.",
                 )
+            // Everyday remarks a person would answer rather than act on.
+            Regex("\\b(knackered|shattered|exhausted|so tired|i'm tired|im tired|long day|hard day|tough day)\\b")
+                .containsMatchIn(lower) -> VoiceLines.pick(
+                "Sounds like a long one. Say \"wrap up today\" and I'll log the lot for you.",
+                "I bet. Tell me to wrap up today and you can call it a day.",
+                "Fair play — you've earned a sit down.",
+            )
+            Regex("\\b(freezing|so cold|baltic|it's cold|its cold|soaked|chucking it down|pouring|boiling|roasting|scorching)\\b")
+                .containsMatchIn(lower) -> VoiceLines.pick(
+                "Rather you than me. Ask me about tomorrow's weather if you want to plan round it.",
+                "Ah, not ideal for it. Hope tomorrow's kinder.",
+                "Hope you've got a flask on the go.",
+            )
+            Regex("^(sorry|my bad|oops|whoops)\\b").containsMatchIn(lower) -> VoiceLines.pick(
+                "No worries at all.",
+                "Don't worry about it.",
+                "All good — go on.",
+            )
+            Regex("\\b(good job|well done|nice work|you're a star|youre a star|legend|brilliant|perfect|spot on|lovely)\\b")
+                .containsMatchIn(lower) && lower.split(Regex("\\s+")).size <= 5 -> VoiceLines.pick(
+                "Ha, cheers.",
+                "Happy to help.",
+                "Anytime — what's next?",
+                "Glad that's sorted.",
+            )
+            Regex("^(ha|haha|hahaha|lol|heh)\\b").containsMatchIn(lower) -> VoiceLines.pick(
+                "Ha!",
+                "Glad something's funny today.",
+                "Ha — right, what's next?",
+            )
+            Regex("^(what time is it|what's the time|whats the time|time please)\\b").containsMatchIn(lower) ->
+                "It's ${java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.UK)).lowercase()}."
+            Regex("^(what day is it|what's the date|whats the date|what's today's date|what date is it)\\b").containsMatchIn(lower) ->
+                "It's ${java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale.UK))}."
             lower.contains("what can you do") || lower == "help" -> HELP_TEXT
             lower.contains("busy") && lower.split(Regex("\\s+")).size <= 4 ->
                 VoiceLines.pick(

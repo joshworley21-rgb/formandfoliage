@@ -124,10 +124,11 @@ class KokoroTts(private val context: Context) : AutoCloseable {
     suspend fun speakFiller(
         speakerId: Int = KokoroVoice.DEFAULT.speakerId,
         speed: Float = AssistantPreferences.DEFAULT_SPEED,
+        /** What to say; the old fixed rotation when none is given. */
+        text: String? = null,
     ) {
         if (closed) return
-        val filler = FILLER_TEXTS[fillerIndex % FILLER_TEXTS.size]
-        fillerIndex++
+        val filler = text ?: FILLER_TEXTS[fillerIndex % FILLER_TEXTS.size].also { fillerIndex++ }
         val spoken = try {
             phononSpeech().speak(filler)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {

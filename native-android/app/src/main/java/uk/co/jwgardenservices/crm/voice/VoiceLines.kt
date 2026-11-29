@@ -45,18 +45,72 @@ object VoiceLines {
     /** True roughly once in [oneIn], for occasional conversational colour. */
     fun chance(oneIn: Int): Boolean = oneIn > 0 && Random.Default.nextInt(oneIn) == 0
 
-    /** The opening line of a fresh call. */
-    fun pickup(): String = pick(
-        "Hello $OWNER_NAME, how are you?",
-        "Morning $OWNER_NAME — what do you need?",
-        "Hi $OWNER_NAME, what's first?",
-        "Hello $OWNER_NAME. What can I do for you?",
-        "Afternoon $OWNER_NAME — what's next?",
-        "Hi $OWNER_NAME, how's the day going?",
-    )
+    /** "Morning", "Afternoon" or "Evening" for [hour]. */
+    fun partOfDay(hour: Int = java.time.LocalTime.now().hour): String = when (hour) {
+        in 4..11 -> "Morning"
+        in 12..17 -> "Afternoon"
+        else -> "Evening"
+    }
+
+    /** The opening line of a fresh call, right for the time of day. */
+    fun pickup(hour: Int = java.time.LocalTime.now().hour): String {
+        val part = partOfDay(hour)
+        return pick(
+            "$part $OWNER_NAME — what do you need?",
+            "$part $OWNER_NAME, how's it going?",
+            "Hi $OWNER_NAME, what's first?",
+            "Hello $OWNER_NAME. What can I do for you?",
+            "Hiya $OWNER_NAME — go on.",
+            when (part) {
+                "Morning" -> "Morning $OWNER_NAME. Ready for the day?"
+                "Afternoon" -> "Hi $OWNER_NAME, how's the day treating you?"
+                else -> "Evening $OWNER_NAME — still at it?"
+            },
+        )
+    }
+
+    /** What a slow turn is about, so the filler can say so. */
+    enum class FillerTopic { Diary, Money, Client, Price, Web, Action, General }
+
+    fun fillerTopic(text: String): FillerTopic {
+        val lower = text.lowercase()
+        fun has(vararg words: String) = words.any { Regex("\\b$it\\b").containsMatchIn(lower) }
+        return when {
+            has("look up", "search", "google", "online", "how do i", "when should", "how should", "why does") -> FillerTopic.Web
+            has("price", "prices", "cost", "costs", "cheapest", "how much is", "how much are", "bags", "bulk bag") &&
+                !has("owe", "owes", "earn", "earned", "made", "invoice") -> FillerTopic.Price
+            has("owe", "owes", "owed", "earn", "earned", "made", "money", "invoice", "invoices", "paid", "takings", "profit", "unpaid") -> FillerTopic.Money
+            has("today", "tomorrow", "week", "diary", "booked", "schedule", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "next job", "what's on", "whats on") -> FillerTopic.Diary
+            has("log", "book", "move", "cancel", "add", "mark", "send", "quote", "remind", "note") -> FillerTopic.Action
+            has("client", "customer", "address", "number", "phone", "last time", "last visit") -> FillerTopic.Client
+            else -> FillerTopic.General
+        }
+    }
+
+    /**
+     * What to say while working something out. The first says what it is
+     * doing; later ones, if it is still going, just keep the line warm, and
+     * never the same twice in a row.
+     */
+    fun filler(topic: FillerTopic, round: Int): String = when {
+        round == 0 -> when (topic) {
+            FillerTopic.Diary -> pick("Let me look at the diary…", "Checking the diary…", "Right, let me see what's booked…", "One sec, pulling up the week…")
+            FillerTopic.Money -> pick("Let me pull up the numbers…", "Hang on, checking the figures…", "Right, let me tot that up…", "One sec, looking at the books…")
+            FillerTopic.Price -> pick("Let me check the prices…", "Having a look at what that costs…", "One sec, checking the price list…")
+            FillerTopic.Web -> pick("I'll have a quick look online…", "Let me look that up…", "Hang on, searching for that…", "Good question — let me check…")
+            FillerTopic.Action -> pick("Okay, on it…", "Right, doing that now…", "Yep, one sec…", "Okay, sorting that…")
+            FillerTopic.Client -> pick("Let me find them…", "One sec, pulling up their details…", "Right, let me have a look…")
+            FillerTopic.General -> pick("Hmm, let me think…", "Right, let me see…", "One sec…", "Good question…", "Let me have a think…")
+        }
+        round == 1 -> pick("Bear with me…", "Nearly there…", "Still looking…", "Just a moment…", "Almost got it…")
+        else -> pick("Won't be a sec…", "Hang on…", "Still on it…")
+    }
 
     /** A short close after a completed task, never after a bare lookup. */
     fun taskCheckIn(): String = pick(
+        "Anything else?",
+        "What else can I do?",
+        "Anything else for me?",
         "All logged — anything else?",
         "Done. What's next?",
         "Sorted — need anything else?",
@@ -71,8 +125,8 @@ object VoiceLines {
 
     fun backchannel(): String = pick(*BACKCHANNELS.toTypedArray())
 
-    /** Ending the call in the owner's own register. */
-    fun signOff(): String = pick(
+    /** Ending the call in the owner's own register, right for the time of day. */
+    fun signOff(hour: Int = java.time.LocalTime.now().hour): String = pick(
         "No worries, I'll leave you to it.",
         "Cheers, speak in a bit.",
         "Right, talk later.",
@@ -80,6 +134,17 @@ object VoiceLines {
         "No problem — shout if you need me.",
         "All right, I'll let you get on.",
         "Speak in a bit, $OWNER_NAME.",
+        when (partOfDay(hour)) {
+            "Morning" -> "Have a good one out there."
+            "Afternoon" -> "Right, I'll let you crack on."
+            else -> "Have a good evening, $OWNER_NAME."
+        },
+    )
+
+    /** Openers that make a plain answer sound said rather than read out. */
+    fun opener(): String = pick(
+        "Right — ", "Okay, so — ", "So — ", "Ah, right — ", "Right then — ",
+        "Mm, right — ", "Right, so — ", "Okay — ", "Let's see — ", "Well — ",
     )
 
     /** A natural little acknowledgement when an answer needs no task nudge. */
