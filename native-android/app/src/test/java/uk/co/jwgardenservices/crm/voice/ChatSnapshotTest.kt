@@ -77,4 +77,28 @@ class ChatSnapshotTest {
         // Still thinking when it ran out of words: there is no answer to show.
         assertEquals("", ChatBrain.tidy("<think>never closed\nstill going"))
     }
+
+    @Test
+    fun `a named client brings their records`() {
+        val text = ChatSnapshot.format(data, "what did I charge Simon")
+        assertTrue(text, text.contains("Simon Hart by month: Nov 2026 £100.00 (1); Oct 2026 £200.00 (1)"))
+        assertTrue(text, text.contains("Simon Hart recent visits: 24 Nov 2h £100.00"))
+        assertTrue(text, text.contains("Simon Hart invoices: 1 1 Nov £150.00 sent"))
+    }
+
+    @Test
+    fun `a follow-up keeps the client from the conversation`() {
+        val text = ChatSnapshot.format(data, "and the month before?", recent = "how much did Simon pay this month")
+        assertTrue(text, text.contains("Simon Hart:"))
+    }
+
+    @Test
+    fun `the prompt carries the last few messages`() {
+        val prompt = ChatBrain.system(
+            owner = "Josh", snapshot = "Today is…", remembered = emptyList(), style = "",
+            recent = listOf(true to "how much did Simon pay", false to "£300 this month"),
+        )
+        assertTrue(prompt.contains("Josh: how much did Simon pay"))
+        assertTrue(prompt.contains("You: £300 this month"))
+    }
 }

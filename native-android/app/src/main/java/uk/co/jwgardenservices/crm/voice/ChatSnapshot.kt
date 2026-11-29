@@ -40,7 +40,9 @@ object ChatSnapshot {
 
     enum class Topic { Money, Diary, Pipeline }
 
-    private const val MAX_CHARS = 1_500
+    private const val MAX_CHARS = 2_200
+    private val monthFormat = DateTimeFormatter.ofPattern("MMM yyyy", Locale.UK)
+    private val shortDay = DateTimeFormatter.ofPattern("d MMM", Locale.UK)
     private val dayFormat = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.UK)
 
     private val moneyWords = Regex(
@@ -79,11 +81,17 @@ object ChatSnapshot {
         }.take(2)
     }
 
-    fun format(data: Data, question: String): String {
+    /**
+     * [recent] is the last few messages, so a follow-up such as "and the month
+     * before?" keeps the client and the subject the conversation was about.
+     */
+    fun format(data: Data, question: String, recent: String = ""): String {
         val lines = mutableListOf<String>()
         lines += "Today is ${data.today.format(dayFormat)}."
         val mentioned = clientsMentioned(question, data.clients)
-        val topics = topics(question)
+            .ifEmpty { clientsMentioned(recent, data.clients) }
+        val asked = topics(question)
+        val topics = if (asked == topics("") && recent.isNotBlank()) asked + topics(recent) else asked
         if (Topic.Money in topics) lines += moneyLines(data)
         if (Topic.Diary in topics) lines += diaryLines(data)
         if (Topic.Pipeline in topics) lines += pipelineLines(data)
@@ -201,7 +209,58 @@ object ChatSnapshot {
             .minOrNull()
         if (next != null) parts += "next booked ${next.localDate().format(dayFormat)}"
         client.notes?.takeIf { it.isNotBlank() }?.let { parts += "note: ${it.trim().take(100)}" }
-        return "${client.name}: " + parts.joinToString(", ") + "."
+        val out = StringBuilder("${client.name}: " + parts.joinToString(", ") + ".")
+
+        // The records behind the summary, so "what did I charge them last spring?"
+        // is answered from the visits rather than guessed.
+        val yearAgo = data.today.minusMonths(12)
+        val visits = data.visits.filter { it.clientId == client.id && valid(it) }
+            .mapNotNull { v -> parseDate(v.visitDate)?.let { it to v } }
+            .sortedByDescending { it.first }
+        val byMonth = visits.filter { !it.first.isBefore(yearAgo) }
+            .groupBy { it.first.withDayOfMonth(1) }
+            .toSortedMap(compareByDescending { it })
+        if (byMonth.isNotEmpty()) {
+            out.append("\n  ${client.name} by month: ")
+            out.append(
+                byMonth.entries.joinToString("; ") { (month, rows) ->
+                    "${month.format(monthFormat)} ${money(rows.sumOf { it.second.amount })} (${rows.size})"
+                },
+            )
+        }
+        if (visits.isNotEmpty()) {
+            out.append("\n  ${client.name} recent visits: ")
+            out.append(
+                visits.take(5).joinToString("; ") { (day, v) ->
+                    listOfNotNull(
+                        day.format(shortDay),
+                        if (v.hours > 0) hours(v.hours) else null,
+                        money(v.amount),
+                        v.description?.trim()?.takeIf { it.isNotEmpty() }?.take(40),
+                    ).joinToString(" ")
+                },
+            )
+        }
+        val invoices = data.invoices.filter { it.clientId == client.id && it.status != "draft" }
+            .sortedByDescending { it.issueDate }
+        if (invoices.isNotEmpty()) {
+            out.append("\n  ${client.name} invoices: ")
+            out.append(
+                invoices.take(4).joinToString("; ") {
+                    "${it.number} ${parseDate(it.issueDate)?.format(shortDay) ?: it.issueDate} ${money(it.total)} ${it.status}"
+                },
+            )
+        }
+        val quotes = data.quotes.filter { it.clientId == client.id }.sortedByDescending { it.issueDate }
+        if (quotes.isNotEmpty()) {
+            out.append("\n  ${client.name} quotes: ")
+            out.append(
+                quotes.take(3).joinToString("; ") {
+                    "${it.number} ${parseDate(it.issueDate)?.format(shortDay) ?: it.issueDate} ${money(it.total)} ${it.status}"
+                },
+            )
+        }
+        return out.toString()
     }
 
     private fun hours(value: Double): String =
@@ -210,7 +269,13 @@ object ChatSnapshot {
 
 /** The prompt that makes a chat reply. Short on purpose: see [ChatSnapshot]. */
 object ChatBrain {
-    fun system(owner: String, snapshot: String, remembered: List<String>, style: String): String = buildString {
+    fun system(
+        owner: String,
+        snapshot: String,
+        remembered: List<String>,
+        style: String,
+        recent: List<Pair<Boolean, String>> = emptyList(),
+    ): String = buildString {
         appendLine("You are $owner's secretary for a UK gardening business, replying in a text chat.")
         appendLine("Use only the figures below; if something is not there, say you don't have it. Never invent numbers or names.")
         appendLine("Be warm and plain, British spelling. Short answers, a couple of sentences, no lists unless asked.")
@@ -218,6 +283,13 @@ object ChatBrain {
         appendLine("Business data:")
         appendLine(snapshot)
         if (remembered.isNotEmpty()) appendLine("Remembered: " + remembered.take(6).joinToString("; ") + ".")
+        if (recent.isNotEmpty()) {
+            // The last few messages, so a follow-up question keeps its meaning.
+            appendLine("Conversation so far:")
+            recent.takeLast(4).forEach { (fromOwner, text) ->
+                appendLine((if (fromOwner) "$owner: " else "You: ") + text.replace(Regex("\\s+"), " ").take(200))
+            }
+        }
     }.trimEnd()
 
     /** A reply with the model's own thinking tags and stray formatting removed. */

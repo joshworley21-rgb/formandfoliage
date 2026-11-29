@@ -52,22 +52,18 @@ enum class PhononVoice(val label: String, val voiceId: String) {
     Spencer("Spencer — British male", "JOW0vchyswkQUMDS"),
     Toby("Toby — British male", "dME3IWyZBvmh1n1q"),
     Teddy("Teddy — British male", "Zn7g6NxLqXlJb7Qi"),
-    Zoey("Zoey — American female", "NbpkqMVS3CJeq2j8"),
-    Juniper("Juniper — American female", "NIWIOv5vTi5eRMj8"),
-    Everly("Everly — American female", "vjFyp2BcCyTlUmYb"),
-    Harper("Harper — American female", "4SZHfMpw-p46Ywgs"),
-    Hadley("Hadley — American female", "bXwrkHhURL1VFJdG"),
-    Delia("Delia — American female", "nGzMHMPAWGaJFHOo"),
-    Easton("Easton — American male", "LMDIYE0Oa377Qh6Z"),
-    Micah("Micah — American male", "40QrMVgAxFiUnP9f"),
-    Trevor("Trevor — American male", "0zLApsZfVLLNaEGl"),
-    Russell("Russell — American male", "_6Aslh2DxfmnRLmP"),
-    Preston("Preston — American male", "qIxlZ7Ei8KvWlyQH"),
-    Miles("Miles — American male", "d9XCyhjo4JhkHF1d"),
     ;
 
-    /** British or American, for grouping the list. */
-    val accent: String get() = if (label.contains("British")) "British" else "American"
+    /** Female or male, for grouping the list. */
+    val accent: String get() = if (label.contains("female")) "Female" else "Male"
+
+    companion object {
+        /** American voices the app used to offer; a saved one falls back to Freya. */
+        val RETIRED = setOf(
+            "Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia",
+            "Easton", "Micah", "Trevor", "Russell", "Preston", "Miles",
+        )
+    }
 }
 
 /**
@@ -215,7 +211,7 @@ object PhononDownloader {
      * voices, but are not part of [PhononVoice].
      */
     fun customVoices(context: Context, model: PhononModel = PhononModel.Phonon31): List<String> {
-        val catalog = PhononVoice.entries.map { it.name }.toSet() + setOf("default", "default-voice")
+        val catalog = PhononVoice.entries.map { it.name }.toSet() + PhononVoice.RETIRED + setOf("default", "default-voice")
         return File(dir(context, model), "voices")
             .listFiles { file -> file.isFile && file.extension == "safetensors" }
             ?.map { it.nameWithoutExtension }

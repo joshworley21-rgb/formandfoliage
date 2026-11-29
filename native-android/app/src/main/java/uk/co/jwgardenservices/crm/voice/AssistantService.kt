@@ -2588,13 +2588,16 @@ class AssistantService : Service() {
     private suspend fun answerSmart(question: String): Boolean {
         _thinkingStatus.value = "Thinking it through…"
         val data = chatSnapshotData()
-        val snapshot = ChatSnapshot.format(data, question)
+        // The message being answered is already the last turn; the ones before it are the conversation.
+        val recent = _turns.value.dropLast(1).takeLast(4).map { it.fromUser to it.text }
+        val snapshot = ChatSnapshot.format(data, question, recent.joinToString(" ") { it.second })
         val facts = runCatching { AssistantMemory.facts(this).map { it.text } }.getOrDefault(emptyList())
         val system = ChatBrain.system(
             owner = VoiceLines.OWNER_NAME,
             snapshot = snapshot,
             remembered = facts,
             style = personalityInstruction(),
+            recent = recent,
         )
         val raw = StringBuilder()
         withTimeoutOrNull(CHAT_TIMEOUT_MS) {

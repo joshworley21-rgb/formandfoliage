@@ -266,7 +266,9 @@ object AssistantPreferences {
     }
 
     fun phononVoiceFlow(context: Context): Flow<String> = context.assistantDataStore.data.map { preferences ->
-        preferences[PHONON_VOICE_KEY] ?: PhononVoice.Freya.name
+        preferences[PHONON_VOICE_KEY]
+            ?.takeIf { it !in PhononVoice.RETIRED }
+            ?: PhononVoice.Freya.name
     }
 
     suspend fun setPhononVoice(context: Context, voice: PhononVoice) =

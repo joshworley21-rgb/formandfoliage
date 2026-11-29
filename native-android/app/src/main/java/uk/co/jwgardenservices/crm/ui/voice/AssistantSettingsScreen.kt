@@ -321,7 +321,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                 Text(
                     text = "Phonon speaks every reply, on the phone, streaming as it goes. The standard " +
                         "31m model is Apache 2.0, about 62 MB; the optional 40m model below uses the " +
-                        "same voices. 25 English voices, British and American.",
+                        "same voices. 13 British English voices.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
