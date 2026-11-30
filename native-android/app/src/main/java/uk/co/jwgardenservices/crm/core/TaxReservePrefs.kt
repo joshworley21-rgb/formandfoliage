@@ -14,6 +14,7 @@ object TaxReservePrefs {
     private const val PREFS = "app-tax"
     private const val KEY_RATE = "tax_reserve_percent"
     private const val KEY_FROM_PROFIT = "tax_from_profit"
+    private const val KEY_EXPECTED = "tax_expected_profit"
     const val DEFAULT_RATE = 30.0
 
     private val rateState = MutableStateFlow(DEFAULT_RATE)
@@ -27,6 +28,16 @@ object TaxReservePrefs {
     private val fromProfitState = MutableStateFlow(true)
     val fromProfit: StateFlow<Boolean> = fromProfitState.asStateFlow()
 
+    /** The owner's own figure for this tax year's profit; 0 = work it out. */
+    private val expectedState = MutableStateFlow(0.0)
+    val expectedProfit: StateFlow<Double> = expectedState.asStateFlow()
+
+    fun setExpectedProfit(context: Context, value: Double) {
+        val clean = value.coerceIn(0.0, 10_000_000.0)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat(KEY_EXPECTED, clean.toFloat()).apply()
+        expectedState.value = clean
+    }
+
     fun setFromProfit(context: Context, value: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_FROM_PROFIT, value).apply()
         fromProfitState.value = value
@@ -35,6 +46,7 @@ object TaxReservePrefs {
     fun load(context: Context) {
         rateState.value = read(context)
         fromProfitState.value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_FROM_PROFIT, true)
+        expectedState.value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat(KEY_EXPECTED, 0f).toDouble()
     }
 
     fun read(context: Context): Double =

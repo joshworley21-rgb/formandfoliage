@@ -166,6 +166,7 @@ fun SettingsScreen(
     var appLockOn by remember { mutableStateOf(AppLock.isEnabled(context)) }
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
     val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
+    val expectedProfit by TaxReservePrefs.expectedProfit.collectAsStateWithLifecycle()
     val themeMode = LocalThemeMode.current
     val setThemeMode = LocalSetThemeMode.current
 
@@ -915,6 +916,37 @@ fun SettingsScreen(
                         androidx.compose.material3.Switch(
                             checked = taxFromProfit,
                             onCheckedChange = { TaxReservePrefs.setFromProfit(context, it) },
+                        )
+                    }
+                    if (taxFromProfit) {
+                        var expectedText by remember(expectedProfit) {
+                            mutableStateOf(if (expectedProfit > 0) expectedProfit.toLong().toString() else "")
+                        }
+                        OutlinedTextField(
+                            value = expectedText,
+                            onValueChange = { text ->
+                                expectedText = text.filter { it.isDigit() }
+                                TaxReservePrefs.setExpectedProfit(context, expectedText.toDoubleOrNull() ?: 0.0)
+                            },
+                            label = { Text("Expected profit this tax year (£)") },
+                            placeholder = { Text("e.g. 26000") },
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            ),
+                            supportingText = {
+                                val e = expectedProfit
+                                Text(
+                                    if (e > 0) {
+                                        val tax = uk.co.jwgardenservices.crm.domain.estimateSelfAssessmentTax(e)
+                                        "About £${String.format(java.util.Locale.UK, "%,.0f", tax.total)} tax on that — " +
+                                            "${(tax.total / e * 100).toInt()}% of each invoice's profit."
+                                    } else {
+                                        "6 April to 5 April, after costs. Leave blank and it's worked out from the invoices in the app."
+                                    },
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     if (!taxFromProfit) Text(

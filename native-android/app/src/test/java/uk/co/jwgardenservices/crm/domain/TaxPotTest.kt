@@ -22,13 +22,15 @@ class TaxPotTest {
 
     @Test
     fun nothingToSaveUnderTheAllowanceThen26p() {
-        val today = LocalDate.of(2026, 11, 30)
+        // Too early in the year to project (and no expected profit): each
+        // invoice gets the tax it adds on top of the profit before it.
+        val today = LocalDate.of(2026, 5, 30)
         val pot = TaxPot.work(
             listOf(
-                inv("a", "2026-05-01", 10_000.0),
-                inv("b", "2026-06-01", 5_000.0), // crosses £12,570: 2,430 taxed at 26%
-                inv("c", "2026-07-01", 1_000.0), // all at 26%
-                inv("d", "2026-07-02", 900.0, status = "draft"), // drafts don't count
+                inv("a", "2026-04-10", 10_000.0),
+                inv("b", "2026-04-20", 5_000.0), // crosses £12,570: 2,430 taxed at 26%
+                inv("c", "2026-05-01", 1_000.0), // all at 26%
+                inv("d", "2026-05-02", 900.0, status = "draft"), // drafts don't count
             ),
             emptyList(),
             annualRunningCosts = 0.0,
@@ -49,5 +51,21 @@ class TaxPotTest {
         assertEquals(22_000.0, pot.profitToDate, 0.5)
         assertEquals(estimateSelfAssessmentTax(22_000.0).total, pot.estimateToDate.total, 0.5)
         assertEquals(pot.projectedTax!! / 2, pot.paymentOnAccount!!, 0.01)
+    }
+
+    @Test
+    fun withAnExpectedYearEveryInvoiceSavesTheSameShare() {
+        // £26,000 a year: £3,491.80 tax, 13.43% of profit, from every invoice.
+        val pot = TaxPot.work(
+            listOf(inv("a", "2026-11-29", 1_080.0), inv("b", "2026-11-30", 674.5)),
+            emptyList(),
+            annualRunningCosts = 0.0,
+            today = LocalDate.of(2026, 11, 30),
+            expectedAnnualProfit = 26_000.0,
+        )
+        assertEquals(13.43, pot.ratePercent!!, 0.01)
+        assertEquals(145.04, pot.perInvoice.getValue("a"), 0.05)
+        assertEquals(90.59, pot.perInvoice.getValue("b"), 0.05)
+        assertEquals(3_491.80, pot.projectedTax!!, 0.01)
     }
 }

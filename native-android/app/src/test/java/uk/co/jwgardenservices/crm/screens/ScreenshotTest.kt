@@ -186,4 +186,16 @@ class ScreenshotTest {
             )
         }
     }
+
+    @Test fun taxPotExpectedLight() = shoot("tax_pot_expected", dark = false) {
+        val invoices = listOf(
+            Invoice(id = "a", userId = "u", clientId = "c3", number = "JW-0011", status = "sent", issueDate = "2026-11-29", subtotal = 1_080.0, total = 1_080.0),
+        )
+        Column(Modifier.padding(16.dp)) {
+            uk.co.jwgardenservices.crm.ui.dashboard.ProfitTaxPotBand(
+                invoices = invoices, visits = emptyList(), annualRunningCosts = 0.0,
+                today = java.time.LocalDate.of(2026, 11, 30), expectedProfit = 26_000.0,
+            )
+        }
+    }
 }

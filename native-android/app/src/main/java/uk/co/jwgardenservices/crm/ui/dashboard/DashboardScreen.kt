@@ -114,6 +114,7 @@ fun DashboardScreen(
     val month = YearMonth.from(today)
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
     val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
+    val expectedProfit by TaxReservePrefs.expectedProfit.collectAsStateWithLifecycle()
     val labourRate = state.settings?.labourRate ?: 0.0
     var tab by remember { mutableStateOf(HomeTab.Week) }
     var projected by remember { mutableStateOf(false) }
@@ -344,6 +345,7 @@ fun DashboardScreen(
                     visits = state.visits,
                     annualRunningCosts = state.runningCosts.annualRunningCosts(),
                     today = today,
+                    expectedProfit = expectedProfit.takeIf { it > 0 },
                 )
             } else {
                 TaxPotBand(
@@ -826,9 +828,10 @@ internal fun ProfitTaxPotBand(
     visits: List<Visit>,
     annualRunningCosts: Double,
     today: LocalDate,
+    expectedProfit: Double? = null,
 ) {
-    val pot = remember(invoices, visits, annualRunningCosts, today) {
-        uk.co.jwgardenservices.crm.domain.TaxPot.work(invoices, visits, annualRunningCosts, today)
+    val pot = remember(invoices, visits, annualRunningCosts, today, expectedProfit) {
+        uk.co.jwgardenservices.crm.domain.TaxPot.work(invoices, visits, annualRunningCosts, today, expectedProfit)
     }
     val year = remember(today) { ukTaxYearContaining(today) }
     val estimate = pot.estimateToDate
@@ -844,7 +847,22 @@ internal fun ProfitTaxPotBand(
         )
         Spacer(Modifier.height(12.dp))
         HorizontalDivider()
-        if (estimate.profit <= SelfAssessment.PERSONAL_ALLOWANCE) {
+        pot.ratePercent?.let { rate ->
+            SummaryRow(
+                if (expectedProfit != null) "Your year" else "On course for",
+                "£${String.format(java.util.Locale.UK, "%,.0f", pot.projectedProfit ?: 0.0)} profit · ~£${String.format(java.util.Locale.UK, "%,.0f", pot.projectedTax ?: 0.0)} tax",
+            )
+            Text(
+                text = "Put aside about ${rate.toInt()}% of each invoice's profit — the year's tax spread evenly, " +
+                    "so the £12,570 allowance is shared across the year." +
+                    if (expectedProfit == null) " Set your expected profit in Settings → Tax if much of this year's work isn't in the app." else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (pot.ratePercent != null) {
+            // Already said above.
+        } else if (estimate.profit <= SelfAssessment.PERSONAL_ALLOWANCE) {
             Text(
                 text = "Under the £12,570 tax-free allowance so far — nothing to put aside yet. " +
                     "After that, about 26p of each £1 of profit.",
@@ -855,10 +873,7 @@ internal fun ProfitTaxPotBand(
             SummaryRow("Income tax", money(estimate.incomeTax))
             SummaryRow("Class 4 National Insurance", money(estimate.class4))
         }
-        if (pot.projectedProfit != null && pot.projectedTax != null) {
-            fun pounds(v: Double) = "£" + String.format(java.util.Locale.UK, "%,.0f", v)
-            SummaryRow("On course for", "${pounds(pot.projectedProfit)} profit · ~${pounds(pot.projectedTax)} tax")
-        }
+
         pot.paymentOnAccount?.let { poa ->
             Spacer(Modifier.height(6.dp))
             Text(

@@ -26,13 +26,23 @@ object TaxPot {
         val projectedTax: Double?,
         /** Half of the projected bill: what a payment on account would add in January. */
         val paymentOnAccount: Double?,
+        /** The year's tax as a % of its profit, when known: what each invoice sets aside. */
+        val ratePercent: Double? = null,
     )
 
+    /**
+     * [expectedAnnualProfit]: the owner's own figure for the year (most of the
+     * year's work may predate the app). With it — or, failing that, once the
+     * year can be projected — every invoice sets aside the same share: the
+     * year's tax divided by the year's profit, so the allowance is spread
+     * over the year rather than used up by the first invoices.
+     */
     fun work(
         invoices: List<Invoice>,
         visits: List<Visit>,
         annualRunningCosts: Double,
         today: LocalDate = LocalDate.now(),
+        expectedAnnualProfit: Double? = null,
     ): Result {
         val year = ukTaxYearContaining(today)
         val yearDays = ChronoUnit.DAYS.between(year.start, year.end).toDouble() + 1
@@ -63,14 +73,33 @@ object TaxPot {
             taxBefore = maxOf(taxBefore, taxNow)
         }
         val profitToDate = round2(invoiced - materials - costsTo(today))
-        val estimate = estimateSelfAssessmentTax(profitToDate)
 
         val elapsed = (ChronoUnit.DAYS.between(year.start, today) + 1).toDouble()
         val fraction = elapsed / yearDays
-        // Under two months in, a projection is guesswork.
-        val projectedProfit = if (fraction >= 2.0 / 12.0 && invoiced > 0) round2(profitToDate / fraction) else null
+        // The year: the owner's figure, else projected (not under two months in).
+        val projectedProfit = expectedAnnualProfit?.takeIf { it > 0 }?.let { round2(it) }
+            ?: if (fraction >= 2.0 / 12.0 && invoiced > 0) round2(profitToDate / fraction) else null
         val projectedTax = projectedProfit?.let { estimateSelfAssessmentTax(it).total }
         val poa = projectedTax?.takeIf { it > 1000.0 }?.let { round2(it / 2.0) }
-        return Result(per, profitToDate, estimate, projectedProfit, projectedTax, poa)
+
+        // With a year to go on: the same share from every invoice.
+        val rate = if (projectedProfit != null && projectedProfit > 0 && projectedTax != null) projectedTax / projectedProfit else null
+        val perInvoice = if (rate != null) {
+            inYear.associate { (_, inv) ->
+                val profit = (inv.subtotal - (materialsByInvoice[inv.id] ?: 0.0)).coerceAtLeast(0.0)
+                inv.id to round2(profit * rate)
+            }
+        } else {
+            per
+        }
+        val estimate = if (rate != null) {
+            // So far: this year's profit in the app at the year's rate, split as the year's bill is.
+            val full = estimateSelfAssessmentTax(projectedProfit!!)
+            val share = if (projectedProfit > 0) profitToDate.coerceAtLeast(0.0) / projectedProfit else 0.0
+            SelfAssessmentEstimate(round2(profitToDate), round2(full.incomeTax * share), round2(full.class4 * share))
+        } else {
+            estimateSelfAssessmentTax(profitToDate)
+        }
+        return Result(perInvoice, profitToDate, estimate, projectedProfit, projectedTax, poa, rate?.let { round2(it * 100) })
     }
 }

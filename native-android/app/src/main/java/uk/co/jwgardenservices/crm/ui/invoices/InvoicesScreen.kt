@@ -101,12 +101,14 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
     val warning = JwTheme.colors.attention
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
     val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
-    // Each invoice's share of this year's tax, from the profit before it.
-    val taxPot = remember(state.invoices, state.visits, state.runningCosts) {
+    val expectedProfit by TaxReservePrefs.expectedProfit.collectAsStateWithLifecycle()
+    // Each invoice's share of this year's tax.
+    val taxPot = remember(state.invoices, state.visits, state.runningCosts, expectedProfit) {
         uk.co.jwgardenservices.crm.domain.TaxPot.work(
             state.invoices,
             state.visits,
             state.runningCosts.annualRunningCosts(),
+            expectedAnnualProfit = expectedProfit.takeIf { it > 0 },
         )
     }
 
@@ -729,7 +731,7 @@ internal fun InvoiceCard(
             if (invoice.status != "draft" && taxToSave != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (taxToSave > 0.0) "Save for tax: ~" + money(taxToSave) else "Save for tax: nothing yet",
+                        text = if (taxToSave > 0.0) "Save for tax: ~" + money(taxToSave) else "Save for tax: nothing so far",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
@@ -739,9 +741,9 @@ internal fun InvoiceCard(
                         text = if (taxToSave > 0.0) {
                             "${(taxToSave / invoice.subtotal.coerceAtLeast(0.01) * 100).toInt()}% of net"
                         } else {
-                            "under the £12,570 allowance"
+                            "set expected profit in Settings"
                         },
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -798,7 +800,13 @@ internal fun InvoiceCard(
             }
 
             val attempt = if (lastEvent == null) {
-                "Not sent yet"
+                // Sent another way (WhatsApp, by hand): say when, not "not sent".
+                val sentOn = parseTimestamp(invoice.sentAt)?.formatDateTime()
+                when {
+                    invoice.status == "draft" -> "Not sent yet"
+                    sentOn != null -> "Sent $sentOn"
+                    else -> "Sent"
+                }
             } else {
                 "Last email: ${eventLabel(lastEvent.status)}" +
                     (lastEvent.recipient?.let { " to $it" } ?: "") +
