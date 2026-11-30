@@ -1813,6 +1813,7 @@ class AssistantService : Service() {
     fun sendText(typed: String) {
         val clean = ChatHints.clean(typed)
         if (clean.isEmpty()) return
+        chatReleaseJob?.cancel()
         // Started as well as bound, so leaving the screen mid-answer does not end the
         // service and lose the reply; it stops itself when the answer is in.
         runCatching { startService(Intent(this, AssistantService::class.java).setAction(ACTION_CHAT_KEEPALIVE)) }
@@ -2868,7 +2869,27 @@ class AssistantService : Service() {
      * Opening the chat with no call: load the clever model in the background so the
      * first typed question does not wait for it. It closes on the usual idle timer.
      */
+    /** Pending release of the chat model after the Secretary screen was left. */
+    private var chatReleaseJob: Job? = null
+
+    /**
+     * Left the Secretary screen with no call: free the chat model in a minute
+     * unless the owner comes back. It holds the most memory of anything here.
+     */
+    fun scheduleChatRelease() {
+        if (_callActive.value) return
+        chatReleaseJob?.cancel()
+        chatReleaseJob = scope.launch {
+            delay(CHAT_RELEASE_MS)
+            if (!_callActive.value && pendingChat.isEmpty() && !_thinking.value) {
+                runCatching { LocalLlm.release() }
+                CrashLog.note(this@AssistantService, TAG, "chat model released after leaving the Secretary")
+            }
+        }
+    }
+
     fun warmChat() {
+        chatReleaseJob?.cancel()
         if (_callActive.value || !localThinking || lowBattery) return
         if (!LocalLlm.isInstalled(this, LlmModel.Large)) return
         scope.launch {
@@ -3698,6 +3719,9 @@ class AssistantService : Service() {
 
         /** How long after a barge-in "stop" or "go on" still refers to it. */
         const val BARGE_FOLLOW_UP_MS = 8_000L
+
+        /** How long after leaving the Secretary the chat model is freed. */
+        const val CHAT_RELEASE_MS = 60_000L
 
         /** After a typed message, no "take your time" prompts for this long. */
         const val TYPED_QUIET_MS = 3 * 60_000L

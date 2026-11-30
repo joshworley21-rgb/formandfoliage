@@ -49,6 +49,9 @@ class MainActivity : FragmentActivity() {
             if (AssistantService.callActiveNow) return@launch
             runCatching { SpeechEngine.get(this@MainActivity).releaseIdle() }
             runCatching { KokoroEngine.get(this@MainActivity).releaseIdle() }
+            // The chat model is the biggest of all (a 1.2B model on the GPU):
+            // the main cause of the low-memory kills in the logs.
+            runCatching { uk.co.jwgardenservices.crm.voice.LocalLlm.release() }
         }
     }
 

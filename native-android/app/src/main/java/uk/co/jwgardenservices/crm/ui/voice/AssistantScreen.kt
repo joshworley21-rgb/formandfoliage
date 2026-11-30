@@ -171,6 +171,8 @@ fun AssistantScreen(onOpenSettings: (() -> Unit)? = null) {
             // Unbind, but leave the service running: the model stays loaded
             // for the next visit. The microphone closes while we are away.
             service?.pauseListening()
+            // Free the big chat model shortly after leaving, unless we're back.
+            service?.scheduleChatRelease()
             service = null
             runCatching { context.unbindService(connection) }
         }
