@@ -144,4 +144,30 @@ class ScreenshotTest {
             }
         }
     }
+
+    @Test fun rotaDayLight() = shoot("rota_day", dark = false) {
+        val monday = java.time.LocalDate.of(2026, 11, 30)
+        val days = (0L..6L).map { monday.plusDays(it) }
+        val zone = java.time.ZoneId.systemDefault()
+        fun job(id: String, client: String, day: Int, hour: Int, status: String = "scheduled") =
+            uk.co.jwgardenservices.crm.data.model.ScheduledJob(
+                id = id, userId = "u", clientId = client, status = status,
+                startsAt = monday.plusDays(day.toLong()).atTime(hour, 0).atZone(zone).toInstant().toString(),
+            )
+        val louisa = Client(id = "c3", userId = "u", name = "Louisa and George", address = "Little Tree Farm, HP5 2TT")
+        val jobs = listOf(job("j1", "c2", 0, 8), job("j2", "c3", 3, 9))
+        val byDay = jobs.groupBy { java.time.Instant.parse(it.startsAt).atZone(zone).toLocalDate() }
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            uk.co.jwgardenservices.crm.ui.schedule.WeekBoard(
+                days = days, jobsByDay = byDay, today = monday, clients = listOf(hazel, louisa),
+                clientNames = mapOf("c2" to "Hazel (Badgers oak)", "c3" to "Louisa and George"),
+                isStaff = false, recurringOnly = false, onOpenJob = {}, onAdd = {},
+                selectedDay = monday, onSelectDay = {},
+            )
+            uk.co.jwgardenservices.crm.ui.schedule.WeekJobList(
+                days = listOf(monday), jobsByDay = byDay, today = monday, clients = listOf(hazel, louisa),
+                recurringOnly = false, onOpenJob = {}, onMarkDone = {}, onAdd = {}, onClearDay = {}, title = "Today",
+            )
+        }
+    }
 }

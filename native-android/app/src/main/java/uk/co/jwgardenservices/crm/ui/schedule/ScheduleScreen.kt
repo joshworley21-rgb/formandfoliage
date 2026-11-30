@@ -133,6 +133,8 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     var recurringOnly by remember { mutableStateOf(false) }
     var hideMoney by remember { mutableStateOf(false) }
     var selectedDay by remember { mutableStateOf(LocalDate.now()) }
+    // The week view's tapped day: its jobs listed under the board. Null = the whole week.
+    var focusDay by remember { mutableStateOf<LocalDate?>(null) }
     // Tapping a day in the calendar focuses the agenda on just that day;
     // null shows the running round again.
     var focusedDay by remember { mutableStateOf<LocalDate?>(null) }
@@ -448,17 +450,33 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         bookingDate = day
                         booking = true
                     },
+                    selectedDay = focusDay,
+                    onSelectDay = { day -> focusDay = if (focusDay == day) null else day },
                 )
             }
-            // The week as a list under the board: full names and where, a tap away.
+            // The week as a list under the board — or just the day that was tapped.
             item {
+                val day = focusDay?.takeIf { it in weekDays }
                 WeekJobList(
-                    days = weekDays,
+                    days = day?.let { listOf(it) } ?: weekDays,
                     jobsByDay = jobsByDay,
                     today = today,
                     clients = state.clients,
                     recurringOnly = recurringOnly,
                     onOpenJob = { sheetJob = it },
+                    onMarkDone = { job ->
+                        saveError = null
+                        completing = job
+                    },
+                    onAdd = if (day != null && !isStaff) ({ d ->
+                        saveError = null
+                        bookingDate = d
+                        booking = true
+                    }) else null,
+                    onClearDay = if (day != null) ({ focusDay = null }) else null,
+                    title = day?.let {
+                        if (it == today) "Today" else it.format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale.UK))
+                    } ?: "This week",
                 )
             }
             // Working alone, a staff summary is a list of one: shown once there is a team.
@@ -840,6 +858,21 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             clientAddress = state.clients.firstOrNull { it.id == job.clientId }?.address,
             viewModel = viewModel,
             onClose = { sheetJob = null },
+            onMarkDone = {
+                sheetJob = null
+                saveError = null
+                completing = job
+            },
+            onMove = if (isStaff) null else ({
+                sheetJob = null
+                saveError = null
+                movingJob = job
+            }),
+            onEdit = if (isStaff) null else ({
+                sheetJob = null
+                saveError = null
+                editing = job
+            }),
         )
     }
 
@@ -1112,7 +1145,7 @@ private fun RainBanner(
 }
 
 @Composable
-private fun WeekBoard(
+internal fun WeekBoard(
     days: List<LocalDate>,
     jobsByDay: Map<LocalDate, List<ScheduledJob>>,
     today: LocalDate,
@@ -1123,6 +1156,8 @@ private fun WeekBoard(
     recurringOnly: Boolean,
     onOpenJob: (ScheduledJob) -> Unit,
     onAdd: (LocalDate) -> Unit,
+    selectedDay: LocalDate? = null,
+    onSelectDay: (LocalDate) -> Unit = {},
 ) {
     // All seven days across the screen at once: each job is a compact tile
     // (time and name); tapping it opens the full details.
@@ -1139,8 +1174,12 @@ private fun WeekBoard(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 val isToday = day == today
+                val selected = day == selectedDay
+                // Tap a day to see just that day underneath; tap again for the week.
                 Surface(
+                    onClick = { onSelectDay(day) },
                     modifier = Modifier.fillMaxWidth(),
+                    border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, JwTheme.colors.brass) else null,
                     shape = RoundedCornerShape(JwTokens.smallRadius),
                     color = if (isToday) JwTheme.colors.forest else JwTheme.colors.track,
                     contentColor = if (isToday) {
@@ -1522,13 +1561,17 @@ private fun JobRow(
 
 /** This week's bookings in order, a line each: day and time, full name, short address. */
 @Composable
-private fun WeekJobList(
+internal fun WeekJobList(
     days: List<LocalDate>,
     jobsByDay: Map<LocalDate, List<ScheduledJob>>,
     today: LocalDate,
     clients: List<Client>,
     recurringOnly: Boolean,
     onOpenJob: (ScheduledJob) -> Unit,
+    onMarkDone: ((ScheduledJob) -> Unit)? = null,
+    onAdd: ((LocalDate) -> Unit)? = null,
+    onClearDay: (() -> Unit)? = null,
+    title: String = "This week",
 ) {
     val byId = clients.associateBy { it.id }
     val rows = days.flatMap { day ->
@@ -1537,13 +1580,23 @@ private fun WeekJobList(
             .sortedBy { it.startsAt }
             .map { day to it }
     }
-    if (rows.isEmpty()) return
+    if (rows.isEmpty() && onClearDay == null) return
     JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
-        Text(
-            text = "This week",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 0.dp).heightIn(min = 44.dp),
+        ) {
+            Text(text = title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            onClearDay?.let { TextButton(onClick = it) { Text("Whole week") } }
+        }
+        if (rows.isEmpty()) {
+            Text(
+                text = "Nothing booked.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
         rows.forEachIndexed { index, (day, job) ->
             if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             val client = byId[job.clientId]
@@ -1588,8 +1641,23 @@ private fun WeekJobList(
                 }
                 if (job.status == "done") {
                     Text("Done", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                } else if (onMarkDone != null && job.status == "scheduled" && !day.isAfter(today)) {
+                    // Its day has come: mark it straight from the list.
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { onMarkDone(job) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
+                    ) { Text("Mark done", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false) }
                 }
             }
         }
+        onAdd?.let { add ->
+            days.singleOrNull()?.let { day ->
+                TextButton(onClick = { add(day) }, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)) {
+                    Text("+ Add a job on ${day.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.UK))}")
+                }
+            }
+        }
+        if (onAdd == null) Spacer(Modifier.height(6.dp))
     }
 }
