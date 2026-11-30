@@ -188,7 +188,7 @@ fun JobSheetDialog(
                                 onClick = it,
                                 modifier = Modifier.weight(1f),
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                            ) { Text("Edit", maxLines = 1, softWrap = false) }
+                            ) { Text("Change", maxLines = 1, softWrap = false) }
                         }
                     }
                 }

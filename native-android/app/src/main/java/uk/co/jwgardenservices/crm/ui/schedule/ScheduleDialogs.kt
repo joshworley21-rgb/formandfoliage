@@ -123,6 +123,12 @@ internal fun JobEditorDialog(
     onEditSeries: (() -> Unit)? = null,
     /** For a new booking started from a client, e.g. Home's "due again" list. */
     initialClientId: String? = null,
+    /**
+     * A visit in a run, saved for "this and later visits": the time, length
+     * and notes for every remaining visit, and the new day of the week when
+     * the date moved to another weekday.
+     */
+    onSaveRun: ((time: String, minutes: Int, notes: String?, weekday: java.time.DayOfWeek?) -> Unit)? = null,
 ) {
     val starts = parseTimestamp(existing?.startsAt)
     var clientId by remember(existing?.id) {
@@ -142,6 +148,8 @@ internal fun JobEditorDialog(
     var frequency by remember { mutableStateOf(Frequency.FORTNIGHTLY) }
     var occurrences by remember { mutableStateOf("12") }
     var confirmDelete by remember { mutableStateOf<DeleteMode?>(null) }
+    // For a visit in a run: change just this one, or it and the rest of the run.
+    var wholeRun by remember(existing?.id) { mutableStateOf(false) }
 
     val durationValue = duration.toIntOrNull() ?: 0
     val dateValid = parseDate(date) != null
@@ -166,6 +174,25 @@ internal fun JobEditorDialog(
                     label = "Date",
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // One tap for the usual moves, no calendar needed.
+                run {
+                    val current = parseDate(date) ?: LocalDate.now()
+                    val presets = if (creating) {
+                        val today = LocalDate.now()
+                        listOf("Today" to today, "Tomorrow" to today.plusDays(1), today.plusDays(2).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.UK) to today.plusDays(2))
+                    } else {
+                        listOf("−1 day" to current.minusDays(1), "+1 day" to current.plusDays(1), "+1 week" to current.plusWeeks(1))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        presets.forEach { (label, day) ->
+                            androidx.compose.material3.FilterChip(
+                                selected = creating && date == day.toString(),
+                                onClick = { date = day.toString() },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TimeDropdown(
                         value = time,
@@ -179,6 +206,16 @@ internal fun JobEditorDialog(
                         modifier = Modifier.weight(1f),
                         onPick = { duration = it.toString() },
                     )
+                }
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(listOf(1, 2, 3, 4, 5, 8).size) { i ->
+                        val h = listOf(1, 2, 3, 4, 5, 8)[i]
+                        androidx.compose.material3.FilterChip(
+                            selected = durationValue == h * 60,
+                            onClick = { duration = (h * 60).toString() },
+                            label = { Text("$h h") },
+                        )
+                    }
                 }
 
                 OutlinedTextField(
@@ -219,33 +256,34 @@ internal fun JobEditorDialog(
                     }
                 }
 
-                if (existing?.seriesId != null && onEditSeries != null) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(JwTokens.smallRadius),
-                        color = MaterialTheme.colorScheme.secondary,
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "Part of a repeating run",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            Text(
-                                text = "Move the time or rhythm of every visit still to come, without touching the ones already done.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            OutlinedButton(
-                                onClick = onEditSeries,
-                                enabled = !saving,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Edit the whole run")
-                            }
-                        }
+                if (existing?.seriesId != null && onSaveRun != null) {
+                    Text("Apply to", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.FilterChip(
+                            selected = !wholeRun,
+                            onClick = { wholeRun = false },
+                            label = { Text("This visit") },
+                        )
+                        androidx.compose.material3.FilterChip(
+                            selected = wholeRun,
+                            onClick = { wholeRun = true },
+                            label = { Text("This and later visits") },
+                        )
+                    }
+                    if (wholeRun) {
+                        val original = starts?.localDate()
+                        val picked = parseDate(date)
+                        val dayMove = picked != null && original != null && picked.dayOfWeek != original.dayOfWeek
+                        Text(
+                            text = "Every remaining visit gets this time, length and notes" +
+                                (if (dayMove) ", and moves to ${picked!!.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)}s" else "") +
+                                ". Visits already done stay as they are.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (onEditSeries != null) {
+                        TextButton(onClick = onEditSeries, enabled = !saving) { Text("Change how often it repeats") }
                     }
                 }
 
@@ -293,7 +331,16 @@ internal fun JobEditorDialog(
                                 durationMinutes = durationValue,
                                 notes = notes,
                             )
-                            if (creating && repeats) {
+                            if (!creating && wholeRun && existing?.seriesId != null && onSaveRun != null) {
+                                val original = starts?.localDate()
+                                val picked = parseDate(date)
+                                onSaveRun(
+                                    time,
+                                    durationValue,
+                                    notes.ifBlank { null },
+                                    picked?.dayOfWeek?.takeIf { original != null && it != original.dayOfWeek },
+                                )
+                            } else if (creating && repeats) {
                                 onBookSeries(
                                     SeriesDraft(
                                         clientId = clientId,

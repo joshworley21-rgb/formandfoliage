@@ -695,6 +695,27 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                 saveError = null
                 seriesJob = job
             },
+            onSaveRun = job.seriesId?.let { seriesId ->
+                { time: String, minutes: Int, notes: String?, weekday: java.time.DayOfWeek? ->
+                    scope.launch {
+                        saveError = null
+                        try {
+                            // One change: a new day (if any) plus time, length and notes.
+                            viewModel.editSeries(
+                                uk.co.jwgardenservices.crm.data.model.SeriesEditInput(
+                                    seriesId = seriesId, startTime = time, frequency = null,
+                                    durationMinutes = minutes, notes = notes,
+                                    weekday = weekday, alsoRetime = weekday != null,
+                                ),
+                            )
+                            closeDialogs()
+                            android.widget.Toast.makeText(calendarContext, "Run updated", android.widget.Toast.LENGTH_SHORT).show()
+                        } catch (error: Exception) {
+                            saveError = error.message ?: "Could not change the run"
+                        }
+                    }
+                }
+            },
             onDelete = { wholeSeries ->
                 scope.launch {
                     saveError = null
@@ -844,11 +865,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                 saveError = null
                 completing = job
             },
-            onMove = if (isStaff) null else ({
-                sheetJob = null
-                saveError = null
-                movingJob = job
-            }),
+            onMove = null,
             onEdit = if (isStaff) null else ({
                 sheetJob = null
                 saveError = null

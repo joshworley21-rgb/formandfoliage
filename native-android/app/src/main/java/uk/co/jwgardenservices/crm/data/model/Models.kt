@@ -399,6 +399,8 @@ data class SeriesEditInput(
      * time, length and notes (the other fields are then not applied).
      */
     val weekday: java.time.DayOfWeek? = null,
+    /** With [weekday]: also set every visit's time, length and notes from this input. */
+    val alsoRetime: Boolean = false,
 )
 
 @Serializable

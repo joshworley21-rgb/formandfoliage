@@ -980,8 +980,19 @@ class CrmRepository(
         val notes = input.notes.clean()
         val updated = if (input.weekday != null) {
             // The whole run to another day: only the dates move.
-            uk.co.jwgardenservices.crm.domain.shiftedToWeekday(editable, input.weekday, java.time.LocalDate.now())
-                .mapNotNull { visit -> byId[visit.id]?.copy(startsAt = visit.startsAt.toString(), updatedAt = null) }
+            val shifted = uk.co.jwgardenservices.crm.domain.shiftedToWeekday(editable, input.weekday, java.time.LocalDate.now())
+            if (input.alsoRetime) {
+                // New day and new time/length/notes in one go (one fetch, one write).
+                val zone = java.time.ZoneId.systemDefault()
+                val clock = runCatching { java.time.LocalTime.parse(input.startTime) }.getOrNull()
+                shifted.mapNotNull { visit ->
+                    val day = visit.startsAt.atZone(zone).toLocalDate()
+                    val at = clock?.let { day.atTime(it).atZone(zone).toInstant() } ?: visit.startsAt
+                    byId[visit.id]?.copy(startsAt = at.toString(), durationMinutes = duration, notes = notes, updatedAt = null)
+                }
+            } else {
+                shifted.mapNotNull { visit -> byId[visit.id]?.copy(startsAt = visit.startsAt.toString(), updatedAt = null) }
+            }
         } else {
             val retimed = retimedVisits(
                 visits = editable,
@@ -1015,7 +1026,7 @@ class CrmRepository(
                 )
             }.toMutableList()
             // A day move leaves the run's own time, length and notes as they are.
-            if (input.weekday == null) ops += QueuedOpDto(
+            if (input.weekday == null || input.alsoRetime) ops += QueuedOpDto(
                 kind = QueuedOpDto.UPDATE,
                 table = "job_series",
                 payload = buildJsonObject {
