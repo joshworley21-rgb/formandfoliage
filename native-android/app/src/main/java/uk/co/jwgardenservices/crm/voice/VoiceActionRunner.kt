@@ -2259,6 +2259,53 @@ class VoiceActionRunner(
             .filter { it.clientId == clientId && it.status == "draft" && it.total > 0 }
             .maxByOrNull { it.issueDate }
 
+    suspend fun hasDraftFor(clientId: String): Boolean = latestDraft(clientId) != null
+
+    /**
+     * "What's happening with Louisa and George?", "how are the Smiths
+     * doing?": a client named in a question is about the client, so answer
+     * from the books — last visit, next booking, money — never the web.
+     * Null when no client is named or it is about something else entirely.
+     */
+    suspend fun clientSummary(text: String): String? {
+        val lower = text.lowercase()
+        if (!ClientQuestions.asksAboutClient(lower)) return null
+        val clients = repository.observeClients().first()
+        val client = clientsFor(clients, text).singleOrNull() ?: return null
+        lastMentionedClientId = client.id
+        val now = Instant.now()
+        val today = LocalDate.now()
+        val visits = repository.observeVisits().first().filter { it.clientId == client.id && !it.missed }
+        val lastVisit = visits.mapNotNull { parseDate(it.visitDate) }.filter { !it.isAfter(today) }.maxOrNull()
+        val next = scheduledJobs().firstOrNull { (job, starts) -> job.clientId == client.id && !starts.isBefore(now) }
+        val invoices = repository.observeInvoices().first().filter { it.clientId == client.id && it.total > 0 }
+        val unpaid = invoices.filter { it.status != "paid" && it.status != "draft" }
+        val draft = latestDraft(client.id)
+        val unbilled = round2(visits.filter { !it.billed && it.invoiceId == null }.sumOf { it.amount })
+
+        val parts = mutableListOf<String>()
+        parts += when {
+            lastVisit == null -> "No visits logged yet"
+            lastVisit == today -> "You were there today"
+            lastVisit == today.minusDays(1) -> "Last there yesterday"
+            lastVisit.isAfter(today.minusDays(7)) ->
+                "Last there ${lastVisit.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)}"
+            else -> "Last there on the ${lastVisit.dayOfMonth} ${lastVisit.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)}"
+        }
+        parts += next?.let { "next booked ${NaturalTime.whenPhrase(it.second, now).removePrefix("at ")}" } ?: "nothing booked"
+        val money = mutableListOf<String>()
+        if (unpaid.isNotEmpty()) money += "${money(round2(unpaid.sumOf { it.total }))} unpaid"
+        if (unbilled > 0) money += "${money(unbilled)} of work not invoiced yet"
+        val head = "${client.name}: ${parts.joinToString(", ")}." +
+            (if (money.isNotEmpty()) " ${money.joinToString(", and ").replaceFirstChar { it.uppercase() }}." else "")
+        if (draft != null) {
+            pendingSend = PendingSend(draft.id, client.name, draft.total, null)
+            return slow("$head Invoice ${draft.number} for ${money(draft.total)} is in drafts, not sent yet — send it by email, on WhatsApp, or leave it?")
+        }
+        if (money.isEmpty() && lastVisit != null) return slow("$head All paid up.")
+        return slow(head)
+    }
+
     /** A named client with a draft waiting, for "send their invoice" however it was heard. */
     private suspend fun existingDraftReply(text: String): String? {
         val client = clientFor(repository.observeClients().first(), text) ?: return null
@@ -3483,4 +3530,16 @@ internal object InvoiceRequests {
         if (!lower.contains("invoice") || NEW_ONE.containsMatchIn(lower) || DRAFT_A_NEW_ONE.containsMatchIn(lower)) return false
         return SEND_EXISTING.containsMatchIn(lower) || ABOUT_EXISTING.containsMatchIn(lower)
     }
+}
+
+/** Questions about a client rather than the world. Pure, so it is tested. */
+internal object ClientQuestions {
+    private val ABOUT = Regex(
+        """\b(what's happening with|whats happening with|what is happening with|what's going on with|whats going on with|""" +
+            """what is going on with|how's|hows|how are|how is|tell me about|what about|what's the story with|""" +
+            """whats the story with|where are we with|where am i with|update on|catch me up on|fill me in on|""" +
+            """what do you know about|who is|who's)\b""",
+    )
+
+    fun asksAboutClient(text: String): Boolean = ABOUT.containsMatchIn(text.lowercase().replace("’", "'"))
 }

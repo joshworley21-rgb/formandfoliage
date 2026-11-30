@@ -1894,15 +1894,23 @@ class AssistantService : Service() {
                 )
                 return@collect
             }
-            whatsAppRecipient(heard)?.let { spokenName ->
+            (MessageRequests.recipient(heard) ?: whatsAppRecipient(heard))?.let { spokenName ->
                 val clients = runCatching { ServiceLocator.crmRepository.observeClients().first() }
                     .getOrDefault(emptyList())
                 val client = clients.firstOrNull {
                     it.name.equals(spokenName, ignoreCase = true) ||
-                        it.name.contains(spokenName, ignoreCase = true)
+                        it.name.contains(spokenName, ignoreCase = true) ||
+                        spokenName.contains(it.name.lowercase())
                 }
                 if (client == null) {
                     say("I couldn't find a client called $spokenName.")
+                } else if (runCatching { actions.hasDraftFor(client.id) }.getOrDefault(false)) {
+                    // Their invoice is waiting in drafts: that is what the
+                    // message is about, so send it with the drafted note.
+                    CrashLog.note(this, TAG, "message for ${client.name}: using their draft invoice")
+                    lastTurnHeard = heard
+                    lastTurnUnderstood = "message: their draft invoice"
+                    runIntent("whatsapp the invoice for ${client.name}", IntentResult(SpokenIntent.RaiseInvoice, "", false))
                 } else {
                     pendingWhatsApp = client
                     say("What shall I say to ${client.name}?")
@@ -2542,6 +2550,12 @@ class AssistantService : Service() {
             !lowBattery &&
             looksLikeQuestion(text)
         ) {
+            // A question naming a client is about the client, not the web.
+            runCatching { actions.clientSummary(text) }.getOrNull()?.let { summary ->
+                lastTurnUnderstood = "client summary"
+                sayAnswer(summary)
+                return
+            }
             val web = freeWeb.answer(text, SpokenIntent.Lookup, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
             if (web != null) {
                 sayAnswer(web)
@@ -2597,6 +2611,16 @@ class AssistantService : Service() {
     private suspend fun runIntent(text: String, intent: IntentResult) {
         lastTurnUnderstood = intent.intent.wire
         _thinkingStatus.value = "Looking that up…"
+        // "What's happening with Louisa and George?" is about a client, not
+        // the web: answer from the books.
+        if (intent.intent == SpokenIntent.Lookup || intent.intent == SpokenIntent.Other) {
+            val summary = runCatching { actions.clientSummary(text) }.getOrNull()
+            if (summary != null) {
+                lastTurnUnderstood = "client summary"
+                sayAnswer(summary)
+                return
+            }
+        }
         if (intent.intent == SpokenIntent.Weather || intent.intent == SpokenIntent.Lookup) {
             val lookedUp = freeWeb.answer(text, intent.intent, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
             if (lookedUp != null) {
