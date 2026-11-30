@@ -165,6 +165,7 @@ fun SettingsScreen(
 
     var appLockOn by remember { mutableStateOf(AppLock.isEnabled(context)) }
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
+    val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
     val themeMode = LocalThemeMode.current
     val setThemeMode = LocalSetThemeMode.current
 
@@ -900,13 +901,30 @@ fun SettingsScreen(
                     modifier = Modifier.padding(JwTokens.cardPadding),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Work it out from my profit", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Recommended. Uses this year's invoices, less materials and running costs, " +
+                                    "and the real bands: nothing under £12,570, then about 26p in the £1 " +
+                                    "(20% income tax + 6% Class 4), 42p over £50,270.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = taxFromProfit,
+                            onCheckedChange = { TaxReservePrefs.setFromProfit(context, it) },
+                        )
+                    }
+                    if (!taxFromProfit) Text(
                         text = "How much of each invoice to put aside for self-assessment tax. " +
                             "Tax is on profit, so set this after your running costs — 25-30% is typical.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     var rateText by remember(taxRate) { mutableStateOf(taxRate.toString()) }
+                    if (!taxFromProfit) 
                     OutlinedTextField(
                         value = rateText,
                         onValueChange = { text ->

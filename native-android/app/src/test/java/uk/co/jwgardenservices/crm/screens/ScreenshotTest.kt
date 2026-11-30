@@ -170,4 +170,20 @@ class ScreenshotTest {
             )
         }
     }
+
+    @Test fun taxPotLight() = shoot("tax_pot", dark = false) {
+        val invoices = (0 until 16).map { n ->
+            Invoice(
+                id = "i$n", userId = "u", clientId = "c2", number = "JW-$n", status = "sent",
+                issueDate = java.time.LocalDate.of(2026, 4, 20).plusWeeks(n * 2L).toString(),
+                subtotal = 1_650.0, total = 1_650.0,
+            )
+        }
+        Column(Modifier.padding(16.dp)) {
+            uk.co.jwgardenservices.crm.ui.dashboard.ProfitTaxPotBand(
+                invoices = invoices, visits = emptyList(), annualRunningCosts = 4_800.0,
+                today = java.time.LocalDate.of(2026, 11, 30),
+            )
+        }
+    }
 }

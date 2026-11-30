@@ -40,10 +40,14 @@ data class SelfAssessmentEstimate(
 fun estimateSelfAssessmentTax(profit: Double): SelfAssessmentEstimate {
     val p = profit.coerceAtLeast(0.0)
 
-    val taxable = (p - SelfAssessment.PERSONAL_ALLOWANCE).coerceAtLeast(0.0)
+    // Over £100,000 the allowance shrinks by £1 for every £2, to nothing at £125,140.
+    val allowance = (SelfAssessment.PERSONAL_ALLOWANCE - ((p - 100_000.0).coerceAtLeast(0.0) / 2.0)).coerceAtLeast(0.0)
+    val taxable = (p - allowance).coerceAtLeast(0.0)
     val basicTaxable = taxable.coerceAtMost(SelfAssessment.BASIC_RATE_UPPER - SelfAssessment.PERSONAL_ALLOWANCE)
+    // The 40% band runs to £125,140 of taxable income (the 20% band is its first
+    // £37,700), so it is 87,440 wide — not the gap between two profit figures.
     val higherTaxable = (taxable - basicTaxable)
-        .coerceAtMost(SelfAssessment.ADDITIONAL_RATE_UPPER - SelfAssessment.BASIC_RATE_UPPER)
+        .coerceAtMost(SelfAssessment.ADDITIONAL_RATE_UPPER - (SelfAssessment.BASIC_RATE_UPPER - SelfAssessment.PERSONAL_ALLOWANCE))
     val additionalTaxable = (taxable - basicTaxable - higherTaxable).coerceAtLeast(0.0)
     val incomeTax = round2(
         basicTaxable * SelfAssessment.INCOME_TAX_BASIC +

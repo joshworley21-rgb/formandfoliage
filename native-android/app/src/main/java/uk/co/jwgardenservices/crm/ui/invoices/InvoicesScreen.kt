@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import uk.co.jwgardenservices.crm.domain.annualRunningCosts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +100,15 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
     val clientNames = remember(state.clients) { state.clients.associate { it.id to it.name } }
     val warning = JwTheme.colors.attention
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
+    val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
+    // Each invoice's share of this year's tax, from the profit before it.
+    val taxPot = remember(state.invoices, state.visits, state.runningCosts) {
+        uk.co.jwgardenservices.crm.domain.TaxPot.work(
+            state.invoices,
+            state.visits,
+            state.runningCosts.annualRunningCosts(),
+        )
+    }
 
     var creating by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
@@ -469,6 +479,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 clientName = clientNames[invoice.clientId] ?: "Client",
                 warning = warning,
                 taxRatePercent = taxRate,
+                taxToSave = if (taxFromProfit) taxPot.perInvoice[invoice.id] else null,
                 busy = busyId == invoice.id,
                 lastEvent = state.invoiceEmailEvents.firstOrNull { it.invoiceId == invoice.id },
                 events = state.invoiceEmailEvents.filter { it.invoiceId == invoice.id },
@@ -678,6 +689,8 @@ internal fun InvoiceCard(
     clientName: String,
     warning: androidx.compose.ui.graphics.Color,
     taxRatePercent: Double,
+    /** From the profit-based pot; null = use [taxRatePercent] of net. */
+    taxToSave: Double? = null,
     busy: Boolean,
     lastEvent: InvoiceEmailEvent?,
     events: List<InvoiceEmailEvent>,
@@ -713,7 +726,26 @@ internal fun InvoiceCard(
                 )
             }
 
-            if (invoice.status != "draft" && taxRatePercent > 0.0) {
+            if (invoice.status != "draft" && taxToSave != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (taxToSave > 0.0) "Save for tax: ~" + money(taxToSave) else "Save for tax: nothing yet",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (taxToSave > 0.0) {
+                            "${(taxToSave / invoice.subtotal.coerceAtLeast(0.01) * 100).toInt()}% of net"
+                        } else {
+                            "under the £12,570 allowance"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (invoice.status != "draft" && taxRatePercent > 0.0) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "Save for tax: ~" + money(taxReserveAmount(invoice.subtotal, taxRatePercent)),

@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import uk.co.jwgardenservices.crm.domain.annualRunningCosts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -112,6 +113,7 @@ fun DashboardScreen(
     val lastWeekEnd = weekStart.minusDays(1)
     val month = YearMonth.from(today)
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
+    val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
     val labourRate = state.settings?.labourRate ?: 0.0
     var tab by remember { mutableStateOf(HomeTab.Week) }
     var projected by remember { mutableStateOf(false) }
@@ -336,12 +338,21 @@ fun DashboardScreen(
         }
 
         item {
-            TaxPotBand(
-                ratePercent = taxRate,
-                invoices = state.invoices,
-                visits = state.visits,
-                today = today,
-            )
+            if (taxFromProfit) {
+                ProfitTaxPotBand(
+                    invoices = state.invoices,
+                    visits = state.visits,
+                    annualRunningCosts = state.runningCosts.annualRunningCosts(),
+                    today = today,
+                )
+            } else {
+                TaxPotBand(
+                    ratePercent = taxRate,
+                    invoices = state.invoices,
+                    visits = state.visits,
+                    today = today,
+                )
+            }
         }
 
         item {
@@ -800,6 +811,69 @@ private fun CashPanel(
             style = PillStyle.Quiet,
             fill = true,
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * The tax pot from this year's profit and the real bands: what to have put
+ * aside so far, what the year is on course for, and the January payment on
+ * account that catches people out.
+ */
+@Composable
+internal fun ProfitTaxPotBand(
+    invoices: List<Invoice>,
+    visits: List<Visit>,
+    annualRunningCosts: Double,
+    today: LocalDate,
+) {
+    val pot = remember(invoices, visits, annualRunningCosts, today) {
+        uk.co.jwgardenservices.crm.domain.TaxPot.work(invoices, visits, annualRunningCosts, today)
+    }
+    val year = remember(today) { ukTaxYearContaining(today) }
+    val estimate = pot.estimateToDate
+    JwCard(modifier = Modifier.fillMaxWidth()) {
+        SectionLabel("Tax pot · ${ukTaxYearLabel(year)}")
+        Spacer(Modifier.height(4.dp))
+        Text(text = money(estimate.total), style = MaterialTheme.typography.headlineMedium)
+        Text(
+            text = "To have put aside so far, from ${money(pot.profitToDate.coerceAtLeast(0.0))} profit " +
+                "(invoiced, less materials and running costs).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider()
+        if (estimate.profit <= SelfAssessment.PERSONAL_ALLOWANCE) {
+            Text(
+                text = "Under the £12,570 tax-free allowance so far — nothing to put aside yet. " +
+                    "After that, about 26p of each £1 of profit.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            SummaryRow("Income tax", money(estimate.incomeTax))
+            SummaryRow("Class 4 National Insurance", money(estimate.class4))
+        }
+        if (pot.projectedProfit != null && pot.projectedTax != null) {
+            fun pounds(v: Double) = "£" + String.format(java.util.Locale.UK, "%,.0f", v)
+            SummaryRow("On course for", "${pounds(pot.projectedProfit)} profit · ~${pounds(pot.projectedTax)} tax")
+        }
+        pot.paymentOnAccount?.let { poa ->
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "January: on top of this year's bill, HMRC usually asks for half of next " +
+                    "year's in advance — about £${String.format(java.util.Locale.UK, "%,.0f", poa)} — then the same again in July. " +
+                    "Keep the pot until 31 January.",
+                style = MaterialTheme.typography.bodySmall,
+                color = JwTheme.colors.attention,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "England rates, no other income. A guide, not tax advice.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

@@ -13,14 +13,28 @@ import kotlinx.coroutines.flow.asStateFlow
 object TaxReservePrefs {
     private const val PREFS = "app-tax"
     private const val KEY_RATE = "tax_reserve_percent"
+    private const val KEY_FROM_PROFIT = "tax_from_profit"
     const val DEFAULT_RATE = 30.0
 
     private val rateState = MutableStateFlow(DEFAULT_RATE)
 
     val ratePercent: StateFlow<Double> = rateState.asStateFlow()
 
+    /**
+     * Work the pot out from the year's profit and the real bands (default),
+     * rather than a flat percentage of every invoice.
+     */
+    private val fromProfitState = MutableStateFlow(true)
+    val fromProfit: StateFlow<Boolean> = fromProfitState.asStateFlow()
+
+    fun setFromProfit(context: Context, value: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_FROM_PROFIT, value).apply()
+        fromProfitState.value = value
+    }
+
     fun load(context: Context) {
         rateState.value = read(context)
+        fromProfitState.value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_FROM_PROFIT, true)
     }
 
     fun read(context: Context): Double =
