@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -174,6 +175,16 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
     }
     // Send / WhatsApp open the message first, to read and edit before it goes.
     var composing by remember { mutableStateOf<Invoice?>(null) }
+    var composingMessage by remember { mutableStateOf<String?>(null) }
+    // The secretary's "check and send": open this invoice's Send screen, once it is loaded.
+    val pendingSend by uk.co.jwgardenservices.crm.ui.main.PendingNavigation.sendInvoice.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSend, state.invoices) {
+        val request = pendingSend ?: return@LaunchedEffect
+        val invoice = state.invoices.firstOrNull { it.id == request.invoiceId } ?: return@LaunchedEffect
+        composing = invoice
+        composingMessage = request.message
+        uk.co.jwgardenservices.crm.ui.main.PendingNavigation.sendInvoice.value = null
+    }
 
     fun shareViaWhatsApp(invoice: Invoice, message: String? = null) {
         scope.launch {
@@ -251,13 +262,19 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 invoice = invoice,
                 client = client,
                 defaultMessage = defaultMessage(invoice),
-                onDismiss = { composing = null },
+                initialMessage = composingMessage,
+                onDismiss = {
+                    composing = null
+                    composingMessage = null
+                },
                 onEmail = { message ->
                     composing = null
+                    composingMessage = null
                     send(invoice, message)
                 },
                 onWhatsApp = { message ->
                     composing = null
+                    composingMessage = null
                     shareViaWhatsApp(invoice, message)
                 },
             )

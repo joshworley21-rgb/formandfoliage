@@ -70,6 +70,7 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         handleDeepLink(intent)
         handleOpenHome(intent)
+        handleSendInvoice(intent)
     }
 
     /**
@@ -93,7 +94,18 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    /** From the secretary: open an invoice's Send screen to check the message first. */
+    private fun handleSendInvoice(intent: Intent?) {
+        val id = intent?.getStringExtra(EXTRA_SEND_INVOICE) ?: return
+        uk.co.jwgardenservices.crm.ui.main.PendingNavigation.sendInvoice.value =
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.SendInvoice(id, intent.getStringExtra(EXTRA_SEND_MESSAGE))
+        intent.removeExtra(EXTRA_SEND_INVOICE)
+        intent.removeExtra(EXTRA_SEND_MESSAGE)
+    }
+
     companion object {
         const val EXTRA_OPEN_HOME = "open_home"
+        const val EXTRA_SEND_INVOICE = "send_invoice_id"
+        const val EXTRA_SEND_MESSAGE = "send_invoice_message"
     }
 }

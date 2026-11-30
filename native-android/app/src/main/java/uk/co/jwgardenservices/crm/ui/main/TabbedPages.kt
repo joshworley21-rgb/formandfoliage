@@ -2,6 +2,8 @@ package uk.co.jwgardenservices.crm.ui.main
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,6 +37,9 @@ private fun PageTabs(options: List<String>, selected: Int, onSelect: (Int) -> Un
 @Composable
 fun BillingPages(viewModel: CrmViewModel, startOnVisits: Boolean = false) {
     var tab by rememberSaveable { mutableIntStateOf(if (startOnVisits) 1 else 0) }
+    // An invoice to check and send always shows the Invoices page.
+    val pendingSend by PendingNavigation.sendInvoice.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSend) { if (pendingSend != null) tab = 0 }
     val strip: @Composable () -> Unit = { PageTabs(listOf("Invoices", "Visits"), tab) { tab = it } }
     if (tab == 0) InvoicesScreen(viewModel, tabs = strip) else VisitsScreen(viewModel, tabs = strip)
 }

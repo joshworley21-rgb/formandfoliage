@@ -105,7 +105,8 @@ class AssistantService : Service() {
     /** Writes spoken commands into the same Room cache the screens use. */
     private val actions by lazy {
         VoiceActionRunner(
-            sendInvoice = { invoiceId, message -> sendInvoiceByVoice(invoiceId, message) },
+            // Email by voice goes through the app's Send screen, to check first.
+            sendInvoice = { invoiceId, message -> reviewInvoiceSend(invoiceId, message) },
             shareWhatsApp = { invoiceId, message ->
                 shareInvoiceWhatsAppByVoice(invoiceId, message)
             },
@@ -1250,42 +1251,42 @@ class AssistantService : Service() {
     }
 
     /**
-     * The "send it" half of a voice-raised draft: build the same PDF the
-     * Invoices screen shares, hand it to the email function, and report what
-     * happened. Every failure leaves the invoice in drafts.
+     * The "send it by email" half of a voice request. Nothing is emailed from
+     * the call itself: the app opens the invoice's Send screen with the
+     * message, so the owner reads it, changes it if need be, and taps Email.
+     * On screen it opens straight away; from a pocket it is a notification.
      */
-    private suspend fun sendInvoiceByVoice(invoiceId: String, message: String? = null): String =
-        runCatching {
-        withContext(Dispatchers.IO) { ServiceLocator.syncEngine.syncNow() }
+    private suspend fun reviewInvoiceSend(invoiceId: String, message: String? = null): String = runCatching {
         val repository = ServiceLocator.crmRepository
         val invoice = repository.observeInvoices().first().firstOrNull { it.id == invoiceId }
-            ?: return@runCatching "That draft isn't here any more."
-        if (invoice.id.startsWith("local-")) {
-            return@runCatching "That's an offline draft. Reconnect and sync it before sending."
-        }
+            ?: return@runCatching "That invoice isn't here any more."
         val client = repository.observeClients().first().firstOrNull { it.id == invoice.clientId }
             ?: return@runCatching "That invoice's client is missing."
-        val pdf = withContext(Dispatchers.IO) {
-            InvoicePdf.build(
+        val text = message?.takeIf { it.isNotBlank() } ?: usualInvoiceMessage(invoice, client)
+        val intent = Intent(this, uk.co.jwgardenservices.crm.MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(uk.co.jwgardenservices.crm.MainActivity.EXTRA_SEND_INVOICE, invoice.id)
+            .putExtra(uk.co.jwgardenservices.crm.MainActivity.EXTRA_SEND_MESSAGE, text)
+        val result = withContext(Dispatchers.Main) {
+            OpenFromCall.open(
                 this@AssistantService,
-                invoice,
-                client,
-                repository.invoiceItems(invoiceId),
-                repository.getSettings(),
+                intent,
+                "Check and send ${client.name}'s invoice",
+                "Tap to see the message with invoice ${invoice.number}, then tap Email to send it.",
+                SEND_INVOICE_NOTIFICATION_ID,
             )
         }
-        val base64 = withContext(Dispatchers.IO) {
-            Base64.encodeToString(pdf.readBytes(), Base64.NO_WRAP)
+        CrashLog.note(this@AssistantService, TAG, "invoice review: $result")
+        when (result) {
+            OpenFromCall.Result.Opened -> "It's on your screen — check the message and tap Email to send it."
+            OpenFromCall.Result.Notified -> VoiceLines.pick(
+                "It's ready to check — tap the notification, look over the message, and tap Email.",
+                "Done — there's a notification on your phone. Tap it, check the message, and tap Email to send.",
+            )
+            OpenFromCall.Result.Blocked -> "I can't put it on your screen while notifications are off for Secretary. " +
+                "It's in Invoices — tap Send there."
         }
-        val result = repository.sendInvoice(invoiceId, base64, message = message ?: usualInvoiceMessage(invoice, client))
-        if (result.sent) {
-            // Sent money cannot be un-sent; the card row stays, undoless.
-            CallLedger.record("Invoice emailed to ${result.to ?: client.name}")
-            "Sent to ${result.to ?: client.name}."
-        } else {
-            result.reason ?: "Email isn't set up yet, so it's still in drafts."
-        }
-    }.getOrElse { "I couldn't send it: ${it.message ?: "unknown error"}." }
+    }.getOrElse { "I couldn't get that ready: ${it.message ?: "unknown error"}." }
 
     /** "Hi [name] … my invoice for [months] … Thanks Josh.", as on the app's Send screen. */
     private suspend fun usualInvoiceMessage(
@@ -3296,13 +3297,9 @@ class AssistantService : Service() {
         when (nudge) {
             is GoodbyeNudge.Nudge.Unmarked -> sayAnswer(actions.startWrapUp())
             is GoodbyeNudge.Nudge.Overdue -> {
-                val result = sendInvoiceByVoice(nudge.invoiceId, nudge.reminderMessage)
-                val sent = result.startsWith("Sent to")
+                val result = reviewInvoiceSend(nudge.invoiceId, nudge.reminderMessage)
                 CrashLog.note(this, TAG, "nudge reminder: ${result.take(60)}")
-                sayAndEnd(
-                    (if (sent) "Reminder sent to ${result.removePrefix("Sent to ").trimEnd('.')}." else result) +
-                        " " + VoiceLines.signOff(),
-                )
+                sayAndEnd("$result ${VoiceLines.signOff()}")
             }
         }
     }
@@ -3658,6 +3655,7 @@ class AssistantService : Service() {
 
         /** One "ready to send" notification at a time; a newer one replaces it. */
         const val WHATSAPP_NOTIFICATION_ID = 4210
+        const val SEND_INVOICE_NOTIFICATION_ID = 4211
 
         /** How long "and tomorrow?" can still lean on the last question. */
         const val FOLLOW_UP_WINDOW_MS = 3 * 60_000L

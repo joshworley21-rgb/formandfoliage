@@ -104,6 +104,15 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
             PendingNavigation.openHome.value = false
         }
     }
+    val pendingSend by PendingNavigation.sendInvoice.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSend) {
+        if (pendingSend != null && !isStaff) {
+            navController.navigate(AppDestination.Invoices.route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+            }
+        }
+    }
     val markingCount = remember(crmState.jobs) {
         uk.co.jwgardenservices.crm.ui.dashboard.jobsNeedingMarking(crmState.jobs).size
     }
@@ -406,4 +415,9 @@ private fun PendingWritesBanner(count: Int, offline: Boolean) {
 /** A request from outside the screens (a notification) to show a page. */
 object PendingNavigation {
     val openHome = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /** An invoice the secretary has ready: open its Send screen with this message. */
+    data class SendInvoice(val invoiceId: String, val message: String?)
+
+    val sendInvoice = kotlinx.coroutines.flow.MutableStateFlow<SendInvoice?>(null)
 }

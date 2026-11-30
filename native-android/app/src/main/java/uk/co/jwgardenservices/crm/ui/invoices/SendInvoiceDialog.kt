@@ -36,11 +36,15 @@ fun SendInvoiceDialog(
     invoice: Invoice,
     client: Client,
     defaultMessage: String,
+    /** A message already written (by the secretary), else the usual one. */
+    initialMessage: String? = null,
     onDismiss: () -> Unit,
     onEmail: (String) -> Unit,
     onWhatsApp: (String) -> Unit,
 ) {
-    var message by remember(invoice.id, defaultMessage) { mutableStateOf(defaultMessage) }
+    var message by remember(invoice.id, defaultMessage, initialMessage) {
+        mutableStateOf(initialMessage?.takeIf { it.isNotBlank() } ?: defaultMessage)
+    }
     val hasEmail = !client.email.isNullOrBlank()
 
     JwDialog(onDismissRequest = onDismiss) {
