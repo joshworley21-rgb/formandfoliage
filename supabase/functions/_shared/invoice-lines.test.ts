@@ -351,16 +351,26 @@ test("dates in one month name it once", () => {
 
 test("how a visit was logged never reaches the invoice", () => {
   for (const note of ["Completed by voice", "Filled in by voice", "logged by voice"]) {
-    expect(linesForVisit(visit({ description: note }), HOURLY)[0]!.description).toBe("Garden maintenance");
+    expect(linesForVisit(visit({ description: note }), HOURLY)[0]!.description).toBe(
+      "Garden maintenance",
+    );
   }
-  expect(linesForVisit(visit({ description: "Hedge cut" }), HOURLY)[0]!.description).toBe("Hedge cut");
+  expect(linesForVisit(visit({ description: "Hedge cut" }), HOURLY)[0]!.description).toBe(
+    "Hedge cut",
+  );
 });
 
 test("repeat visits logged by voice group into one line", () => {
   const lines = groupLines(
     ["2026-11-05", "2026-11-12", "2026-11-19", "2026-11-26"].flatMap((d, i) =>
       linesForVisit(
-        visit({ id: `v${i}`, visit_date: d, hours: 8, amount: 270, description: i === 0 ? null : "Completed by voice" }),
+        visit({
+          id: `v${i}`,
+          visit_date: d,
+          hours: 8,
+          amount: 270,
+          description: i === 0 ? null : "Completed by voice",
+        }),
         FIXED,
       ),
     ),
