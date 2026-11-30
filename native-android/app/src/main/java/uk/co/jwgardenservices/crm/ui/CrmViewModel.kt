@@ -86,6 +86,14 @@ class CrmViewModel(
     val failedWrites: StateFlow<List<OutboxEntry>> = repository.observeFailedWrites()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** Changes still waiting to go up, for the sync screen. */
+    val pendingWriteList: StateFlow<List<OutboxEntry>> = repository.observePendingWriteList()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun syncNowFromUser() {
+        viewModelScope.launch { runCatching { syncNow() } }
+    }
+
     fun retryFailedWrite(id: String? = null) {
         viewModelScope.launch {
             repository.retryFailedWrite(id)

@@ -120,6 +120,7 @@ class CrmRepository(
     fun observeSettings(): Flow<Settings?> = settings.observe()
     fun observePendingWrites(): Flow<Int> = outbox.observeCount()
     fun observeFailedWrites(): Flow<List<OutboxEntry>> = outbox.observeFailed()
+    fun observePendingWriteList(): Flow<List<OutboxEntry>> = outbox.observePending()
     suspend fun unsyncedWriteCount(): Int = outbox.totalCount()
     suspend fun retryFailedWrite(id: String?) {
         if (id == null) outbox.retryAll() else outbox.retry(id)

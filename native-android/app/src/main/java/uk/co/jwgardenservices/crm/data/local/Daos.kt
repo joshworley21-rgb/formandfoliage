@@ -187,6 +187,13 @@ interface OutboxDao {
     @Query("SELECT * FROM outbox WHERE failedReason IS NOT NULL ORDER BY createdAt ASC, id ASC")
     fun observeFailed(): Flow<List<OutboxEntry>>
 
+    @Query("SELECT * FROM outbox WHERE failedReason IS NULL ORDER BY createdAt ASC, id ASC")
+    fun observePending(): Flow<List<OutboxEntry>>
+
+    /** A try that failed for a reason worth retrying: counted, still waiting. */
+    @Query("UPDATE outbox SET attempts = attempts + 1 WHERE id = :id")
+    suspend fun bumpAttempts(id: String)
+
     @Query("DELETE FROM outbox WHERE id = :id")
     suspend fun delete(id: String)
 

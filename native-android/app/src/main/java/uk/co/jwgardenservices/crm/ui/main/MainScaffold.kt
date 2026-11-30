@@ -84,6 +84,9 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     val crmState by crmViewModel.state.collectAsStateWithLifecycle()
     val failedWrites by crmViewModel.failedWrites.collectAsStateWithLifecycle()
     var failedOpen by remember { mutableStateOf(false) }
+    var pendingOpen by remember { mutableStateOf(false) }
+    val pendingList by crmViewModel.pendingWriteList.collectAsStateWithLifecycle()
+    val pendingErrors by uk.co.jwgardenservices.crm.data.offline.SyncEngine.lastErrors.collectAsStateWithLifecycle()
     var signOutWarning by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -201,6 +204,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                 PendingWritesBanner(
                     count = crmState.pendingWrites,
                     offline = crmState.offline,
+                    onClick = { pendingOpen = true },
                 )
             }
             NavHost(
@@ -340,6 +344,55 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
         )
     }
 
+    if (pendingOpen) {
+        if (pendingList.isEmpty()) pendingOpen = false
+        val format = remember { java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.UK) }
+        JwAlertDialog(
+            onDismissRequest = { pendingOpen = false },
+            title = { Text("Waiting to sync") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = if (crmState.offline) {
+                            "No connection: these go up by themselves when you're back online."
+                        } else {
+                            "These go up in order. One that keeps failing is set aside after " +
+                                "${uk.co.jwgardenservices.crm.data.offline.SyncEngine.MAX_TRIES} tries so the rest can carry on."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    pendingList.forEach { entry ->
+                        Column {
+                            Text(entry.label, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Saved ${format.format(java.util.Date(entry.createdAt))}" +
+                                    if (entry.attempts > 0) " · ${entry.attempts} ${if (entry.attempts == 1) "try" else "tries"}" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            pendingErrors[entry.id]?.let { error ->
+                                Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                            TextButton(onClick = { crmViewModel.discardFailedWrite(entry.id) }) {
+                                Text("Discard", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { crmViewModel.syncNowFromUser() }) { Text("Sync now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingOpen = false }) { Text("Close") }
+            },
+        )
+    }
+
     if (failedOpen) {
         if (failedWrites.isEmpty()) failedOpen = false
         JwAlertDialog(
@@ -399,9 +452,9 @@ private fun FailedWritesBanner(count: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PendingWritesBanner(count: Int, offline: Boolean) {
+private fun PendingWritesBanner(count: Int, offline: Boolean, onClick: () -> Unit = {}) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         color = JwTheme.colors.forestRecessed,
         contentColor = JwTheme.colors.onForestMuted,
     ) {
@@ -409,7 +462,7 @@ private fun PendingWritesBanner(count: Int, offline: Boolean) {
             text = if (offline) {
                 "$count ${if (count == 1) "change" else "changes"} saved — will sync when you are back online"
             } else {
-                "$count ${if (count == 1) "change" else "changes"} waiting to sync"
+                "$count ${if (count == 1) "change" else "changes"} waiting to sync — tap to see"
             },
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = JwTokens.screenPadding, vertical = 8.dp),
