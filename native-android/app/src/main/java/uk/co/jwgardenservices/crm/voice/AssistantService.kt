@@ -1318,6 +1318,10 @@ class AssistantService : Service() {
             )
         }
         val text = message?.takeIf { it.isNotBlank() } ?: usualInvoiceMessage(invoice, client)
+        // WhatsApp keeps the PDF but drops the text: copy it for the caption box.
+        val copied = withContext(Dispatchers.Main) {
+            uk.co.jwgardenservices.crm.ui.common.Clipboard.copy(this@AssistantService, "Invoice message", text)
+        }
         // From a call the app is in the background, where Android silently
         // refuses to open WhatsApp: a notification does it on one tap.
         val result = withContext(Dispatchers.Main) {
@@ -1325,15 +1329,16 @@ class AssistantService : Service() {
                 this@AssistantService,
                 PdfSharing.whatsAppIntent(this@AssistantService, pdf, text),
                 "Send ${client.name}'s invoice on WhatsApp",
-                "Tap to open WhatsApp with invoice ${invoice.number} and your message ready. Pick ${client.name}'s chat and send.",
+                "Tap to open WhatsApp with invoice ${invoice.number}. Pick ${client.name}'s chat, then hold the caption box and tap Paste for your message.",
                 WHATSAPP_NOTIFICATION_ID,
             )
         }
         CrashLog.note(this@AssistantService, TAG, "invoice WhatsApp: $result")
+        val paste = if (copied) " The message is copied — paste it into the caption before you send." else ""
         if (result == OpenFromCall.Result.Opened) {
-            "Opened WhatsApp — choose ${client.name}'s chat and send."
+            "Opened WhatsApp — choose ${client.name}'s chat.$paste"
         } else {
-            OpenFromCall.spoken(result, "for ${client.name}")
+            OpenFromCall.spoken(result, "for ${client.name}") + if (result == OpenFromCall.Result.Blocked) "" else paste
         }
     }.getOrElse { "I couldn't open WhatsApp: ${it.message ?: "unknown error"}." }
 

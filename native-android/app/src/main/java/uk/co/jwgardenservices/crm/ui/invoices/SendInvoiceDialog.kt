@@ -1,7 +1,12 @@
 package uk.co.jwgardenservices.crm.ui.invoices
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -42,12 +47,27 @@ fun SendInvoiceDialog(
     onEmail: (String) -> Unit,
     onWhatsApp: (String) -> Unit,
 ) {
+    JwDialog(onDismissRequest = onDismiss) {
+        SendInvoiceContent(invoice, client, defaultMessage, initialMessage, onDismiss, onEmail, onWhatsApp)
+    }
+}
+
+/** The Send screen's contents, on their own so they can be drawn in a test. */
+@Composable
+internal fun ColumnScope.SendInvoiceContent(
+    invoice: Invoice,
+    client: Client,
+    defaultMessage: String,
+    initialMessage: String?,
+    onDismiss: () -> Unit,
+    onEmail: (String) -> Unit,
+    onWhatsApp: (String) -> Unit,
+) {
     var message by remember(invoice.id, defaultMessage, initialMessage) {
         mutableStateOf(initialMessage?.takeIf { it.isNotBlank() } ?: defaultMessage)
     }
     val hasEmail = !client.email.isNullOrBlank()
-
-    JwDialog(onDismissRequest = onDismiss) {
+    run {
         DialogTitle(
             title = "Send ${invoice.number}",
             description = "${client.name} · ${money(invoice.total)}. The invoice PDF is attached either way.",
@@ -61,12 +81,14 @@ fun SendInvoiceDialog(
         )
         if (message != defaultMessage) {
             TextButton(onClick = { message = defaultMessage }) {
-                Icon(Icons.Outlined.Restore, contentDescription = null)
-                Text("  Back to the usual message")
+                Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Back to the usual message")
             }
         }
         Text(
-            text = if (hasEmail) "Email goes to ${client.email}." else "No email address for ${client.name} — add one on their details to email it.",
+            text = (if (hasEmail) "Email goes to ${client.email}." else "No email address for ${client.name} — add one on their details to email it.") +
+                " For WhatsApp the message is copied — hold the caption box there and tap Paste.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -75,17 +97,21 @@ fun SendInvoiceDialog(
                 onClick = { onWhatsApp(message.trim()) },
                 enabled = message.isNotBlank(),
                 modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                Icon(Icons.Outlined.Chat, contentDescription = null)
-                Text("  WhatsApp", maxLines = 1)
+                Icon(Icons.Outlined.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("WhatsApp", maxLines = 1, softWrap = false)
             }
             Button(
                 onClick = { onEmail(message.trim()) },
                 enabled = hasEmail && message.isNotBlank(),
                 modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null)
-                Text("  Email", maxLines = 1)
+                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Email", maxLines = 1, softWrap = false)
             }
         }
         TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }

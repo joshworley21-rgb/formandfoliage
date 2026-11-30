@@ -42,6 +42,7 @@ import uk.co.jwgardenservices.crm.ui.common.glassBackdrop
 import uk.co.jwgardenservices.crm.ui.invoices.BillPreviewDialog
 import uk.co.jwgardenservices.crm.ui.invoices.InvoiceCard
 import uk.co.jwgardenservices.crm.ui.invoices.ReadyToBillCard
+import uk.co.jwgardenservices.crm.ui.invoices.SendInvoiceContent
 import uk.co.jwgardenservices.crm.ui.theme.JwCrmTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 
@@ -126,5 +127,21 @@ class ScreenshotTest {
 
     @Test fun billPreview() = shoot("bill_preview", dark = false) {
         BillPreviewDialog(client = hazel, visits = visits.filter { it.clientId == "c2" }, vatRate = 0.0, onDismiss = {}, onConfirm = {})
+    }
+
+    @Test fun sendInvoiceLight() = shoot("send_invoice", dark = false) {
+        val louisa = Client(id = "c3", userId = "u", name = "Louisa and George", email = "louisa@example.com")
+        val invoice = Invoice(id = "i1", userId = "u", clientId = "c3", number = "JW-0011", issueDate = "2026-11-29", total = 1080.0)
+        Box(Modifier.padding(16.dp)) {
+            JwCard {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SendInvoiceContent(
+                        invoice, louisa,
+                        uk.co.jwgardenservices.crm.domain.InvoiceMessage.text("Louisa and George", "November", "Josh"),
+                        null, {}, {}, {},
+                    )
+                }
+            }
+        }
     }
 }

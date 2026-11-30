@@ -196,7 +196,11 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 val file = withContext(Dispatchers.IO) {
                     InvoicePdf.build(context, invoice, client, items, state.settings)
                 }
-                PdfSharing.shareViaWhatsApp(context, file, message ?: defaultMessage(invoice))
+                val text = message ?: defaultMessage(invoice)
+                // WhatsApp keeps the PDF but drops the text: copy it to paste as the caption.
+                uk.co.jwgardenservices.crm.ui.common.Clipboard.copy(context, "Invoice message", text)
+                toast("Message copied — in WhatsApp, hold the caption box and tap Paste")
+                PdfSharing.shareViaWhatsApp(context, file, text)
             } catch (error: Exception) {
                 toast(error.message ?: "Could not build the PDF")
             } finally {
