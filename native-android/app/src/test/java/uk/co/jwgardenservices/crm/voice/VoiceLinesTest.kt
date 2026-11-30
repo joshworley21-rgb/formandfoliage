@@ -65,4 +65,24 @@ class VoiceLinesTest {
     fun pickupAgainIsNotAFreshHello() {
         repeat(10) { org.junit.Assert.assertFalse(VoiceLines.pickupAgain().startsWith("Morning")) }
     }
+
+    @org.junit.Test
+    fun didntCatchNamesWhatCameThrough() {
+        val clients = listOf("Simon Price", "Mrs Jones")
+        org.junit.Assert.assertEquals("Simon", VoiceLines.caughtWord("simon blah the um", clients))
+        org.junit.Assert.assertEquals("Mrs Jones", VoiceLines.caughtWord("put mrs jones the thing", clients))
+        org.junit.Assert.assertEquals("Thursday", VoiceLines.caughtWord("on thursday er", clients))
+        org.junit.Assert.assertEquals("tomorrow", VoiceLines.caughtWord("tomorrow blah", clients))
+        org.junit.Assert.assertNull(VoiceLines.caughtWord("blah the um", clients))
+        val first = VoiceLines.didntCatch("simon blah", 1, clients)
+        org.junit.Assert.assertTrue(first, first.contains("Simon"))
+    }
+
+    @org.junit.Test
+    fun didntCatchChangesTheAskWhenItKeepsHappening() {
+        val second = VoiceLines.didntCatch("simon blah", 2, listOf("Simon Price"))
+        org.junit.Assert.assertFalse(second, second.contains("Simon"))
+        val third = VoiceLines.didntCatch("blah", 3)
+        org.junit.Assert.assertTrue(third, third.contains("short"))
+    }
 }

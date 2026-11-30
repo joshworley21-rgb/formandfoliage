@@ -113,6 +113,55 @@ object VoiceLines {
         }
     }
 
+    /**
+     * Not understood, said the way a person on a phone would: name the bit
+     * that did come through ("I got Simon, but lost the rest"), and change
+     * the ask when it keeps happening rather than repeating the same line.
+     * [misses] counts misunderstandings in a row, starting at 1.
+     */
+    fun didntCatch(heard: String, misses: Int, clientNames: List<String> = emptyList()): String {
+        val caught = caughtWord(heard, clientNames)
+        return when {
+            misses >= 3 -> pick(
+                "I'm really struggling to hear you. Try it short — like \"what's on tomorrow\" or \"log two hours at Simon's\".",
+                "Still not getting it, sorry. Keep it short for me — say help if you want the list.",
+            )
+            misses == 2 -> pick(
+                "Sorry, the line's a bit rough. One more time, nice and slow?",
+                "Still didn't get that — say it again for me, bit slower?",
+                "Sorry, you broke up a bit there. Once more?",
+            )
+            caught != null -> pick(
+                "I got $caught, but lost the rest — go on?",
+                "Sorry — $caught, and then what?",
+                "Caught $caught but not the rest. Say it again?",
+            )
+            else -> pick(
+                "Sorry, I didn't catch that — say it again?",
+                "I didn't quite get that one. Go on?",
+                "Say that once more for me?",
+            )
+        }
+    }
+
+    private val DAY_WORDS = Regex(
+        """\b(today|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|this week)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** A client's name or a day heard in an otherwise lost sentence. */
+    internal fun caughtWord(heard: String, clientNames: List<String>): String? {
+        val lower = heard.lowercase()
+        clientNames.sortedByDescending { it.length }.firstOrNull { name ->
+            val first = name.substringBefore(' ').lowercase()
+            lower.contains(name.lowercase()) || (first.length >= 4 && Regex("""\b${Regex.escape(first)}\b""").containsMatchIn(lower))
+        }?.let { name ->
+            return if (lower.contains(name.lowercase())) name else name.substringBefore(' ')
+        }
+        return DAY_WORDS.find(heard)?.value?.lowercase()?.replaceFirstChar { it.uppercase() }
+            ?.let { if (it == "Today" || it == "Tomorrow" || it == "Yesterday" || it.contains(' ')) it.lowercase() else it }
+    }
+
     /** What a slow turn is about, so the filler can say so. */
     enum class FillerTopic { Diary, Money, Client, Price, Web, Action, General }
 

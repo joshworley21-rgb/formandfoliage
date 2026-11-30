@@ -481,6 +481,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                         )
                     }
 
+                    VoiceTestCard(speakerId = voice.speakerId)
+
                     Text(
                         text = "Custom voices",
                         style = MaterialTheme.typography.labelMedium,

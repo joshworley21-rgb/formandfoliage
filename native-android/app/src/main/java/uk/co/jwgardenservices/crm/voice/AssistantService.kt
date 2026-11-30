@@ -138,6 +138,13 @@ class AssistantService : Service() {
     /** The last real command, replayed by "same again" / "the usual". */
     private var lastCommand: String? = null
 
+    /** Misunderstandings in a row, so the third "sorry?" is not the same as the first. */
+    private var missesInARow = 0
+
+    private suspend fun knownClientNames(): List<String> = runCatching {
+        withTimeoutOrNull(300) { ServiceLocator.crmRepository.observeClients().first().map { it.name } }
+    }.getOrNull().orEmpty()
+
     /** The last full question, so "and tomorrow?" can lean on it. */
     private var lastQuestion: String? = null
     private var lastQuestionAt = 0L
@@ -611,6 +618,7 @@ class AssistantService : Service() {
     ) {
         nudgedThisCall = false
         pendingNudge = null
+        missesInARow = 0
         if (!_callActive.value) {
             ringback.stop()
             _dialling.value = false
@@ -2392,15 +2400,11 @@ class AssistantService : Service() {
         if (quick.intent == SpokenIntent.Other && chatter == null && !looksLikeQuestion(text) &&
             text.split(Regex("\\s+")).size < 6
         ) {
-            sayAnswer(
-                VoiceLines.pick(
-                    "Sorry, I didn't catch that — say it again?",
-                    "I didn't quite get that one. Go on?",
-                    "Say that once more for me?",
-                ),
-            )
+            missesInARow++
+            sayAnswer(VoiceLines.didntCatch(text, missesInARow, knownClientNames()))
             return
         }
+        missesInARow = 0
 
         // Anything that looks like a general question gets a free Wikipedia/
         // instant-answer attempt before the help line. It is not an LLM, but it
