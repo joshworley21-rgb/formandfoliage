@@ -3407,9 +3407,21 @@ internal object InvoiceRequests {
     private val SEND_EXISTING = Regex("""\b(send|share|whatsapp|whats app|what's app|email|e-mail|message|text)\b""")
     private val NEW_ONE = Regex("""\b(raise|create|make|new|another)\b""")
 
-    /** "Send / WhatsApp / message ... invoice", not "raise a new invoice". */
+    /**
+     * Talk about an invoice that may already be drafted: "WhatsApp their
+     * invoice", "it's in draft invoices", "I haven't sent them an invoice
+     * yet", "there's an invoice for Louisa". Not "raise / draft an invoice
+     * for", which asks for a new one.
+     */
+    private val ABOUT_EXISTING = Regex(
+        """\b(in drafts?|in draft invoices|drafts|haven't sent|havent sent|not sent|not been sent|""" +
+            """there is an invoice|there's an invoice|theres an invoice|already)\b""",
+    )
+    private val DRAFT_A_NEW_ONE = Regex("""\bdraft (?:an|a|the|another)? ?invoice for\b""")
+
     fun wantsExistingInvoice(text: String): Boolean {
-        val lower = text.lowercase()
-        return SEND_EXISTING.containsMatchIn(lower) && lower.contains("invoice") && !NEW_ONE.containsMatchIn(lower)
+        val lower = text.lowercase().replace("’", "'").replace(Regex("[,.!?]"), " ")
+        if (!lower.contains("invoice") || NEW_ONE.containsMatchIn(lower) || DRAFT_A_NEW_ONE.containsMatchIn(lower)) return false
+        return SEND_EXISTING.containsMatchIn(lower) || ABOUT_EXISTING.containsMatchIn(lower)
     }
 }

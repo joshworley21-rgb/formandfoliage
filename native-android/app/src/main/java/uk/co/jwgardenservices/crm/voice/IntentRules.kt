@@ -151,6 +151,8 @@ object IntentRules {
                 !text.containsAny(
                     "on today", "on tomorrow", "on tonight", "booked", "schedule", "diary",
                     "next", "my ", "owing", "unpaid", "invoice",
+                    // Business words: "what's unbilled" is the books, not the web.
+                    "unbilled", "outstanding", "owed", "overdue", "to bill", "to invoice",
                     // A day of the week is a diary question, not a web search.
                     "on monday", "on tuesday", "on wednesday", "on thursday", "on friday",
                     "on saturday", "on sunday", "this week", "this month",
@@ -276,7 +278,8 @@ object IntentRules {
                 "anything to invoice",
                 "who can i invoice",
                 "unbilled visits",
-            ) -> SpokenIntent.Unbilled
+            ) && !text.containsAny("raise", "create", "make an invoice", "invoice all", "bill all", "draft an invoice") ->
+                SpokenIntent.Unbilled
 
             text.containsAny("who are my clients", "list my clients", "client list") ||
                 text.trim() == "my clients" -> SpokenIntent.ClientList
@@ -345,6 +348,12 @@ object IntentRules {
                     RegexOption.IGNORE_CASE,
                 ).containsMatchIn(text) ->
                 SpokenIntent.InvoiceStatus
+
+            // Sending or talking about an invoice that may already be in
+            // drafts. The runner offers the existing draft first; with none,
+            // raising one (read back, never sent unasked) is the useful
+            // answer — not "who owes me", which the catch-all below gave.
+            InvoiceRequests.wantsExistingInvoice(text) -> SpokenIntent.RaiseInvoice
 
             // Drafting money: explicit verbs only, and before the catch-all
             // "invoice" rule below. The draft is always read back for review;
