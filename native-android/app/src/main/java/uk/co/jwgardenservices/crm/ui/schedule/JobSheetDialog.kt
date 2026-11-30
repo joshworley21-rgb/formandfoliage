@@ -79,6 +79,9 @@ fun JobSheetDialog(
     onMarkDone: (() -> Unit)? = null,
     onMove: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
+    /** A run with earlier visits not marked: how many, and the action. */
+    pastUnmarkedInRun: Int = 0,
+    onMarkRunDone: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -187,6 +190,16 @@ fun JobSheetDialog(
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             ) { Text("Edit", maxLines = 1, softWrap = false) }
                         }
+                    }
+                }
+                if (pastUnmarkedInRun > 0 && onMarkRunDone != null) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onMarkRunDone,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Mark $pastUnmarkedInRun past ${if (pastUnmarkedInRun == 1) "visit" else "visits"} in this run done",
+                        )
                     }
                 }
                 Text(

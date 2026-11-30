@@ -256,6 +256,15 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     var movingJob by remember { mutableStateOf<ScheduledJob?>(null) }
     var pendingSeriesMove by remember { mutableStateOf<Pair<ScheduledJob, LocalDate>?>(null) }
     var sheetJob by remember { mutableStateOf<ScheduledJob?>(null) }
+    // A run's earlier visits to mark done together.
+    var markingRun by remember { mutableStateOf<ScheduledJob?>(null) }
+    fun pastUnmarked(job: ScheduledJob): List<ScheduledJob> {
+        val now = java.time.Instant.now()
+        return state.jobs.filter { other ->
+            other.seriesId == job.seriesId && other.status == "scheduled" &&
+                parseTimestamp(other.startsAt)?.isBefore(now) == true
+        }.sortedBy { it.startsAt }
+    }
     var saveError by remember { mutableStateOf<String?>(null) }
     var route by remember { mutableStateOf<Pair<String, List<RouteStop>>?>(null) }
     val listState = rememberLazyListState()
@@ -845,7 +854,65 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                 saveError = null
                 editing = job
             }),
+            pastUnmarkedInRun = if (isStaff || job.seriesId == null) 0 else pastUnmarked(job).size,
+            onMarkRunDone = if (isStaff || job.seriesId == null) null else ({
+                sheetJob = null
+                saveError = null
+                markingRun = job
+            }),
         )
+    }
+
+    markingRun?.let { job ->
+        val client = state.clients.firstOrNull { it.id == job.clientId }
+        if (client == null) {
+            markingRun = null
+        } else {
+            MarkRunDoneDialog(
+                client = client,
+                jobs = pastUnmarked(job),
+                saving = state.saving,
+                errorMessage = saveError,
+                alreadyLogged = pastUnmarked(job).filter { past ->
+                    val day = parseTimestamp(past.startsAt)?.localDate()?.toString()
+                    state.visits.any { it.clientId == past.clientId && it.visitDate == day && !it.missed }
+                }.map { it.id }.toSet(),
+                onDismiss = { if (!state.saving) markingRun = null },
+                onConfirm = { picks ->
+                    scope.launch {
+                        saveError = null
+                        try {
+                            val source = uk.co.jwgardenservices.crm.domain.BillingSource(client.billingMode, client.hourlyRate, client.fixedPrice)
+                            picks.forEach { (past, hours) ->
+                                val day = parseTimestamp(past.startsAt)?.localDate()?.toString() ?: return@forEach
+                                viewModel.saveVisit(
+                                    VisitDraft(
+                                        clientId = past.clientId,
+                                        visitDate = day,
+                                        hours = hours,
+                                        materialsCost = 0.0,
+                                        materialsNote = null,
+                                        description = past.notes,
+                                        amount = uk.co.jwgardenservices.crm.domain.priceVisit(source, hours, 0.0),
+                                        missed = false,
+                                        completesJobId = past.id,
+                                        jobOutcome = "done",
+                                    ),
+                                )
+                            }
+                            markingRun = null
+                            android.widget.Toast.makeText(
+                                calendarContext,
+                                "${picks.size} ${if (picks.size == 1) "visit" else "visits"} marked done — ready to bill",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        } catch (error: Exception) {
+                            saveError = error.message ?: "Could not mark them done"
+                        }
+                    }
+                },
+            )
+        }
     }
 
     movingJob?.let { job ->
