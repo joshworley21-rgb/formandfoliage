@@ -18,6 +18,8 @@ enum class CostFrequency(
     Monthly("monthly", "Monthly", 12.0),
     Quarterly("quarterly", "Quarterly", 4.0),
     Annual("annual", "Annual", 1.0),
+    /** Paid once (a new mower): not in the monthly figure; counted on its day. */
+    OneOff("one_off", "One-off", 0.0),
     ;
 
     companion object {
@@ -52,6 +54,13 @@ fun List<RunningCost>.monthlyRunningCosts(): Double = round2(sumOf { it.monthlyA
 fun List<RunningCost>.annualRunningCosts(): Double = round2(monthlyRunningCosts() * 12.0)
 
 fun List<RunningCost>.dailyRunningCosts(): Double = round2(annualRunningCosts() / 365.0)
+
+/** One-off expenses paid between [from] and [to], inclusive. */
+fun List<RunningCost>.oneOffsBetween(from: java.time.LocalDate, to: java.time.LocalDate): Double = round2(
+    filter { CostFrequency.from(it.frequency) == CostFrequency.OneOff }
+        .filter { c -> parseDate(c.spentOn)?.let { !it.isBefore(from) && !it.isAfter(to) } == true }
+        .sumOf { it.amount },
+)
 
 data class CostBreakdown(
     val category: CostCategory,

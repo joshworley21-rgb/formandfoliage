@@ -122,6 +122,15 @@ ALTER TABLE public.settings
 ALTER TABLE public.clients
   ADD COLUMN IF NOT EXISTS greeting_name text;
 
+-- ---------- 20261201090000_one_off_costs.sql ----------
+
+-- One-off business expenses (a new mower, a trailer repair) alongside the
+-- recurring running costs. A one-off row has frequency 'one_off' and the day
+-- it was bought in spent_on, so it counts once, in the tax year it was spent.
+-- Recurring rows leave spent_on empty, as before.
+ALTER TABLE public.running_costs
+  ADD COLUMN IF NOT EXISTS spent_on date;
+
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;
 CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
   version text PRIMARY KEY,
@@ -141,5 +150,7 @@ INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261125180000', 'labour_rate') ON CONFLICT (version) DO NOTHING;
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261130120000', 'client_greeting_name') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261201090000', 'one_off_costs') ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

@@ -43,12 +43,14 @@ object TaxPot {
         annualRunningCosts: Double,
         today: LocalDate = LocalDate.now(),
         expectedAnnualProfit: Double? = null,
+        /** One-off expenses: each comes off profit from the day it was paid. */
+        oneOffs: List<uk.co.jwgardenservices.crm.data.model.RunningCost> = emptyList(),
     ): Result {
         val year = ukTaxYearContaining(today)
         val yearDays = ChronoUnit.DAYS.between(year.start, year.end).toDouble() + 1
         fun costsTo(day: LocalDate): Double {
             val elapsed = (ChronoUnit.DAYS.between(year.start, day) + 1).coerceIn(0, yearDays.toLong())
-            return annualRunningCosts.coerceAtLeast(0.0) * elapsed / yearDays
+            return annualRunningCosts.coerceAtLeast(0.0) * elapsed / yearDays + oneOffs.oneOffsBetween(year.start, day)
         }
         val materialsByInvoice = visits.filter { !it.missed && it.invoiceId != null }
             .groupBy { it.invoiceId!! }

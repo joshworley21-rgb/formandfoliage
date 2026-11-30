@@ -43,7 +43,7 @@ import uk.co.jwgardenservices.crm.data.model.Visit
         VoiceAlias::class,
         ClientVisitNote::class,
     ],
-    version = 18,
+    version = 19,
     exportSchema = true,
 )
 abstract class CrmDatabase : RoomDatabase() {
@@ -184,6 +184,13 @@ private val MIGRATION_17_18 = object : Migration(17, 18) {
     }
 }
 
+/** Additive: the day a one-off expense was paid. */
+private val MIGRATION_18_19 = object : Migration(18, 19) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `running_costs` ADD COLUMN `spentOn` TEXT")
+    }
+}
+
 object DatabaseProvider {
     @Volatile
     private var instance: CrmDatabase? = null
@@ -204,6 +211,7 @@ object DatabaseProvider {
                     MIGRATION_15_16,
                     MIGRATION_16_17,
                     MIGRATION_17_18,
+                    MIGRATION_18_19,
                 )
                 // Only reached for versions older than 10, which never held
                 // unsynced work from a shipped build. From 11 onward every

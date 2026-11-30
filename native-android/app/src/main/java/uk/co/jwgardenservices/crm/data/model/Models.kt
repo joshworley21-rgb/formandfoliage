@@ -123,6 +123,8 @@ data class RunningCost(
     val amount: Double = 0.0,
     val frequency: String = "monthly",
     val notes: String? = null,
+    /** The day a one-off expense was paid; null for recurring costs. */
+    @SerialName("spent_on") val spentOn: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
 )
@@ -134,6 +136,7 @@ data class RunningCostDraft(
     val amount: Double,
     val frequency: String,
     val notes: String? = null,
+    val spentOn: String? = null,
 )
 
 @Serializable

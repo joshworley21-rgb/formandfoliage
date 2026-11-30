@@ -85,6 +85,7 @@ import uk.co.jwgardenservices.crm.domain.CostBreakdown
 import uk.co.jwgardenservices.crm.domain.CostCategory
 import uk.co.jwgardenservices.crm.domain.CostFrequency
 import uk.co.jwgardenservices.crm.domain.annualRunningCosts
+import uk.co.jwgardenservices.crm.domain.oneOffsBetween
 import uk.co.jwgardenservices.crm.domain.buildBusinessSnapshot
 import uk.co.jwgardenservices.crm.domain.coachInsights
 import uk.co.jwgardenservices.crm.domain.coachScore
@@ -152,6 +153,7 @@ private fun CostFrequency.suffix(): String = when (this) {
     CostFrequency.Monthly -> "/mo"
     CostFrequency.Quarterly -> "/qtr"
     CostFrequency.Annual -> "/yr"
+    CostFrequency.OneOff -> ""
 }
 
 /**
@@ -610,6 +612,17 @@ private fun RunningCostsTab(
                     ForestFigure("Daily", moneyCompact(daily), Modifier.weight(1f))
                     ForestFigure("Annual", moneyCompact(annual), Modifier.weight(1f))
                 }
+                // One-offs this tax year, separate from the monthly picture.
+                val year = uk.co.jwgardenservices.crm.domain.ukTaxYearContaining(LocalDate.now())
+                val oneOffs = costs.oneOffsBetween(year.start, year.end)
+                if (oneOffs > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    ForestFigure(
+                        "One-offs ${uk.co.jwgardenservices.crm.domain.ukTaxYearLabel(year)}",
+                        moneyCompact(oneOffs),
+                        Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
         item {
@@ -731,7 +744,13 @@ private fun CostItemRow(cost: RunningCost, onEdit: () -> Unit, onDelete: () -> U
         Column(modifier = Modifier.weight(1f)) {
             Text(text = cost.name, style = MaterialTheme.typography.titleSmall)
             Text(
-                text = frequency.label,
+                text = if (frequency == CostFrequency.OneOff) {
+                    "One-off" + (uk.co.jwgardenservices.crm.domain.parseDate(cost.spentOn)?.let {
+                        " · " + it.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", Locale.UK))
+                    } ?: "")
+                } else {
+                    frequency.label
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1145,13 +1164,16 @@ private fun RunningCostDialog(
         mutableStateOf(CostFrequency.from(existing?.frequency))
     }
     var notes by remember(existing) { mutableStateOf(existing?.notes ?: "") }
+    var spentOn by remember(existing) { mutableStateOf(existing?.spentOn ?: LocalDate.now().toString()) }
 
     val parsed = amount.replace(",", "").toDoubleOrNull() ?: 0.0
-    val valid = name.isNotBlank() && parsed > 0.0
+    val oneOff = frequency == CostFrequency.OneOff
+    val valid = name.isNotBlank() && parsed > 0.0 &&
+        (!oneOff || uk.co.jwgardenservices.crm.domain.parseDate(spentOn) != null)
 
     JwAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Add a running cost" else "Edit running cost") },
+        title = { Text(if (existing == null) "Add a cost" else "Edit cost") },
         text = {
             Column(
                 modifier = Modifier
@@ -1163,7 +1185,7 @@ private fun RunningCostDialog(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("What is it?") },
-                    placeholder = { Text("Van finance, public liability, fuel") },
+                    placeholder = { Text("Van finance, insurance, a new mower") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1192,6 +1214,12 @@ private fun RunningCostDialog(
                     text = "How often is it paid?",
                     style = MaterialTheme.typography.labelLarge,
                 )
+                Text(
+                    text = "One-off for things bought once — a mower, a trailer repair. It comes off " +
+                        "profit in the tax year it was paid, not every month.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(CostFrequency.entries) { option ->
                         FilterPill(
@@ -1201,6 +1229,14 @@ private fun RunningCostDialog(
                         )
                     }
                 }
+                if (oneOff) {
+                    uk.co.jwgardenservices.crm.ui.common.DateField(
+                        value = spentOn,
+                        onValueChange = { spentOn = it },
+                        label = "Date paid",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -1209,7 +1245,7 @@ private fun RunningCostDialog(
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (parsed > 0.0 && frequency != CostFrequency.Monthly) {
+                if (parsed > 0.0 && frequency != CostFrequency.Monthly && !oneOff) {
                     Text(
                         text = "That is ${money(parsed * frequency.perYear / 12.0)} a month.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1228,6 +1264,7 @@ private fun RunningCostDialog(
                             amount = parsed,
                             frequency = frequency.key,
                             notes = notes.ifBlank { null },
+                            spentOn = if (oneOff) spentOn else null,
                         ),
                     )
                 },

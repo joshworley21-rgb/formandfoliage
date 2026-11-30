@@ -119,6 +119,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
             state.visits,
             state.runningCosts.annualRunningCosts(),
             expectedAnnualProfit = expectedProfit.takeIf { it > 0 },
+            oneOffs = state.runningCosts,
         )
     }
 

@@ -348,6 +348,7 @@ fun DashboardScreen(
                     annualRunningCosts = state.runningCosts.annualRunningCosts(),
                     today = today,
                     expectedProfit = expectedProfit.takeIf { it > 0 },
+                    oneOffs = state.runningCosts,
                 )
             } else {
                 FlatTaxPotBand(
@@ -833,9 +834,10 @@ internal fun ProfitTaxPotBand(
     annualRunningCosts: Double,
     today: LocalDate,
     expectedProfit: Double? = null,
+    oneOffs: List<uk.co.jwgardenservices.crm.data.model.RunningCost> = emptyList(),
 ) {
-    val pot = remember(invoices, visits, annualRunningCosts, today, expectedProfit) {
-        uk.co.jwgardenservices.crm.domain.TaxPot.work(invoices, visits, annualRunningCosts, today, expectedProfit)
+    val pot = remember(invoices, visits, annualRunningCosts, today, expectedProfit, oneOffs) {
+        uk.co.jwgardenservices.crm.domain.TaxPot.work(invoices, visits, annualRunningCosts, today, expectedProfit, oneOffs)
     }
     val year = remember(today) { ukTaxYearContaining(today) }
     val estimate = pot.estimateToDate
