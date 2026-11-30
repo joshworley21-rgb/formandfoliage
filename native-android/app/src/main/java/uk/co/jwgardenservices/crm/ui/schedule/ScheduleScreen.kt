@@ -434,49 +434,44 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                     }
                 }
             }
+            // A day strip, the chosen day in full, then the rest of the week.
+            val shownDay = focusDay?.takeIf { it in weekDays } ?: today.takeIf { it in weekDays } ?: weekDays.first()
             item {
-                WeekBoard(
+                WeekStrip(
                     days = weekDays,
-                    jobsByDay = jobsByDay,
+                    jobsByDay = jobsByDay.mapValues { (_, list) -> list.filter { !recurringOnly || it.seriesId != null } },
                     rain = rain,
                     today = today,
-                    clients = state.clients,
-                    clientNames = clientNames,
-                    isStaff = isStaff,
-                    recurringOnly = recurringOnly,
-                    onOpenJob = { sheetJob = it },
-                    onAdd = { day ->
-                        saveError = null
-                        bookingDate = day
-                        booking = true
-                    },
-                    selectedDay = focusDay,
-                    onSelectDay = { day -> focusDay = if (focusDay == day) null else day },
+                    selected = shownDay,
+                    onSelect = { focusDay = it },
                 )
             }
-            // The week as a list under the board — or just the day that was tapped.
             item {
-                val day = focusDay?.takeIf { it in weekDays }
-                WeekJobList(
-                    days = day?.let { listOf(it) } ?: weekDays,
-                    jobsByDay = jobsByDay,
+                DayAgenda(
+                    day = shownDay,
                     today = today,
+                    jobs = jobsByDay[shownDay].orEmpty().filter { !recurringOnly || it.seriesId != null },
                     clients = state.clients,
-                    recurringOnly = recurringOnly,
+                    wet = RainPlan.isWet(rain[shownDay]),
+                    isStaff = isStaff,
                     onOpenJob = { sheetJob = it },
                     onMarkDone = { job ->
                         saveError = null
                         completing = job
                     },
-                    onAdd = if (day != null && !isStaff) ({ d ->
+                    onAdd = { d ->
                         saveError = null
                         bookingDate = d
                         booking = true
-                    }) else null,
-                    onClearDay = if (day != null) ({ focusDay = null }) else null,
-                    title = day?.let {
-                        if (it == today) "Today" else it.format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale.UK))
-                    } ?: "This week",
+                    },
+                )
+            }
+            item {
+                LaterThisWeek(
+                    days = weekDays.filter { it != shownDay && !it.isBefore(minOf(today, shownDay)) },
+                    jobsByDay = jobsByDay.mapValues { (_, list) -> list.filter { !recurringOnly || it.seriesId != null } },
+                    clients = state.clients,
+                    onSelectDay = { focusDay = it },
                 )
             }
             // Working alone, a staff summary is a list of one: shown once there is a team.

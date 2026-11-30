@@ -19,6 +19,16 @@ object VoiceSlots {
 
     /** "called Larry", "named Mrs Bell at 12 High Street", "new client Louisa and George". */
     fun newClientName(text: String): String? {
+        // "add Dan and Amy as a new client …": the name comes first.
+        Regex("""^(?:can you |could you |please )?add (.+?) as (?:a |an )?(?:new )?(?:client|customer)\b""", RegexOption.IGNORE_CASE)
+            .find(text.trim())?.let { m ->
+                val words = m.groupValues[1].replace(Regex("[,.]"), " ").trim().split(Regex("\\s+")).filter { it.isNotBlank() }.take(5)
+                if (words.isNotEmpty()) {
+                    return words.joinToString(" ") { w ->
+                        if (w.lowercase() in connectors) w.lowercase() else w.replaceFirstChar { it.uppercase() }
+                    }
+                }
+            }
         // "called Peter, in Wilstone": a comma or full stop ends the name.
         val cleaned = text.replace(Regex("""\s*[,.!?;]+\s*"""), " | ").replace(Regex("\\s+"), " ")
             .let { t ->
@@ -43,9 +53,14 @@ object VoiceSlots {
     /** "in Wilstone", "at Aston Clinton", "from Tring": where a new client is. */
     fun placeIn(text: String): String? {
         val m = Regex(
-            """\b(?:in|at|from|lives in|based in)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+)?)""" +
-                """(?=\s*(?:[,.;!?]|$|\s+(?:on|every|weekly|fortnightly|monthly|for|and|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b))""",
-        ).find(text) ?: return null
+            """\b(?:in|at|from|lives in|based in|on)\s+([A-Za-z0-9][A-Za-z0-9'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,3}?)""" +
+                """(?=\s*(?:[,.;!?]|$|\s+(?:on|every|weekly|fortnightly|monthly|for|and|starting|from|at|\d|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b))""",
+            RegexOption.IGNORE_CASE,
+        ).findAll(text).firstOrNull { match ->
+            // Not "on the 13th", "at 9", "for 2 hours": a place has a name.
+            val p = match.groupValues[1].lowercase()
+            !Regex("""^(the|a|an|\d|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today)\b""").containsMatchIn(p)
+        } ?: return null
         val place = m.groupValues[1].trim()
         if (place.lowercase() in setOf("the", "a", "an", "it", "my", "nine", "ten", "the morning", "the afternoon")) return null
         if (Regex("""^\d""").containsMatchIn(place)) return null
@@ -53,7 +68,7 @@ object VoiceSlots {
     }
 
     /** A repeating booking: "Tuesdays weekly", "every Tuesday", "fortnightly on Fridays". */
-    data class Repeat(val frequency: uk.co.jwgardenservices.crm.domain.Frequency, val day: java.time.DayOfWeek)
+    data class Repeat(val frequency: uk.co.jwgardenservices.crm.domain.Frequency, val day: java.time.DayOfWeek?)
 
     fun repeatIn(text: String): Repeat? {
         val lower = text.lowercase()
@@ -61,9 +76,12 @@ object VoiceSlots {
             val name = d.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK).lowercase()
             Regex("""\b${name}s\b|\bevery (?:other )?$name\b|\b(?:weekly|fortnightly|monthly) on (?:a )?${name}s?\b|\b${name}s? (?:weekly|fortnightly|monthly|every week)\b""")
                 .containsMatchIn(lower)
-        } ?: return null
+        }
+        val frequencyWords = Regex("""\b(weekly|every week|fortnightly|every fortnight|every two weeks|every 2 weeks|every other week|every four weeks|every 4 weeks|monthly|every month)\b""")
+        // No day named: only a run if the words say how often ("every fortnight").
+        if (day == null && !frequencyWords.containsMatchIn(lower)) return null
         val frequency = when {
-            Regex("""\b(fortnightly|every two weeks|every other|every 2 weeks)\b""").containsMatchIn(lower) ->
+            Regex("""\b(fortnightly|every fortnight|every two weeks|every other|every 2 weeks)\b""").containsMatchIn(lower) ->
                 uk.co.jwgardenservices.crm.domain.Frequency.FORTNIGHTLY
             Regex("""\b(every four weeks|every 4 weeks)\b""").containsMatchIn(lower) -> uk.co.jwgardenservices.crm.domain.Frequency.FOUR_WEEKLY
             Regex("""\b(monthly|every month)\b""").containsMatchIn(lower) -> uk.co.jwgardenservices.crm.domain.Frequency.MONTHLY

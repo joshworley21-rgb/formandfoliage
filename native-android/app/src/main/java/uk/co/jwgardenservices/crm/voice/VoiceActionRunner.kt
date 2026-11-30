@@ -1289,18 +1289,23 @@ class VoiceActionRunner(
         }
         val today = LocalDate.now()
         val date = VoiceCalendar.dateIn(text, today)
-        if (date != null && date.isBefore(today)) return "That day has already gone. When should I book them?"
+        // A run may start in the past (it's been going a while); a one-off may not.
+        if (date != null && date.isBefore(today) && VoiceSlots.repeatIn(text) == null) return "That day has already gone. When should I book them?"
         val time = VoiceCalendar.timeIn(text) ?: LocalTime.of(9, 0)
         val minutes = (VoiceCalendar.durationMinutesIn(text) ?: 60).coerceIn(15, 24 * 60)
         val phone = VoiceSlots.phone(text)
         val place = VoiceSlots.placeIn(text)
         // "Tuesdays weekly for 4 hours": a run of bookings from the next Tuesday.
         val repeat = VoiceSlots.repeatIn(text)
-        val runStart = repeat?.let { today.with(java.time.temporal.TemporalAdjusters.next(it.day)) }
+        // From the date said ("starting on the 13th November"), else the next of the day named.
+        val runStart = repeat?.let { r ->
+            date ?: r.day?.let { today.with(java.time.temporal.TemporalAdjusters.next(it)) } ?: today.plusDays(1)
+        }
+        val rate = VoiceSlots.rateIn(text)?.takeIf { Regex("""\b(an hour|per hour|a hour|/hr|p/h|ph|hourly)\b""").containsMatchIn(text.lowercase()) }
         val booking = date?.takeIf { repeat == null }?.let {
             "${slotDescription(it, time, today)} for ${VoiceCalendar.describeDuration(minutes)}"
         }
-        val dayName = repeat?.day?.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)
+        val dayName = (repeat?.day ?: runStart?.dayOfWeek)?.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)
         val every = when (repeat?.frequency) {
             uk.co.jwgardenservices.crm.domain.Frequency.FORTNIGHTLY -> "every other $dayName"
             uk.co.jwgardenservices.crm.domain.Frequency.FOUR_WEEKLY -> "every four weeks on a $dayName"
@@ -1311,15 +1316,24 @@ class VoiceActionRunner(
         val summary = buildString {
             append("Add a new client called $name")
             if (place != null) append(" in $place")
+            if (rate != null) append(" at ${money(rate)} an hour")
             if (phone != null) append(", number ${VoiceSlots.spokenDigits(phone)}")
             if (booking != null) append(", and book them in for $booking")
             if (every != null) {
                 append(", and book them $every at ${NaturalTime.clock(time)} for ${VoiceCalendar.describeDuration(minutes)}")
-                append(", starting ${NaturalTime.whenPhrase(runStart!!.atTime(time).atZone(java.time.ZoneId.systemDefault()).toInstant(), Instant.now()).removePrefix("at ")}, $RUN_VISITS visits")
+                append(", starting ${runStart!!.format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale.UK))}, $RUN_VISITS visits")
             }
         }
         return commit(summary) {
-            repository.createClient(ClientDraft(name = name, phone = phone, address = place))
+            repository.createClient(
+                ClientDraft(
+                    name = name,
+                    phone = phone,
+                    address = place,
+                    billingMode = "hourly",
+                    hourlyRate = rate ?: 0.0,
+                ),
+            )
             val created = repository.observeClients().first()
                 .firstOrNull { it.name.equals(name, ignoreCase = true) }
                 ?: return@commit "I couldn't save $name. Try again from the Clients tab?"

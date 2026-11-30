@@ -31,4 +31,15 @@ class NewClientWordsTest {
         assertEquals(VoiceSlots.Repeat(Frequency.WEEKLY, DayOfWeek.MONDAY), VoiceSlots.repeatIn("every Monday for 2 hours"))
         assertNull(VoiceSlots.repeatIn("book Simon on Tuesday"))
     }
+
+    // 30 Nov chat: became a client called "In Four Ashes Road".
+    private val danAndAmy = "add Dan and Amy as a new client in Four ashes road. 2 hours every fortnight, £35 per hour. starting on the 13th November"
+
+    @Test
+    fun addXAsANewClient() {
+        assertEquals("Dan and Amy", VoiceSlots.newClientName(danAndAmy))
+        assertEquals("Four Ashes Road", VoiceSlots.placeIn(danAndAmy))
+        assertEquals(35.0, VoiceSlots.rateIn(danAndAmy)!!, 0.001)
+        assertEquals(VoiceSlots.Repeat(Frequency.FORTNIGHTLY, null), VoiceSlots.repeatIn(danAndAmy))
+    }
 }

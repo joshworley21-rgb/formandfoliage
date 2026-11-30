@@ -149,25 +149,24 @@ class ScreenshotTest {
         val monday = java.time.LocalDate.of(2026, 11, 30)
         val days = (0L..6L).map { monday.plusDays(it) }
         val zone = java.time.ZoneId.systemDefault()
-        fun job(id: String, client: String, day: Int, hour: Int, status: String = "scheduled") =
+        fun job(id: String, client: String, day: Int, hour: Int, mins: Int = 240, status: String = "scheduled") =
             uk.co.jwgardenservices.crm.data.model.ScheduledJob(
-                id = id, userId = "u", clientId = client, status = status,
+                id = id, userId = "u", clientId = client, status = status, durationMinutes = mins,
                 startsAt = monday.plusDays(day.toLong()).atTime(hour, 0).atZone(zone).toInstant().toString(),
             )
         val louisa = Client(id = "c3", userId = "u", name = "Louisa and George", address = "Little Tree Farm, HP5 2TT")
-        val jobs = listOf(job("j1", "c2", 0, 8), job("j2", "c3", 3, 9))
+        val peter = Client(id = "c4", userId = "u", name = "Peter", address = "53 Tring Road, HP23 4PE")
+        val clients = listOf(hazel, louisa, peter, sunny)
+        val jobs = listOf(job("j1", "c2", 0, 8, 300), job("j2", "c4", 1, 12, 240), job("j3", "c3", 3, 9, 480, "done"), job("j4", "c1", 5, 13, 180))
         val byDay = jobs.groupBy { java.time.Instant.parse(it.startsAt).atZone(zone).toLocalDate() }
+        val rain = mapOf(monday to uk.co.jwgardenservices.crm.domain.DayRain(100, 4.0), monday.plusDays(2) to uk.co.jwgardenservices.crm.domain.DayRain(80, 3.0))
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            uk.co.jwgardenservices.crm.ui.schedule.WeekBoard(
-                days = days, jobsByDay = byDay, today = monday, clients = listOf(hazel, louisa),
-                clientNames = mapOf("c2" to "Hazel (Badgers oak)", "c3" to "Louisa and George"),
-                isStaff = false, recurringOnly = false, onOpenJob = {}, onAdd = {},
-                selectedDay = monday, onSelectDay = {},
+            uk.co.jwgardenservices.crm.ui.schedule.WeekStrip(days, byDay, rain, monday, monday) {}
+            uk.co.jwgardenservices.crm.ui.schedule.DayAgenda(
+                day = monday, today = monday, jobs = byDay[monday].orEmpty(), clients = clients, wet = true, isStaff = false,
+                onOpenJob = {}, onMarkDone = {}, onAdd = {},
             )
-            uk.co.jwgardenservices.crm.ui.schedule.WeekJobList(
-                days = listOf(monday), jobsByDay = byDay, today = monday, clients = listOf(hazel, louisa),
-                recurringOnly = false, onOpenJob = {}, onMarkDone = {}, onAdd = {}, onClearDay = {}, title = "Today",
-            )
+            uk.co.jwgardenservices.crm.ui.schedule.LaterThisWeek(days.drop(1), byDay, clients) {}
         }
     }
 
