@@ -46,7 +46,7 @@ object Messaging {
      * UK way ("07700 900123"), so a leading 0 becomes 44; already-international
      * numbers are left alone.
      */
-    private fun whatsappNumber(phone: String): String? {
+    internal fun whatsappNumber(phone: String): String? {
         val digits = normalize(phone)?.filter { it.isDigit() } ?: return null
         return when {
             digits.startsWith("44") -> digits

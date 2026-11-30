@@ -199,8 +199,14 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 val text = message ?: defaultMessage(invoice)
                 // WhatsApp keeps the PDF but drops the text: copy it to paste as the caption.
                 uk.co.jwgardenservices.crm.ui.common.Clipboard.copy(context, "Invoice message", text)
-                toast("Message copied — in WhatsApp, hold the caption box and tap Paste")
-                PdfSharing.shareViaWhatsApp(context, file, text)
+                toast(
+                    if (client.phone.isNullOrBlank()) {
+                        "Message copied. Pick ${client.name}'s chat, then hold the caption box and tap Paste"
+                    } else {
+                        "Message copied — hold the caption box and tap Paste"
+                    },
+                )
+                PdfSharing.shareViaWhatsApp(context, file, text, client.phone)
             } catch (error: Exception) {
                 toast(error.message ?: "Could not build the PDF")
             } finally {

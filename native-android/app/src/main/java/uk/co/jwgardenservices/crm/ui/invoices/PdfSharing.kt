@@ -45,17 +45,39 @@ object PdfSharing {
      * shared from the Files app. Falls back to the generic chooser when
      * neither WhatsApp variant is installed.
      */
-    /** The share into WhatsApp (or Business), or the chooser when neither is installed. */
-    fun whatsAppIntent(context: Context, file: File, message: String): Intent {
+    /**
+     * The share into WhatsApp (or Business), or the chooser when neither is
+     * installed. With the client's [phone], it goes straight into their chat
+     * (WhatsApp's "jid" extra: unofficial but long-standing; if WhatsApp
+     * ignores it, the usual chat picker appears instead).
+     */
+    fun whatsAppIntent(context: Context, file: File, message: String, phone: String? = null): Intent {
+        val jid = phone?.let { uk.co.jwgardenservices.crm.ui.common.Messaging.whatsappNumber(it) }
+            ?.let { "$it@s.whatsapp.net" }
         for (target in listOf("com.whatsapp", "com.whatsapp.w4b")) {
-            val direct = pdfIntent(context, file, message).apply { setPackage(target) }
+            val direct = pdfIntent(context, file, message).apply {
+                setPackage(target)
+                if (jid != null) putExtra("jid", jid)
+            }
             if (direct.resolveActivity(context.packageManager) != null) return direct
         }
         return Intent.createChooser(pdfIntent(context, file, message), "Share invoice via WhatsApp")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
-    fun shareViaWhatsApp(context: Context, file: File, message: String) {
+    /** Into the client's own chat when [phone] is known, else the chat picker. */
+    fun shareViaWhatsApp(context: Context, file: File, message: String, phone: String? = null) {
+        val intent = whatsAppIntent(context, file, message, phone)
+        try {
+            context.startActivity(intent)
+            return
+        } catch (error: ActivityNotFoundException) {
+            // Fall through to the older lookup below.
+        }
+        shareViaWhatsAppLegacy(context, file, message)
+    }
+
+    private fun shareViaWhatsAppLegacy(context: Context, file: File, message: String) {
         for (target in listOf("com.whatsapp", "com.whatsapp.w4b")) {
             try {
                 context.startActivity(pdfIntent(context, file, message).apply { setPackage(target) })

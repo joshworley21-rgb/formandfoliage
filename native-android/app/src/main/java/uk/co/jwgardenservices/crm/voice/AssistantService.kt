@@ -1327,7 +1327,7 @@ class AssistantService : Service() {
         val result = withContext(Dispatchers.Main) {
             OpenFromCall.open(
                 this@AssistantService,
-                PdfSharing.whatsAppIntent(this@AssistantService, pdf, text),
+                PdfSharing.whatsAppIntent(this@AssistantService, pdf, text, client.phone),
                 "Send ${client.name}'s invoice on WhatsApp",
                 "Tap to open WhatsApp with invoice ${invoice.number}. Pick ${client.name}'s chat, then hold the caption box and tap Paste for your message.",
                 WHATSAPP_NOTIFICATION_ID,
