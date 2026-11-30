@@ -343,6 +343,12 @@ class VoiceActionRunner(
     /** Dispatch only; [run] wraps this with the ambiguity check. */
     private suspend fun execute(transcript: String, intent: IntentResult): String? {
         val text = transcript.lowercase()
+        // "Send / WhatsApp / draft a message for Louisa and George's invoice":
+        // their invoice is already in drafts, so offer that one, whatever the
+        // sentence was classified as.
+        if (InvoiceRequests.wantsExistingInvoice(text)) {
+            existingDraftReply(text)?.let { return it }
+        }
         return when (intent.intent) {
             SpokenIntent.LogHours -> logHours(text)
             SpokenIntent.CheckSchedule -> scheduleFor(text)
@@ -2153,6 +2159,7 @@ class VoiceActionRunner(
                     it.hours > 0.0
             }
         if (visits.isEmpty()) {
+            latestDraft(client.id)?.let { draft -> return offerDraft(client, draft, text, alreadyThere = true) }
             return "There's nothing unbilled for ${client.name}."
         }
         val expected = round2(visits.sumOf { it.amount })
@@ -2200,6 +2207,54 @@ class VoiceActionRunner(
     }
 
     /** A short, human email body for the invoice read-back. */
+    /** "Louisa and George", "the Smiths": takes "owe", not "owes". */
+    private fun isPlural(name: String): Boolean =
+        Regex("""\b(and|&)\b|&""").containsMatchIn(name.lowercase()) || name.lowercase().startsWith("the ")
+
+    /** The client's newest invoice still in drafts. */
+    private suspend fun latestDraft(clientId: String): uk.co.jwgardenservices.crm.data.model.Invoice? =
+        repository.observeInvoices().first()
+            .filter { it.clientId == clientId && it.status == "draft" && it.total > 0 }
+            .maxByOrNull { it.issueDate }
+
+    /** A named client with a draft waiting, for "send their invoice" however it was heard. */
+    private suspend fun existingDraftReply(text: String): String? {
+        val client = clientFor(repository.observeClients().first(), text) ?: return null
+        val draft = latestDraft(client.id) ?: return null
+        return offerDraft(client, draft, text, alreadyThere = false)
+    }
+
+    /**
+     * Their invoice is already drafted: say so, and send it the way asked.
+     * "WhatsApp" opens WhatsApp with the message; otherwise it asks, and
+     * "send it" / "WhatsApp" / "leave it" are answered by [continueSend].
+     */
+    private suspend fun offerDraft(
+        client: Client,
+        draft: uk.co.jwgardenservices.crm.data.model.Invoice,
+        text: String,
+        alreadyThere: Boolean,
+    ): String {
+        lastMentionedClientId = client.id
+        val visits = repository.observeVisits().first().count { it.invoiceId == draft.id }.coerceAtLeast(1)
+        val lower = text.lowercase()
+        val wantsMessage = lower.contains("message") || lower.contains("whatsapp") || lower.contains("whats app") ||
+            lower.contains("what's app") || lower.contains("email")
+        val drafted = if (wantsMessage) draftInvoiceMessage(client, visits, draft.total) else null
+        if (lower.contains("whatsapp") || lower.contains("whats app") || lower.contains("what's app")) {
+            val share = shareWhatsApp ?: return "Open ${client.name}'s draft invoice to share it on WhatsApp."
+            return share(draft.id, drafted)
+        }
+        pendingSend = PendingSend(draft.id, client.name, draft.total, drafted)
+        val lead = if (alreadyThere) {
+            "It's already done — ${client.name}'s invoice ${draft.number} is in drafts, ${money(draft.total)}."
+        } else {
+            "${client.name}'s invoice ${draft.number} is in drafts, not sent yet — ${money(draft.total)}."
+        }
+        val message = drafted?.let { " Message: \"$it\"." }.orEmpty()
+        return slow("$lead$message Send it by email, on WhatsApp, or leave it?")
+    }
+
     private suspend fun draftInvoiceMessage(
         client: Client,
         visits: Int,
@@ -2580,10 +2635,14 @@ class VoiceActionRunner(
 
         if (named != null) {
             val amount = round2(owed[named.id] ?: 0.0)
+            val owe = if (isPlural(named.name)) "owe" else "owes"
+            if (amount <= 0.0) {
+                latestDraft(named.id)?.let { draft -> return offerDraft(named, draft, text, alreadyThere = false) }
+            }
             return if (amount <= 0.0) {
-                "${named.name} owes you nothing, and nothing of theirs is waiting."
+                "${named.name} $owe you nothing, and nothing of theirs is waiting."
             } else {
-                slow("${named.name} owes you ${money(amount)}.")
+                slow("${named.name} $owe you ${money(amount)}.")
             }
         }
 
@@ -3340,5 +3399,17 @@ class VoiceActionRunner(
             "the", "to", "on", "of", "for", "that", "it", "this", "visit", "invoice", "and",
         )
 
+    }
+}
+
+/** Reading invoice requests. Pure, so it is tested. */
+internal object InvoiceRequests {
+    private val SEND_EXISTING = Regex("""\b(send|share|whatsapp|whats app|what's app|email|e-mail|message|text)\b""")
+    private val NEW_ONE = Regex("""\b(raise|create|make|new|another)\b""")
+
+    /** "Send / WhatsApp / message ... invoice", not "raise a new invoice". */
+    fun wantsExistingInvoice(text: String): Boolean {
+        val lower = text.lowercase()
+        return SEND_EXISTING.containsMatchIn(lower) && lower.contains("invoice") && !NEW_ONE.containsMatchIn(lower)
     }
 }
