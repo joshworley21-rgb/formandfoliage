@@ -198,4 +198,19 @@ class ScreenshotTest {
             )
         }
     }
+
+    @Test fun flatTaxPotLight() = shoot("flat_tax_pot", dark = false) {
+        val invoices = listOf(
+            Invoice(id = "a", userId = "u", clientId = "c3", number = "JW-0010", status = "paid", issueDate = "2026-11-10", paidAt = "2026-11-20T10:00:00Z", subtotal = 1_200.0, total = 1_200.0),
+            Invoice(id = "b", userId = "u", clientId = "c3", number = "JW-0011", status = "sent", issueDate = "2026-11-29", subtotal = 1_080.0, total = 1_080.0),
+            Invoice(id = "c", userId = "u", clientId = "c2", number = "JW-0012", status = "sent", issueDate = "2026-11-29", subtotal = 674.5, total = 674.5),
+        )
+        val visits = listOf(Visit(id = "v", userId = "u", clientId = "c2", visitDate = "2026-11-28", materialsCost = 62.0, materialsNote = "Plants for trough", invoiceId = "c"))
+        Column(Modifier.padding(16.dp)) {
+            uk.co.jwgardenservices.crm.ui.dashboard.FlatTaxPotBand(
+                ratePercent = 26.0, fullInvoice = false, paymentsOnAccount = 150.0,
+                invoices = invoices, visits = visits, today = java.time.LocalDate.of(2026, 11, 30),
+            )
+        }
+    }
 }

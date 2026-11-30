@@ -167,6 +167,8 @@ fun SettingsScreen(
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
     val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
     val expectedProfit by TaxReservePrefs.expectedProfit.collectAsStateWithLifecycle()
+    val taxOnFullInvoice by TaxReservePrefs.fullInvoice.collectAsStateWithLifecycle()
+    val paymentsOnAccount by TaxReservePrefs.paymentsOnAccount.collectAsStateWithLifecycle()
     val themeMode = LocalThemeMode.current
     val setThemeMode = LocalSetThemeMode.current
 
@@ -906,9 +908,8 @@ fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Work it out from my profit", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                text = "Off: the same % of every invoice (below). On: uses this year's invoices, less materials and running costs, " +
-                                    "and the real bands: nothing under £12,570, then about 26p in the £1 " +
-                                    "(20% income tax + 6% Class 4), 42p over £50,270.",
+                                text = "Off: a set % of every invoice (below). On: an estimate from this year's " +
+                                    "profit and the tax bands instead.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -950,8 +951,8 @@ fun SettingsScreen(
                         )
                     }
                     if (!taxFromProfit) Text(
-                        text = "How much of each invoice to put aside for self-assessment tax. " +
-                            "Tax is on profit, so set this after your running costs — 25-30% is typical.",
+                        text = "A set share of each invoice, kept aside as a buffer for your tax bill " +
+                            "and payments on account. It goes into the Home tax pot when the invoice is paid.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -966,10 +967,7 @@ fun SettingsScreen(
                         label = { Text("Set aside %") },
                         singleLine = true,
                         supportingText = {
-                            Text(
-                                "26% is 20% income tax + 6% National Insurance on every £1: always enough, " +
-                                    "with a bit left over thanks to the tax-free allowance.",
-                            )
+                            Text("26% is the default. Raise it if you'd rather have more put by.")
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -984,6 +982,55 @@ fun SettingsScreen(
                                 label = { Text("${preset.toInt()}%") },
                             )
                         }
+                    }
+                    if (!taxFromProfit) {
+                        Text("Take it from", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            androidx.compose.material3.FilterChip(
+                                selected = !taxOnFullInvoice,
+                                onClick = { TaxReservePrefs.setFullInvoice(context, false) },
+                                label = { Text("After job expenses") },
+                            )
+                            androidx.compose.material3.FilterChip(
+                                selected = taxOnFullInvoice,
+                                onClick = { TaxReservePrefs.setFullInvoice(context, true) },
+                                label = { Text("Full invoice amount") },
+                            )
+                        }
+                        Text(
+                            text = if (taxOnFullInvoice) {
+                                "The % of the whole invoice, materials and all: puts more by."
+                            } else {
+                                "The % of each invoice less its job expenses (materials, plants, skip hire — " +
+                                    "whatever is logged on the visits). With none logged, it's the whole invoice."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        var poaText by remember(paymentsOnAccount) {
+                            mutableStateOf(if (paymentsOnAccount > 0) paymentsOnAccount.toString().removeSuffix(".0") else "")
+                        }
+                        OutlinedTextField(
+                            value = poaText,
+                            onValueChange = { text ->
+                                poaText = text.filter { it.isDigit() || it == '.' }
+                                TaxReservePrefs.setPaymentsOnAccount(context, poaText.toDoubleOrNull() ?: 0.0)
+                            },
+                            label = { Text("Payments on account already paid (£)") },
+                            placeholder = { Text("0") },
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                            ),
+                            supportingText = {
+                                Text(
+                                    "For this tax year (" + uk.co.jwgardenservices.crm.domain.ukTaxYearLabel(
+                                        uk.co.jwgardenservices.crm.domain.ukTaxYearContaining(java.time.LocalDate.now()),
+                                    ) + "). Taken off what the pot should hold. Starts at nothing each new tax year.",
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }

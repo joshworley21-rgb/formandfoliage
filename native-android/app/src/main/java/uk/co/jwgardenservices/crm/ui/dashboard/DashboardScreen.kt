@@ -115,6 +115,8 @@ fun DashboardScreen(
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
     val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
     val expectedProfit by TaxReservePrefs.expectedProfit.collectAsStateWithLifecycle()
+    val taxOnFullInvoice by TaxReservePrefs.fullInvoice.collectAsStateWithLifecycle()
+    val paymentsOnAccount by TaxReservePrefs.paymentsOnAccount.collectAsStateWithLifecycle()
     val labourRate = state.settings?.labourRate ?: 0.0
     var tab by remember { mutableStateOf(HomeTab.Week) }
     var projected by remember { mutableStateOf(false) }
@@ -348,8 +350,10 @@ fun DashboardScreen(
                     expectedProfit = expectedProfit.takeIf { it > 0 },
                 )
             } else {
-                TaxPotBand(
+                FlatTaxPotBand(
                     ratePercent = taxRate,
+                    fullInvoice = taxOnFullInvoice,
+                    paymentsOnAccount = paymentsOnAccount,
                     invoices = state.invoices,
                     visits = state.visits,
                     today = today,
@@ -887,6 +891,67 @@ internal fun ProfitTaxPotBand(
         Spacer(Modifier.height(4.dp))
         Text(
             text = "England rates, no other income. A guide, not tax advice.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * The flat tax pot, reconciled: what paid invoices put in, less what has
+ * already gone to HMRC on account, equals what the pot should hold; unpaid
+ * invoices shown separately as what is still to come.
+ */
+@Composable
+internal fun FlatTaxPotBand(
+    ratePercent: Double,
+    fullInvoice: Boolean,
+    paymentsOnAccount: Double,
+    invoices: List<Invoice>,
+    visits: List<Visit>,
+    today: LocalDate,
+) {
+    val pot = remember(invoices, visits, ratePercent, fullInvoice, paymentsOnAccount, today) {
+        uk.co.jwgardenservices.crm.domain.FlatTaxPot.work(
+            invoices,
+            visits,
+            ratePercent,
+            if (fullInvoice) uk.co.jwgardenservices.crm.domain.FlatTaxPot.Basis.FullInvoice
+            else uk.co.jwgardenservices.crm.domain.FlatTaxPot.Basis.AfterExpenses,
+            paymentsOnAccount,
+            today,
+        )
+    }
+    val year = remember(today) { ukTaxYearContaining(today) }
+    val pct = if (ratePercent % 1.0 == 0.0) ratePercent.toInt().toString() else ratePercent.toString()
+    fun invoicesWord(n: Int) = if (n == 1) "1 paid invoice" else "$n paid invoices"
+    JwCard(modifier = Modifier.fillMaxWidth()) {
+        SectionLabel("Tax pot · ${ukTaxYearLabel(year)}")
+        Spacer(Modifier.height(4.dp))
+        Text(text = money(pot.shouldHoldNow.coerceAtLeast(0.0)), style = MaterialTheme.typography.headlineMedium)
+        Text(
+            text = "Should be in your tax pot now",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider()
+        SummaryRow("Set aside from ${invoicesWord(pot.paidCount)}", money(pot.savedFromPaid))
+        if (pot.paymentsOnAccount > 0) {
+            SummaryRow("Payments on account already paid", "−" + money(pot.paymentsOnAccount))
+        }
+        SummaryRow("Should be in the pot", money(pot.shouldHoldNow.coerceAtLeast(0.0)), emphasis = true)
+        if (pot.unpaidCount > 0) {
+            Spacer(Modifier.height(6.dp))
+            SummaryRow(
+                if (pot.unpaidCount == 1) "To add when 1 unpaid invoice is paid" else "To add when ${pot.unpaidCount} unpaid invoices are paid",
+                money(pot.waitingOnUnpaid),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "$pct% of each paid invoice" + (if (fullInvoice) "" else "'s profit after job expenses") +
+                ", kept as a buffer for your tax bill and payments on account. Change it in Settings → Tax.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

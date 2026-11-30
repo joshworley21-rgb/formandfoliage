@@ -102,6 +102,16 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
     val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
     val expectedProfit by TaxReservePrefs.expectedProfit.collectAsStateWithLifecycle()
+    val taxOnFullInvoice by TaxReservePrefs.fullInvoice.collectAsStateWithLifecycle()
+    val flatPot = remember(state.invoices, state.visits, taxRate, taxOnFullInvoice) {
+        uk.co.jwgardenservices.crm.domain.FlatTaxPot.work(
+            state.invoices,
+            state.visits,
+            taxRate,
+            if (taxOnFullInvoice) uk.co.jwgardenservices.crm.domain.FlatTaxPot.Basis.FullInvoice
+            else uk.co.jwgardenservices.crm.domain.FlatTaxPot.Basis.AfterExpenses,
+        )
+    }
     // Each invoice's share of this year's tax.
     val taxPot = remember(state.invoices, state.visits, state.runningCosts, expectedProfit) {
         uk.co.jwgardenservices.crm.domain.TaxPot.work(
@@ -482,6 +492,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 warning = warning,
                 taxRatePercent = taxRate,
                 taxToSave = if (taxFromProfit) taxPot.perInvoice[invoice.id] else null,
+                flatTax = if (taxFromProfit) null else flatPot.lines[invoice.id],
                 busy = busyId == invoice.id,
                 lastEvent = state.invoiceEmailEvents.firstOrNull { it.invoiceId == invoice.id },
                 events = state.invoiceEmailEvents.filter { it.invoiceId == invoice.id },
@@ -693,6 +704,8 @@ internal fun InvoiceCard(
     taxRatePercent: Double,
     /** From the profit-based pot; null = use [taxRatePercent] of net. */
     taxToSave: Double? = null,
+    /** The flat pot's line for this invoice; shown instead of [taxRatePercent] of net. */
+    flatTax: uk.co.jwgardenservices.crm.domain.FlatTaxPot.Line? = null,
     busy: Boolean,
     lastEvent: InvoiceEmailEvent?,
     events: List<InvoiceEmailEvent>,
@@ -742,6 +755,31 @@ internal fun InvoiceCard(
                             "${(taxToSave / invoice.subtotal.coerceAtLeast(0.01) * 100).toInt()}% of net"
                         } else {
                             "set expected profit in Settings"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (invoice.status != "draft" && flatTax != null && taxRatePercent > 0.0) {
+                // Paid: it is in the pot. Sent: what it will add once paid.
+                val pct = if (taxRatePercent % 1.0 == 0.0) taxRatePercent.toInt().toString() else taxRatePercent.toString()
+                Column {
+                    Text(
+                        text = if (flatTax.paid) {
+                            "In the tax pot: " + money(flatTax.toSave)
+                        } else {
+                            "Save for tax when paid: ~" + money(flatTax.toSave)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = when {
+                            flatTax.expenses > 0 && flatTax.base < invoice.subtotal ->
+                                "$pct% of ${money(flatTax.base)} profit (after ${money(flatTax.expenses)} job expenses)"
+                            flatTax.expenses > 0 -> "$pct% of the full invoice (${money(flatTax.expenses)} job expenses not taken off)"
+                            else -> "$pct% of ${money(flatTax.base)} (no job expenses logged)"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
