@@ -189,6 +189,11 @@ object PriceList {
         Regex("""^(?:where(?:'s| is)?|who) (?:can i |do i |should i |to |is )?(?:buy|get|sells?|find) (.+?)(?: cheapest| cheaply| for less| cheap)?$"""),
         Regex("""^(?:what(?:'s| is) )?(?:the )?(?:cheapest|best price for|best deal on|lowest price for) (.+)$"""),
         Regex("""^(?:find|search|shop) (?:around )?(?:for )?(?:cheap|cheapest) (.+)$"""),
+        // Anywhere in the sentence: "can you tell me how much the cheapest
+        // price is for hexaply", "what's the best deal going on bark".
+        Regex("""\b(?:cheapest|best|lowest|good)\s+(?:price|prices|deal|deals|offer|offers)\s+(?:is |are |going |around |out there |online )*(?:for|on|of)\s+(.+)$"""),
+        Regex("""\bhow much (?:is|are|do|does) (?:the )?cheapest (.+?)(?: cost| go for)?$"""),
+        Regex("""\b(?:where|who)(?:'s| is)? (?:the )?cheapest (?:place )?(?:to buy |for |selling )?(.+)$"""),
     )
 
     /**
