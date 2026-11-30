@@ -11,7 +11,7 @@ import uk.co.jwgardenservices.crm.R
 /**
  * The same pairing as the customer-facing web build: Bricolage Grotesque for
  * the few display lines that carry the brand, IBM Plex Sans for everything
- * read at arm's length, and IBM Plex Mono for figures.
+ * read at arm's length, with tabular figures for columns.
  */
 private val DisplayFamily = FontFamily(
     Font(R.font.bricolage_grotesque_600, FontWeight.SemiBold),
@@ -22,10 +22,6 @@ private val BodyFamily = FontFamily(
     Font(R.font.ibm_plex_sans_400, FontWeight.Normal),
     Font(R.font.ibm_plex_sans_500, FontWeight.Medium),
     Font(R.font.ibm_plex_sans_600, FontWeight.SemiBold),
-)
-
-private val FigureFamily = FontFamily(
-    Font(R.font.ibm_plex_mono_500, FontWeight.Medium),
 )
 
 val JwTypography = Typography(
@@ -125,7 +121,9 @@ val JwTypography = Typography(
     labelSmall = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
         fontFeatureSettings = "tnum",
-        fontFamily = FigureFamily,
+        // The body font, not a typewriter-style mono: tabular figures keep
+        // columns lined up without the monospaced look on every label.
+        fontFamily = BodyFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp,

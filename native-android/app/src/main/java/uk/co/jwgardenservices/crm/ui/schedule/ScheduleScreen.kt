@@ -556,70 +556,47 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             }
         }
 
+        // Month and List: a card per day, the same as the Week view's day.
         agendaDays.forEach { day ->
             val jobs = jobsByDay[day].orEmpty().sortedBy { it.startsAt }
             val events = eventsByDay[day].orEmpty()
             if (day == selectedDay || jobs.isNotEmpty() || events.isNotEmpty()) {
-                item(key = "day-$day") { DayHeading(day = day, isToday = day == today) }
-                if (day == selectedDay && jobs.isNotEmpty()) {
-                    val stops = jobs.map { job ->
-                        val client = state.clients.firstOrNull { it.id == job.clientId }
-                        RouteStop(
-                            time = parseTimestamp(job.startsAt),
-                            client = client?.name ?: clientNames[job.clientId] ?: "Client",
-                            address = client?.address,
-                            phone = client?.phone,
-                        )
-                    }
-                    if (stops.any { !it.address.isNullOrBlank() }) {
-                        item(key = "route-$day") {
-                            TextButton(
-                                onClick = { route = day.formatDayMonthYear() to stops },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Navigation,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Route")
-                            }
-                        }
-                    }
+                val stops = jobs.map { job ->
+                    val client = state.clients.firstOrNull { it.id == job.clientId }
+                    RouteStop(
+                        time = parseTimestamp(job.startsAt),
+                        client = client?.name ?: clientNames[job.clientId] ?: "Client",
+                        address = client?.address,
+                        phone = client?.phone,
+                    )
                 }
-                if (jobs.isEmpty() && events.isEmpty()) {
-                    item(key = "empty-$day") {
-                        Text(
-                            text = "Nothing booked on this day.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                        )
-                    }
-                } else {
-                    items(events, key = { "cal-${it.eventId}-${it.start.epochSecond}" }) { event ->
-                        CalendarEventRow(event)
-                    }
-                    items(jobs, key = { it.id }) { job ->
-                        JobRow(
-                            job = job,
-                            clientName = clientNames[job.clientId] ?: "Client",
-                            isStaff = isStaff,
-                            onSheet = { sheetJob = job },
-                            onEdit = {
-                                saveError = null
-                                editing = job
-                            },
-                            onMove = {
-                                saveError = null
-                                movingJob = job
-                            },
-                            onComplete = {
-                                saveError = null
-                                completing = job
-                            },
-                        )
-                    }
+                item(key = "day-$day") {
+                    DayAgenda(
+                        day = day,
+                        today = today,
+                        jobs = jobs,
+                        clients = state.clients,
+                        wet = RainPlan.isWet(rain[day]),
+                        isStaff = isStaff,
+                        onOpenJob = { sheetJob = it },
+                        onMarkDone = { job ->
+                            saveError = null
+                            completing = job
+                        },
+                        onAdd = { d ->
+                            saveError = null
+                            bookingDate = d
+                            booking = true
+                        },
+                        extra = if (events.isEmpty()) null else ({
+                            events.forEach { CalendarEventRow(it) }
+                        }),
+                        onRoute = if (stops.any { !it.address.isNullOrBlank() }) ({
+                            route = day.formatDayMonthYear() to stops
+                        }) else null,
+                        // Month and List have the + button in the corner.
+                        showAdd = false,
+                    )
                 }
             }
         }

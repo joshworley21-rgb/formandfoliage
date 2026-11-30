@@ -123,6 +123,11 @@ internal fun DayAgenda(
     onOpenJob: (ScheduledJob) -> Unit,
     onMarkDone: (ScheduledJob) -> Unit,
     onAdd: (LocalDate) -> Unit,
+    /** Other things on the day (Google Calendar events), shown above the jobs. */
+    extra: (@Composable () -> Unit)? = null,
+    /** Directions for the day's stops, when there are addresses. */
+    onRoute: (() -> Unit)? = null,
+    showAdd: Boolean = true,
 ) {
     val byId = clients.associateBy { it.id }
     val rows = jobs.filter { it.status != "cancelled" }.sortedBy { it.startsAt }
@@ -151,6 +156,12 @@ internal fun DayAgenda(
                 Spacer(Modifier.width(4.dp))
                 Text("Rain", style = MaterialTheme.typography.bodySmall, color = JwTheme.colors.info)
             }
+            onRoute?.let {
+                TextButton(onClick = it, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Route") }
+            }
+        }
+        extra?.let {
+            Column(Modifier.padding(horizontal = 12.dp)) { it() }
         }
         rows.forEachIndexed { index, job ->
             if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
@@ -213,7 +224,7 @@ internal fun DayAgenda(
                 }
             }
         }
-        if (!isStaff) {
+        if (!isStaff && showAdd) {
             TextButton(onClick = { onAdd(day) }, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)) {
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
