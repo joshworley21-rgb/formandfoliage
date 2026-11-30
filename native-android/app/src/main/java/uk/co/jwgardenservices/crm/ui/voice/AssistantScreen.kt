@@ -583,9 +583,14 @@ private fun Transcript(
     ) {
         val listState = rememberLazyListState()
         val itemCount = turns.size + (if (partial.isNotBlank()) 1 else 0) + (if (thinkingText != null) 1 else 0)
+        val viewport = listState.layoutInfo.viewportSize.height
 
-        LaunchedEffect(itemCount) {
-            if (itemCount > 0) listState.scrollToItem(itemCount - 1)
+        // Follow the conversation to its newest line: a reply replacing the
+        // "thinking" line keeps the count the same, a long reply grows, and
+        // the keyboard shrinks the space, so all of them count. Scrolled to
+        // the very end of the last item, not just its top.
+        LaunchedEffect(itemCount, turns.lastOrNull()?.text, thinkingText, partial, viewport) {
+            if (itemCount > 0) listState.animateScrollToItem(itemCount - 1, Int.MAX_VALUE / 2)
         }
 
         if (itemCount == 0) {
@@ -644,14 +649,22 @@ private fun PostCallSummary(
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(
-                text = "This call",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(6.dp))
-            entries.forEach { entry ->
+        Column(modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)) {
+            // One line of header with Dismiss on it, then a row per change:
+            // compact, so the conversation keeps the space.
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (entries.size == 1) "Changed just now" else "Changed just now (${entries.size})",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text("Dismiss", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            val shown = entries.takeLast(2)
+            shown.forEach { entry ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -667,6 +680,8 @@ private fun PostCallSummary(
                     Text(
                         text = entry.label,
                         style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     if (entry.undo != null) {
@@ -677,8 +692,13 @@ private fun PostCallSummary(
                     }
                 }
             }
-            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
-                Text("Dismiss", style = MaterialTheme.typography.labelSmall)
+            if (entries.size > shown.size) {
+                Text(
+                    text = "…and ${entries.size - shown.size} earlier",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 22.dp, bottom = 6.dp),
+                )
             }
         }
     }

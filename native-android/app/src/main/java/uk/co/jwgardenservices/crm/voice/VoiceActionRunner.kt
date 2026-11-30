@@ -1293,21 +1293,49 @@ class VoiceActionRunner(
         val time = VoiceCalendar.timeIn(text) ?: LocalTime.of(9, 0)
         val minutes = (VoiceCalendar.durationMinutesIn(text) ?: 60).coerceIn(15, 24 * 60)
         val phone = VoiceSlots.phone(text)
-        val booking = date?.let {
+        val place = VoiceSlots.placeIn(text)
+        // "Tuesdays weekly for 4 hours": a run of bookings from the next Tuesday.
+        val repeat = VoiceSlots.repeatIn(text)
+        val runStart = repeat?.let { today.with(java.time.temporal.TemporalAdjusters.next(it.day)) }
+        val booking = date?.takeIf { repeat == null }?.let {
             "${slotDescription(it, time, today)} for ${VoiceCalendar.describeDuration(minutes)}"
+        }
+        val dayName = repeat?.day?.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)
+        val every = when (repeat?.frequency) {
+            uk.co.jwgardenservices.crm.domain.Frequency.FORTNIGHTLY -> "every other $dayName"
+            uk.co.jwgardenservices.crm.domain.Frequency.FOUR_WEEKLY -> "every four weeks on a $dayName"
+            uk.co.jwgardenservices.crm.domain.Frequency.MONTHLY -> "monthly on a $dayName"
+            null -> null
+            else -> "every $dayName"
         }
         val summary = buildString {
             append("Add a new client called $name")
+            if (place != null) append(" in $place")
             if (phone != null) append(", number ${VoiceSlots.spokenDigits(phone)}")
             if (booking != null) append(", and book them in for $booking")
+            if (every != null) {
+                append(", and book them $every at ${NaturalTime.clock(time)} for ${VoiceCalendar.describeDuration(minutes)}")
+                append(", starting ${NaturalTime.whenPhrase(runStart!!.atTime(time).atZone(java.time.ZoneId.systemDefault()).toInstant(), Instant.now()).removePrefix("at ")}, $RUN_VISITS visits")
+            }
         }
         return commit(summary) {
-            repository.createClient(ClientDraft(name = name, phone = phone))
+            repository.createClient(ClientDraft(name = name, phone = phone, address = place))
             val created = repository.observeClients().first()
                 .firstOrNull { it.name.equals(name, ignoreCase = true) }
                 ?: return@commit "I couldn't save $name. Try again from the Clients tab?"
             lastMentionedClientId = created.id
-            if (date != null) {
+            if (repeat != null && runStart != null) {
+                repository.bookSeries(
+                    uk.co.jwgardenservices.crm.data.model.SeriesDraft(
+                        clientId = created.id,
+                        date = runStart.toString(),
+                        time = hhmm(time),
+                        durationMinutes = minutes,
+                        frequency = repeat.frequency,
+                        occurrences = RUN_VISITS,
+                    ),
+                )
+            } else if (date != null) {
                 repository.saveJob(
                     JobDraft(
                         clientId = created.id,
@@ -1322,7 +1350,13 @@ class VoiceActionRunner(
                 runCatching { repository.deleteClient(created.id) }
                 "Removed $name."
             }
-            fast("${done()} $name is added" + (if (booking != null) " and booked for $booking." else "."))
+            fast(
+                "${done()} $name is added" + (place?.let { " in $it" } ?: "") + when {
+                    every != null -> ", booked $every at ${NaturalTime.clock(time)} for ${VoiceCalendar.describeDuration(minutes)} — $RUN_VISITS visits on the Rota."
+                    booking != null -> " and booked for $booking."
+                    else -> "."
+                },
+            )
         }
     }
 
@@ -3548,6 +3582,9 @@ class VoiceActionRunner(
 
         /** "say send it" answers for a draft invoice. */
         const val INVOICE_TOPIC_MS = 5 * 60_000L
+
+        /** A spoken repeating run books this many visits, as the Rota does by default. */
+        const val RUN_VISITS = 12
 
         val SEND_YES = setOf(
             "send", "sent", "email", "post", "yes", "yeah", "yep", "yup",

@@ -11,14 +11,22 @@ object VoiceSlots {
     private val connectors = setOf("and", "of", "the", "&")
 
     private val nameEnd = Regex(
-        """\s+(?:for|on|at|with|phone|number|address|tomorrow|today|tonight|next|this|monday|tuesday|""" +
-            """wednesday|thursday|friday|saturday|sunday|in the|from|please|thanks|who|and then|then)\b""",
+        """\s+(?:for|on|at|in|with|phone|number|address|tomorrow|today|tonight|next|this|mondays?|tuesdays?|""" +
+            """wednesdays?|thursdays?|fridays?|saturdays?|sundays?|every|weekly|fortnightly|monthly|""" +
+            """from|please|thanks|who|and then|then)\b""",
         RegexOption.IGNORE_CASE,
     )
 
     /** "called Larry", "named Mrs Bell at 12 High Street", "new client Louisa and George". */
     fun newClientName(text: String): String? {
-        val cleaned = text.replace(Regex("[,.!?;]+"), " ").replace(Regex("\\s+"), " ")
+        // "called Peter, in Wilstone": a comma or full stop ends the name.
+        val cleaned = text.replace(Regex("""\s*[,.!?;]+\s*"""), " | ").replace(Regex("\\s+"), " ")
+            .let { t ->
+                val start = Regex("""\b(?:called|named|name is|by the name of|new (?:client|customer))\b""", RegexOption.IGNORE_CASE)
+                    .find(t)?.range?.last ?: return@let t
+                val cut = t.indexOf(" | ", start)
+                if (cut > 0) t.substring(0, cut) else t
+            }.replace(" | ", " ")
         val found = Regex("""\b(?:called|named|name is|by the name of)\s+(.+)""", RegexOption.IGNORE_CASE).find(cleaned)
             ?: Regex("""\bnew (?:client|customer)\s+(?!for\b|on\b|at\b|called\b|named\b)(.+)""", RegexOption.IGNORE_CASE).find(cleaned)
             ?: return null
@@ -30,6 +38,38 @@ object VoiceSlots {
             if (word.lowercase() in connectors) word.lowercase() else word.replaceFirstChar { it.uppercase() }
         }
         return name.takeIf { it.length >= 2 }
+    }
+
+    /** "in Wilstone", "at Aston Clinton", "from Tring": where a new client is. */
+    fun placeIn(text: String): String? {
+        val m = Regex(
+            """\b(?:in|at|from|lives in|based in)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+)?)""" +
+                """(?=\s*(?:[,.;!?]|$|\s+(?:on|every|weekly|fortnightly|monthly|for|and|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b))""",
+        ).find(text) ?: return null
+        val place = m.groupValues[1].trim()
+        if (place.lowercase() in setOf("the", "a", "an", "it", "my", "nine", "ten", "the morning", "the afternoon")) return null
+        if (Regex("""^\d""").containsMatchIn(place)) return null
+        return place.split(' ').joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+    }
+
+    /** A repeating booking: "Tuesdays weekly", "every Tuesday", "fortnightly on Fridays". */
+    data class Repeat(val frequency: uk.co.jwgardenservices.crm.domain.Frequency, val day: java.time.DayOfWeek)
+
+    fun repeatIn(text: String): Repeat? {
+        val lower = text.lowercase()
+        val day = java.time.DayOfWeek.entries.firstOrNull { d ->
+            val name = d.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK).lowercase()
+            Regex("""\b${name}s\b|\bevery (?:other )?$name\b|\b(?:weekly|fortnightly|monthly) on (?:a )?${name}s?\b|\b${name}s? (?:weekly|fortnightly|monthly|every week)\b""")
+                .containsMatchIn(lower)
+        } ?: return null
+        val frequency = when {
+            Regex("""\b(fortnightly|every two weeks|every other|every 2 weeks)\b""").containsMatchIn(lower) ->
+                uk.co.jwgardenservices.crm.domain.Frequency.FORTNIGHTLY
+            Regex("""\b(every four weeks|every 4 weeks)\b""").containsMatchIn(lower) -> uk.co.jwgardenservices.crm.domain.Frequency.FOUR_WEEKLY
+            Regex("""\b(monthly|every month)\b""").containsMatchIn(lower) -> uk.co.jwgardenservices.crm.domain.Frequency.MONTHLY
+            else -> uk.co.jwgardenservices.crm.domain.Frequency.WEEKLY
+        }
+        return Repeat(frequency, day)
     }
 
     /** A UK number written as digits, returned as digits only. */
