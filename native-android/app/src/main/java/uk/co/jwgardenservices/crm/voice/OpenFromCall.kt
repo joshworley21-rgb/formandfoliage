@@ -30,7 +30,19 @@ object OpenFromCall {
     @Volatile
     var appVisible = false
 
-    fun open(context: Context, intent: Intent, title: String, text: String, id: Int): Result {
+    /**
+     * [markSentInvoiceId]: an invoice to mark sent when this actually opens —
+     * at once on screen, or when the notification is tapped (it goes through
+     * the app, which marks it and then opens WhatsApp).
+     */
+    fun open(
+        context: Context,
+        intent: Intent,
+        title: String,
+        text: String,
+        id: Int,
+        markSentInvoiceId: String? = null,
+    ): Result {
         if (onScreen(context)) {
             val started = runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             if (started.isSuccess) return Result.Opened
@@ -44,10 +56,18 @@ object OpenFromCall {
                 },
             )
         }
+        val target = if (markSentInvoiceId != null) {
+            Intent(context, uk.co.jwgardenservices.crm.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(uk.co.jwgardenservices.crm.MainActivity.EXTRA_FORWARD, intent)
+                .putExtra(uk.co.jwgardenservices.crm.MainActivity.EXTRA_MARK_SENT, markSentInvoiceId)
+        } else {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         val pending = PendingIntent.getActivity(
             context,
             id,
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            target,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL)

@@ -63,6 +63,7 @@ import uk.co.jwgardenservices.crm.data.remote.SupabaseProvider
 import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
 import uk.co.jwgardenservices.crm.data.repository.invoiceItems
 import uk.co.jwgardenservices.crm.data.repository.sendInvoice
+import uk.co.jwgardenservices.crm.data.repository.markInvoiceSent
 import uk.co.jwgardenservices.crm.data.model.Client
 import uk.co.jwgardenservices.crm.domain.money
 import uk.co.jwgardenservices.crm.domain.monthlyRunningCosts
@@ -760,7 +761,9 @@ class AssistantService : Service() {
                 }
                 val state = speech.state.value
                 if (state.level > 0.06f || state.partial.isNotBlank()) {
-                    if (state.level > 0.08f) micHeardAnything = true
+                    // Words recognised prove the mic works, however quiet it
+                    // reads: a car kit's mic stays low even while it hears fine.
+                    if (state.level > 0.08f || state.partial.isNotBlank()) micHeardAnything = true
                     // A voice, a cough, anything: the clock is theirs again.
                     lastHeardAt = now
                     silencePrompts = 0
@@ -1336,9 +1339,15 @@ class AssistantService : Service() {
                 "Send ${client.name}'s invoice on WhatsApp",
                 "Tap to open WhatsApp with invoice ${invoice.number}. Pick ${client.name}'s chat, then hold the caption box and tap Paste for your message.",
                 WHATSAPP_NOTIFICATION_ID,
+                markSentInvoiceId = invoice.id,
             )
         }
         CrashLog.note(this@AssistantService, TAG, "invoice WhatsApp: $result")
+        // Opened on screen: it is going out now, so it is sent. (From the
+        // notification, the app marks it when the notification is tapped.)
+        if (result == OpenFromCall.Result.Opened) {
+            runCatching { ServiceLocator.crmRepository.markInvoiceSent(invoice.id) }
+        }
         val paste = if (copied) " The message is copied — paste it into the caption before you send." else ""
         if (result == OpenFromCall.Result.Opened) {
             "Opened WhatsApp — choose ${client.name}'s chat.$paste"
@@ -1841,6 +1850,7 @@ class AssistantService : Service() {
                 _dialling.value = false
             }
             CrashLog.note(this, TAG, "transcript: ${text.take(120)}")
+            if (!chatTurn) micHeardAnything = true
             lastWordsAt = SystemClock.elapsedRealtime()
             // Any voice at all resets the dead-air clock.
             lastHeardAt = SystemClock.elapsedRealtime()

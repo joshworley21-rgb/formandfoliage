@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
+import uk.co.jwgardenservices.crm.data.repository.markInvoiceSent
 import uk.co.jwgardenservices.crm.voice.AssistantService
 import uk.co.jwgardenservices.crm.voice.KokoroEngine
 import uk.co.jwgardenservices.crm.voice.SpeechEngine
@@ -56,6 +57,8 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         handleDeepLink(intent)
         handleOpenHome(intent)
+        handleSendInvoice(intent)
+        handleForward(intent)
         startApp()
     }
 
@@ -73,6 +76,7 @@ class MainActivity : FragmentActivity() {
         handleDeepLink(intent)
         handleOpenHome(intent)
         handleSendInvoice(intent)
+        handleForward(intent)
     }
 
     /**
@@ -96,6 +100,32 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    /**
+     * A notification from a call that opens WhatsApp through the app: mark the
+     * invoice sent (it is going out now), then hand over to WhatsApp.
+     */
+    private fun handleForward(intent: Intent?) {
+        val forward = intent?.let {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                it.getParcelableExtra(EXTRA_FORWARD, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                it.getParcelableExtra(EXTRA_FORWARD)
+            }
+        } ?: return
+        val invoiceId = intent.getStringExtra(EXTRA_MARK_SENT)
+        intent.removeExtra(EXTRA_FORWARD)
+        intent.removeExtra(EXTRA_MARK_SENT)
+        if (invoiceId != null) {
+            lifecycleScope.launch {
+                runCatching {
+                    uk.co.jwgardenservices.crm.data.repository.ServiceLocator.crmRepository.markInvoiceSent(invoiceId)
+                }
+            }
+        }
+        runCatching { startActivity(forward) }
+    }
+
     /** From the secretary: open an invoice's Send screen to check the message first. */
     private fun handleSendInvoice(intent: Intent?) {
         val id = intent?.getStringExtra(EXTRA_SEND_INVOICE) ?: return
@@ -108,6 +138,8 @@ class MainActivity : FragmentActivity() {
     companion object {
         const val EXTRA_OPEN_HOME = "open_home"
         const val EXTRA_SEND_INVOICE = "send_invoice_id"
+        const val EXTRA_FORWARD = "forward_intent"
+        const val EXTRA_MARK_SENT = "mark_sent_invoice_id"
         const val EXTRA_SEND_MESSAGE = "send_invoice_message"
     }
 }

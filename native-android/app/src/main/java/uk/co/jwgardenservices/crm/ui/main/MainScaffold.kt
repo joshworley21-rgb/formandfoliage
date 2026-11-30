@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -181,6 +182,10 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                // The bottom bar's space is already given: a screen's imePadding
+                // must only add what the keyboard covers beyond it, not the whole
+                // keyboard on top (that left a bar-high gap above the keyboard).
+                .consumeWindowInsets(padding)
                 .background(JwTheme.colors.forest)
                 .statusBarsPadding()
                 // One brand-colour wash behind every page, for the glass cards to sit on.

@@ -307,6 +307,8 @@ class CrmViewModel(
         repository.sendInvoice(invoiceId, pdfBase64, message = message)
     }
 
+    suspend fun markInvoiceSent(id: String): Boolean = withSavingResult { repository.markInvoiceSent(id) }
+
     suspend fun markInvoicePaid(id: String) {
         withSaving { repository.markInvoicePaid(id) }
     }

@@ -284,6 +284,36 @@ suspend fun CrmRepository.rebuildInvoice(invoiceId: String): RebuildInvoiceResul
         return result
     }
 
+/**
+ * Sent outside the email function (WhatsApp): mark it sent now, so it shows
+ * as sent and its due-date clock starts. Only a draft changes; an invoice
+ * already sent or paid is left as it is. Returns true when it changed.
+ */
+suspend fun CrmRepository.markInvoiceSent(id: String): Boolean {
+        val invoice = invoices.findById(id) ?: return false
+        if (invoice.status != "draft" || id.startsWith("local-")) return false
+        val updated = invoice.copy(status = "sent", sentAt = Instant.now().toString(), updatedAt = null)
+        database.withTransaction {
+            invoices.upsert(updated)
+            enqueue(
+                label = "Invoice ${invoice.number} sent on WhatsApp",
+                ops = listOf(
+                    QueuedOpDto(
+                        kind = QueuedOpDto.UPDATE,
+                        table = "invoices",
+                        payload = buildJsonObject {
+                            put("status", "sent")
+                            put("sent_at", updated.sentAt)
+                        },
+                        match = idMatch(id),
+                    ),
+                ),
+            )
+        }
+        onQueued()
+        return true
+    }
+
 suspend fun CrmRepository.markInvoicePaid(id: String) {
         val invoice = invoices.findById(id) ?: return
         val updated = invoice.copy(
