@@ -286,8 +286,8 @@ class AssistantService : Service() {
         super.onCreate()
         speech = SpeechEngine.get(this)
         speech.onBackchannel = {
-            // Wired-headset only, decided in the recogniser; never over a
-            // loudspeaker or a car kit.
+            // Only on an echo-protected route (wired, Bluetooth headset or
+            // echo cancelling), decided in the recogniser.
             if (_callActive.value && !_speaking.value && !_muted.value) {
                 scope.launch {
                     runCatching { speaker.speakBackchannel(voice.speakerId, speed) }
@@ -619,6 +619,7 @@ class AssistantService : Service() {
         nudgedThisCall = false
         pendingNudge = null
         missesInARow = 0
+        TtsProsody.saysQuid = false
         if (!_callActive.value) {
             ringback.stop()
             _dialling.value = false
@@ -773,7 +774,15 @@ class AssistantService : Service() {
                 if (silencePrompts >= SILENCE_PROMPTS.size) continue
                 val wasListening = speech.isListening()
                 if (wasListening) speech.pauseForSpeech()
-                say(SILENCE_PROMPTS[silencePrompts % SILENCE_PROMPTS.size])
+                // After a question about something, a person names it:
+                // "Still thinking about Thursday?".
+                val asked = AssistantMemory.lastSpokenReply?.trim()
+                val topic = if (silencePrompts == 0 && asked?.endsWith("?") == true) {
+                    VoiceLines.caughtWord(asked, knownClientNames())
+                } else {
+                    null
+                }
+                say(topic?.let { VoiceLines.stillThinking(it) } ?: SILENCE_PROMPTS[silencePrompts % SILENCE_PROMPTS.size])
                 silencePrompts++
                 if (wasListening) speech.resumeAfterSpeech()
                 lastHeardAt = SystemClock.elapsedRealtime()
@@ -1106,7 +1115,11 @@ class AssistantService : Service() {
      * A reply that already ends in a question needs no prompt, and help or
      * small talk is left alone so it does not feel like a script.
      */
-    private suspend fun sayAnswer(text: String, ending: ReplyEnding = ReplyEnding.None) {
+    private suspend fun sayAnswer(rawText: String, ending: ReplyEnding = ReplyEnding.None) {
+        // Use the owner's own name for the client ("Simon", not "Simon Price").
+        val text = lastCommand?.let { heard ->
+            runCatching { VoiceLines.mirrorNames(rawText, heard, knownClientNames()) }.getOrNull()
+        } ?: rawText
         // The answer is ready: stop any pending filler before the short
         // listening beat, so a fast turn never says "let me check" after it
         // has already answered.
@@ -1874,6 +1887,10 @@ class AssistantService : Service() {
                     null -> Unit
                 }
             }
+            // Talk money the way the owner does.
+            val lowerHeard = heard.lowercase()
+            if (Regex("""\bquid\b""").containsMatchIn(lowerHeard)) TtsProsody.saysQuid = true
+            else if (Regex("""\bpounds?\b""").containsMatchIn(lowerHeard)) TtsProsody.saysQuid = false
             if (waitRequested(heard)) {
                 say("No rush — take your time.")
                 return@collect

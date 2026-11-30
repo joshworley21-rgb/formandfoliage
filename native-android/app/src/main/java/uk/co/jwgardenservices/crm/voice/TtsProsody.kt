@@ -224,11 +224,19 @@ object TtsProsody {
         ).getOrElse(month - 1) { "jan" },
     )
 
-    /** "£180" -> "one hundred and eighty quid"; "£845" -> "845 pounds". */
+    /**
+     * The owner's own word for money: true once they say "quid" on a call,
+     * false again if they say "pounds". Round sums under a thousand follow it.
+     */
+    @Volatile
+    var saysQuid: Boolean = false
+
+    /** "£180" -> "180 quid" when the owner talks that way; "£87.50" -> "87 pounds fifty". */
     private fun spokenMoney(raw: String): String {
         val value = raw.replace(",", "").toDoubleOrNull() ?: return "$raw pounds"
         val pounds = value.toInt()
         val pence = Math.round((value - pounds) * 100).toInt().coerceIn(0, 99)
+        if (saysQuid && pence == 0 && pounds in 2..999) return "$pounds quid"
         val unit = if (pounds == 1) "pound" else "pounds"
         return if (pence > 0) {
             "$pounds $unit ${penceWords(pence)}"

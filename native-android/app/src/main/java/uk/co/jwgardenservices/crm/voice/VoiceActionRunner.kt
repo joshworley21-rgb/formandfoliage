@@ -1050,13 +1050,14 @@ class VoiceActionRunner(
         val upcoming = scheduledJobs().filter { (_, starts) -> !starts.isBefore(now) }
         val next = upcoming.firstOrNull() ?: return "Nothing else is booked."
         val name = clients.firstOrNull { it.id == next.first.clientId }?.name ?: "a client"
-        val starts = next.second
-        val whenText = if (starts.localDate() == LocalDate.now()) {
-            "today at ${starts.formatTime()}"
+        // The answer first, as a person gives it: "Simon, in about twenty
+        // minutes", "Half past two — Mrs Jones", "Tomorrow at nine — Simon".
+        val whenText = NaturalTime.whenPhrase(next.second, now)
+        return if (whenText.startsWith("in ") || whenText == "any minute now") {
+            "$name, $whenText."
         } else {
-            "${starts.formatWeekday()} at ${starts.formatTime()}"
+            "${whenText.removePrefix("at ").replaceFirstChar { it.uppercase() }} — $name."
         }
-        return "Next is $name, $whenText."
     }
 
     private suspend fun markJobDone(text: String): String {
@@ -2545,13 +2546,10 @@ class VoiceActionRunner(
         val next = scheduledJobs()
             .firstOrNull { (job, starts) -> job.clientId == client.id && !starts.isBefore(now) }
             ?: return "Nothing else is booked for ${client.name}."
-        val starts = next.second
-        val whenText = if (starts.localDate() == LocalDate.now()) {
-            "today at ${starts.formatTime()}"
-        } else {
-            "${starts.formatWeekday()} at ${starts.formatTime()}"
-        }
-        return "${client.name} is next booked $whenText."
+        // They asked when: say when first. "Thursday at nine."
+        val whenText = NaturalTime.whenPhrase(next.second, now)
+        val lead = if (whenText.startsWith("at ")) "Today $whenText" else whenText.replaceFirstChar { it.uppercase() }
+        return "$lead — that's ${client.name}."
     }
 
     private suspend fun todayEarnings(): String {
@@ -2560,7 +2558,7 @@ class VoiceActionRunner(
             !visit.missed && parseDate(visit.visitDate) == today
         }
         if (visits.isEmpty()) return "Nothing logged today."
-        return "Today: ${money(visits.sumOf { it.amount })} from ${visits.size} visits."
+        return "${money(visits.sumOf { it.amount })} so far today, from ${plural(visits.size, "visit")}."
     }
 
     /**
@@ -2607,16 +2605,12 @@ class VoiceActionRunner(
         val client = clients.firstOrNull { it.id == next.first.clientId }
         val name = client?.name ?: "a client"
         val address = client?.address?.trim().orEmpty()
-        val starts = next.second
-        val whenText = if (starts.localDate() == LocalDate.now()) {
-            "today at ${starts.formatTime()}"
-        } else {
-            "${starts.formatWeekday()} at ${starts.formatTime()}"
-        }
+        val whenText = NaturalTime.whenPhrase(next.second, now)
+        // The address is what was asked for, so it comes first.
         return if (address.isBlank()) {
-            "Next is $name, $whenText. I have no address for them."
+            "I've no address for $name, sorry — they're next, $whenText."
         } else {
-            "Next is $name at $address, $whenText."
+            "$address — that's $name, $whenText."
         }
     }
 

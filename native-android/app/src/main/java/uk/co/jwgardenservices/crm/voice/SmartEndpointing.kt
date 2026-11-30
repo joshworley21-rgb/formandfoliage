@@ -49,11 +49,16 @@ object SmartEndpointing {
         partial: String,
         onBluetooth: Boolean = false,
         noiseFloor: Float = 0f,
+        answerPending: Boolean = false,
     ): Long {
         val clean = partial.trim().trimEnd('.', ',', '!', ';', ':').lowercase()
+        val words = clean.split(Regex("\\s+")).count { it.isNotBlank() }
         val base = when {
             clean.isEmpty() -> NORMAL_MS
             hesitationTail.containsMatchIn(clean) -> PATIENT_MS
+            // It just asked something: "Thursday", "two hours", "the Smiths"
+            // is the whole answer, so do not sit on it.
+            answerPending && words <= 3 -> FAST_MS
             crispTail.containsMatchIn(clean) || completeQuestion.containsMatchIn(clean) -> FAST_MS
             else -> NORMAL_MS
         }

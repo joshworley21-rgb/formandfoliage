@@ -1329,7 +1329,7 @@ class SherpaSpeechService(private val context: Context) : AutoCloseable {
                 // crisp question gets a quick turn, a trailing "and…" gets
                 // room to finish while driving.
                 val quietFor = SystemClock.elapsedRealtime() - lastVoiceAt
-                val waitMs = SmartEndpointing.waitMs(text, onBluetooth, noiseFloor)
+                val waitMs = SmartEndpointing.waitMs(text, onBluetooth, noiseFloor, answerPending = fastPath)
                 val endpoint = hasSpeech && !voiced && quietFor >= waitMs
                 val overflow = utterance.size >= MAX_UTTERANCE_SAMPLES
                 if (endpoint) {
@@ -1603,7 +1603,9 @@ class SherpaSpeechService(private val context: Context) : AutoCloseable {
                 val now = SystemClock.elapsedRealtime()
                 if (voiced) {
                     if (speechStartedAt == 0L) speechStartedAt = now
-                    if (wired && now - speechStartedAt >= 3_000 &&
+                    // Same rule as the streaming loop: any echo-protected
+                    // route (wired, Bluetooth headset, or echo cancelling).
+                    if ((wired || bargeHasEchoCancel) && now - speechStartedAt >= 3_000 &&
                         now - lastBackchannelAt >= 4_500
                     ) {
                         lastBackchannelAt = now

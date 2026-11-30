@@ -144,6 +144,40 @@ object VoiceLines {
         }
     }
 
+    private val TITLES = setOf("mr", "mrs", "ms", "miss", "dr")
+
+    /**
+     * Call a client what the owner just called them: asked about "Simon",
+     * the reply says "Simon", not "Simon Price"; "Mrs Jones" for Jane Jones.
+     * Only names written out in full in [reply] are shortened, and only to
+     * a form the owner actually said in [heard].
+     */
+    fun mirrorNames(reply: String, heard: String, clientNames: List<String>): String {
+        val said = " " + heard.lowercase().replace(Regex("[^a-z' ]"), " ").replace(Regex("\\s+"), " ") + " "
+        var out = reply
+        for (name in clientNames.sortedByDescending { it.length }) {
+            val parts = name.trim().split(Regex("\\s+"))
+            if (parts.size < 2 || !out.contains(name)) continue
+            if (said.contains(" ${name.lowercase()} ")) continue
+            val first = parts.first()
+            val last = parts.last()
+            val forms = buildList {
+                if (first.lowercase().trimEnd('.') !in TITLES && first.length >= 3) add(first)
+                TITLES.forEach { add("${it.replaceFirstChar { c -> c.uppercase() }} $last") }
+            }
+            val chosen = forms.firstOrNull { said.contains(" ${it.lowercase()} ") || said.contains(" ${it.lowercase()}'s ") } ?: continue
+            out = out.replace(name, chosen)
+        }
+        return out
+    }
+
+    /** A quiet moment after a question about [topic]. */
+    fun stillThinking(topic: String): String = pick(
+        "Still thinking about $topic?",
+        "No rush on $topic — take your time.",
+        "Want a minute on $topic?",
+    )
+
     private val DAY_WORDS = Regex(
         """\b(today|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|this week)\b""",
         RegexOption.IGNORE_CASE,
