@@ -15,7 +15,8 @@ object TaxReservePrefs {
     private const val KEY_RATE = "tax_reserve_percent"
     private const val KEY_FROM_PROFIT = "tax_from_profit"
     private const val KEY_EXPECTED = "tax_expected_profit"
-    const val DEFAULT_RATE = 30.0
+    /** 20% income tax + 6% Class 4 on each basic-rate £1: always enough, a little over. */
+    const val DEFAULT_RATE = 26.0
 
     private val rateState = MutableStateFlow(DEFAULT_RATE)
 
@@ -25,7 +26,7 @@ object TaxReservePrefs {
      * Work the pot out from the year's profit and the real bands (default),
      * rather than a flat percentage of every invoice.
      */
-    private val fromProfitState = MutableStateFlow(true)
+    private val fromProfitState = MutableStateFlow(false)
     val fromProfit: StateFlow<Boolean> = fromProfitState.asStateFlow()
 
     /** The owner's own figure for this tax year's profit; 0 = work it out. */
@@ -45,7 +46,7 @@ object TaxReservePrefs {
 
     fun load(context: Context) {
         rateState.value = read(context)
-        fromProfitState.value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_FROM_PROFIT, true)
+        fromProfitState.value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_FROM_PROFIT, false)
         expectedState.value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat(KEY_EXPECTED, 0f).toDouble()
     }
 

@@ -906,7 +906,7 @@ fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Work it out from my profit", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                text = "Recommended. Uses this year's invoices, less materials and running costs, " +
+                                text = "Off: the same % of every invoice (below). On: uses this year's invoices, less materials and running costs, " +
                                     "and the real bands: nothing under £12,570, then about 26p in the £1 " +
                                     "(20% income tax + 6% Class 4), 42p over £50,270.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -966,10 +966,25 @@ fun SettingsScreen(
                         label = { Text("Set aside %") },
                         singleLine = true,
                         supportingText = {
-                            Text("Shown on every invoice and as a tax-year pot on the dashboard.")
+                            Text(
+                                "26% is 20% income tax + 6% National Insurance on every £1: always enough, " +
+                                    "with a bit left over thanks to the tax-free allowance.",
+                            )
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (!taxFromProfit) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(20.0, 26.0, 30.0).forEach { preset ->
+                            androidx.compose.material3.FilterChip(
+                                selected = taxRate == preset,
+                                onClick = {
+                                    TaxReservePrefs.set(context, preset)
+                                    rateText = preset.toInt().toString()
+                                },
+                                label = { Text("${preset.toInt()}%") },
+                            )
+                        }
+                    }
                 }
             }
         }
