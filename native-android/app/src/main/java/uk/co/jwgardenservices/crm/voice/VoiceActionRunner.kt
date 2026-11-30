@@ -128,6 +128,14 @@ class VoiceActionRunner(
     }
 
     private var lastUndo: Undo? = null
+        set(value) {
+            field = value
+            if (value != null) undoStamp++
+        }
+
+    /** Goes up whenever something undoable is done, so a turn can tell if it changed anything. */
+    var undoStamp = 0
+        private set
 
     /** A debt follow-up waiting for "flag it" or "leave it". */
     private data class PendingChase(
@@ -229,6 +237,40 @@ class VoiceActionRunner(
     )
 
     private var pendingSend: PendingSend? = null
+        set(value) {
+            field = value
+            if (value != null) {
+                invoiceTopic = value
+                invoiceTopicAt = System.currentTimeMillis()
+            }
+        }
+
+    /** The invoice the conversation is about, kept after the yes/no question passes. */
+    private var invoiceTopic: PendingSend? = null
+    private var invoiceTopicAt = 0L
+
+    /**
+     * "Send it", "WhatsApp it", "leave it" a few turns after an invoice came
+     * up: still means that invoice, for five minutes, while it is a draft.
+     */
+    suspend fun continueInvoiceTopic(transcript: String): String? {
+        val topic = invoiceTopic ?: return null
+        if (System.currentTimeMillis() - invoiceTopicAt > INVOICE_TOPIC_MS) return null
+        val action = InvoiceRequests.topicAction(transcript) ?: return null
+        val invoice = repository.observeInvoices().first().firstOrNull { it.id == topic.invoiceId }
+        if (invoice == null || invoice.status != "draft") return null
+        // A different client named: not about this invoice.
+        val named = clientFor(repository.observeClients().first(), transcript)
+        if (named != null && named.id != invoice.clientId) return null
+        invoiceTopic = null
+        return when (action) {
+            InvoiceRequests.TopicAction.WhatsApp -> shareWhatsApp?.invoke(topic.invoiceId, topic.message)
+                ?: "Open the invoice to share it on WhatsApp."
+            InvoiceRequests.TopicAction.Email -> sendInvoice?.invoke(topic.invoiceId, topic.message)
+                ?: "Open the invoice to send it."
+            InvoiceRequests.TopicAction.Leave -> slow("Left it in drafts — ${topic.clientName}, ${money(topic.total)}.")
+        }
+    }
 
     /**
      * If the last reply was talked over, open this one with a small pivot so
@@ -3383,6 +3425,8 @@ class VoiceActionRunner(
         val WRAP_UP_STOP = setOf("stop", "cancel", "exit", "quit", "enough")
 
         /** "say send it" answers for a draft invoice. */
+        const val INVOICE_TOPIC_MS = 5 * 60_000L
+
         val SEND_YES = setOf(
             "send", "sent", "email", "post", "yes", "yeah", "yep", "yup",
             "go", "ahead", "do", "it", "please", "now",
@@ -3404,6 +3448,21 @@ class VoiceActionRunner(
 
 /** Reading invoice requests. Pure, so it is tested. */
 internal object InvoiceRequests {
+    enum class TopicAction { Email, WhatsApp, Leave }
+
+    /** "Send it", "WhatsApp it to them", "email it", "leave it in drafts": short, about "it". */
+    fun topicAction(text: String): TopicAction? {
+        val plain = text.lowercase().replace("’", "'").replace(Regex("[^a-z' ]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (plain.isEmpty() || plain.split(' ').size > 7) return null
+        if (!Regex("""\b(it|that|that one|the invoice|their invoice|the draft)\b""").containsMatchIn(plain)) return null
+        return when {
+            Regex("""\b(whatsapp|whats app|what's app)\b""").containsMatchIn(plain) -> TopicAction.WhatsApp
+            Regex("""\b(leave|hold|keep)\b""").containsMatchIn(plain) -> TopicAction.Leave
+            Regex("""\b(send|email|e mail|post)\b""").containsMatchIn(plain) -> TopicAction.Email
+            else -> null
+        }
+    }
+
     private val SEND_EXISTING = Regex("""\b(send|share|whatsapp|whats app|what's app|email|e-mail|message|text)\b""")
     private val NEW_ONE = Regex("""\b(raise|create|make|new|another)\b""")
 

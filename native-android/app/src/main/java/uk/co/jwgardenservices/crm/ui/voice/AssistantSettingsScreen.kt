@@ -1338,6 +1338,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
         SettingsGroupHeader("Testing and tuning", "Diagnostics, and audio for tuning.")
         PhoneCheckCard()
         AudioCaptureCard()
+        MisreadsCard()
 
 
         SectionCard(

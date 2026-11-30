@@ -512,6 +512,17 @@ object IntentRules {
      * commands do not wait for the language model. Mark-done and quote are
      * excluded: "did you finish the quote?" is too easy to misread.
      */
+    /**
+     * True when [transcript] only reached "who owes me" because it says
+     * "invoice": a guess, so the assistant asks rather than answers.
+     */
+    fun isInvoiceGuess(transcript: String, intent: SpokenIntent): Boolean {
+        if (intent != SpokenIntent.CheckDebtors) return false
+        val text = transcript.lowercase()
+        return text.contains("invoice") &&
+            !Regex("""\b(owe|owes|owed|owing|unpaid|outstanding|debt|debts|paid|pay)\b""").containsMatchIn(text)
+    }
+
     fun isConfident(kind: SpokenIntent): Boolean = when (kind) {
         SpokenIntent.LogHours,
         SpokenIntent.CheckSchedule,

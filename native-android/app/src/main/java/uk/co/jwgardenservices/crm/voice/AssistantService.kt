@@ -138,6 +138,15 @@ class AssistantService : Service() {
     /** The last real command, replayed by "same again" / "the usual". */
     private var lastCommand: String? = null
 
+    /** The last turn, for "no, I meant…": what was heard, how it was taken, and whether it changed anything. */
+    private var lastTurnHeard: String? = null
+    private var lastTurnUnderstood = "no command"
+    private var lastTurnChanged = false
+    private var awaitingCorrection = false
+
+    /** A sentence that only looked like "who owes me"; waiting for which it meant. */
+    private var pendingInvoiceChoice: String? = null
+
     /** Misunderstandings in a row, so the third "sorry?" is not the same as the first. */
     private var missesInARow = 0
 
@@ -620,6 +629,10 @@ class AssistantService : Service() {
         pendingNudge = null
         missesInARow = 0
         TtsProsody.saysQuid = false
+        lastTurnHeard = null
+        lastTurnChanged = false
+        awaitingCorrection = false
+        pendingInvoiceChoice = null
         if (!_callActive.value) {
             ringback.stop()
             _dialling.value = false
@@ -1795,10 +1808,10 @@ class AssistantService : Service() {
             // sees the normalised form: digits instead of "three and a half",
             // "£180" instead of "one hundred and eighty quid", no spoken
             // lead-ins. This is the cheapest accuracy gain in the pipeline.
-            val heard = SpeechNormalizer.normalize(text)
+            val normalised = SpeechNormalizer.normalize(text)
             correctionLead = if (
                 Regex("^(actually|sorry[, ]+i mean|i mean|make that|scratch that,)")
-                    .containsMatchIn(heard.lowercase())
+                    .containsMatchIn(normalised.lowercase())
             ) {
                 VoiceLines.pick(
                     "Ah, my mistake — ",
@@ -1810,6 +1823,32 @@ class AssistantService : Service() {
                 )
             } else {
                 null
+            }
+            // "No, I meant send it" / "that's not what I meant": undo what the
+            // misread did, note it for Settings → Testing, and do what was meant.
+            val correction = if (awaitingCorrection) {
+                awaitingCorrection = false
+                Corrections.Correction.Redo(normalised)
+            } else {
+                Corrections.parse(normalised)
+            }
+            val misread = lastTurnHeard
+            if (correction is Corrections.Correction.AskWhat && misread != null) {
+                val undone = lastTurnChanged && runCatching { actions.undoLast() }.isSuccess
+                lastTurnChanged = false
+                awaitingCorrection = true
+                say((if (undone) "Sorry — I've undone that. " else "Sorry about that. ") + "What did you mean?")
+                return@collect
+            }
+            val heard = if (correction is Corrections.Correction.Redo && misread != null) {
+                MisreadLog.add(this, misread, lastTurnUnderstood, correction.meant)
+                CrashLog.note(this, TAG, "misread: \"$misread\" as $lastTurnUnderstood; meant \"${correction.meant}\"")
+                val undone = lastTurnChanged && runCatching { actions.undoLast() }.isSuccess
+                lastTurnChanged = false
+                correctionLead = if (undone) "Sorry — undone that. " else VoiceLines.pick("Sorry — ", "Ah, my mistake — ", "Got you — ")
+                correction.meant
+            } else {
+                normalised
             }
             runningLateMinutes(heard)?.let { minutes ->
                 say(openRunningLateWhatsApp(minutes))
@@ -1845,6 +1884,31 @@ class AssistantService : Service() {
                     say("What shall I say to ${client.name}?")
                 }
                 return@collect
+            }
+            // The answer to "send their invoice, raise one, or check what they owe?".
+            pendingInvoiceChoice?.let { asked ->
+                pendingInvoiceChoice = null
+                val answer = heard.lowercase()
+                val choice = when {
+                    Regex("""\b(whatsapp|whats app)\b""").containsMatchIn(answer) -> "$asked on whatsapp"
+                    Regex("""\b(send|email|sent)\b""").containsMatchIn(answer) -> "$asked and send it"
+                    Regex("""\b(raise|new|make|create|do one)\b""").containsMatchIn(answer) -> "raise an invoice $asked"
+                    Regex("""\b(owe|owes|owing|check|debt)\b""").containsMatchIn(answer) -> null
+                    else -> ""
+                }
+                if (choice != "") {
+                    lastTurnHeard = asked
+                    val stamp = actions.undoStamp
+                    if (choice == null) {
+                        lastTurnUnderstood = SpokenIntent.CheckDebtors.wire
+                        runIntent(asked, IntentResult(SpokenIntent.CheckDebtors, "", false))
+                    } else {
+                        lastTurnUnderstood = SpokenIntent.RaiseInvoice.wire
+                        runIntent(choice, IntentResult(SpokenIntent.RaiseInvoice, "", false))
+                    }
+                    lastTurnChanged = actions.undoStamp != stamp
+                    return@collect
+                }
             }
             // The answer to a goodbye nudge ("Want me to send a reminder?").
             pendingNudge?.let { nudge ->
@@ -2051,10 +2115,22 @@ class AssistantService : Service() {
                         null
                     }
                     if (expanded != null) CrashLog.note(this@AssistantService, TAG, "follow-up: $heard -> $expanded")
+                    // "Send it" / "WhatsApp it" a few turns after an invoice came up.
+                    val topical = runCatching { actions.continueInvoiceTopic(heard) }
+                        .onFailure { CrashLog.note(this@AssistantService, TAG, "invoice topic failed: ${it.message}") }
+                        .getOrNull()
+                    if (topical != null) {
+                        sayAnswer(topical, ReplyEnding.TaskComplete)
+                        return@collect
+                    }
                     val asked = expanded ?: heard
                     lastQuestion = asked
                     lastQuestionAt = now
+                    lastTurnHeard = asked
+                    lastTurnUnderstood = "no command (chat or not understood)"
+                    val stamp = actions.undoStamp
                     answerWithWatch(asked)
+                    lastTurnChanged = actions.undoStamp != stamp
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "Kokoro playback failed", error)
@@ -2232,6 +2308,13 @@ class AssistantService : Service() {
                 TAG,
                 "intent=rules:${quick.intent.wire} in ${System.currentTimeMillis() - started}ms",
             )
+            // Only "invoice" made it a debt question: ask, don't guess.
+            if (IntentRules.isInvoiceGuess(text, quick.intent)) {
+                pendingInvoiceChoice = text
+                lastTurnUnderstood = "unsure: asked which"
+                sayAnswer("Do you want me to send their invoice, raise a new one, or check what they owe?")
+                return
+            }
             runIntent(text, quick)
             return
         }
@@ -2486,6 +2569,7 @@ class AssistantService : Service() {
 
     /** Carry out a local intent and speak its result. */
     private suspend fun runIntent(text: String, intent: IntentResult) {
+        lastTurnUnderstood = intent.intent.wire
         _thinkingStatus.value = "Looking that up…"
         if (intent.intent == SpokenIntent.Weather || intent.intent == SpokenIntent.Lookup) {
             val lookedUp = freeWeb.answer(text, intent.intent, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
