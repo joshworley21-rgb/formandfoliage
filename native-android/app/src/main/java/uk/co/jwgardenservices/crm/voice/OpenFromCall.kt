@@ -26,6 +26,10 @@ object OpenFromCall {
 
     private const val CHANNEL = "call-actions"
 
+    /** Set by the app's screen as it shows and hides: the reliable "on screen" signal. */
+    @Volatile
+    var appVisible = false
+
     fun open(context: Context, intent: Intent, title: String, text: String, id: Int): Result {
         if (onScreen(context)) {
             val started = runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -65,9 +69,11 @@ object OpenFromCall {
 
     /** The app is in front and the phone is unlocked, so a screen can open. */
     private fun onScreen(context: Context): Boolean {
+        // The process-importance check reads "foreground service" while a call
+        // runs even with the app open, so the screen's own flag decides.
         val info = ActivityManager.RunningAppProcessInfo()
         ActivityManager.getMyMemoryState(info)
-        val front = info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        val front = appVisible || info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
         val locked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
         return front && !locked
     }

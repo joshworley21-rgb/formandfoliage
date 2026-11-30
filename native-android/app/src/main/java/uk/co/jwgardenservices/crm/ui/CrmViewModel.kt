@@ -315,6 +315,16 @@ class CrmViewModel(
         withSaving { repository.updateInvoiceDraft(id, dueDate, notes) }
     }
 
+    /** "Plants £62" onto a draft: on its latest visit as materials, then rebuilt. */
+    suspend fun addToDraft(id: String, amount: Double, note: String) =
+        withSavingResult {
+            uk.co.jwgardenservices.crm.data.repository.DraftExtras.addToDraft(
+                repository,
+                id,
+                uk.co.jwgardenservices.crm.data.repository.DraftExtras.Request(amount, note),
+            ) { syncEngine.syncNow() }
+        }
+
     suspend fun rebuildInvoice(id: String): RebuildInvoiceResult = withSavingResult {
         runCatching { syncEngine.syncNow() }
         repository.rebuildInvoice(id)

@@ -539,6 +539,28 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                     }
                 }
             },
+            onAddExtra = { note, amount ->
+                scope.launch {
+                    draftError = null
+                    try {
+                        val outcome = viewModel.addToDraft(invoice.id, amount, note)
+                        editingDraft = null
+                        toast(
+                            if (outcome.rebuilt && outcome.newTotal != null) {
+                                "Added ${money(amount)} for $note — ${invoice.number} is now ${money(outcome.newTotal)}"
+                            } else {
+                                "Added to the visit — tap Rebuild when you have signal"
+                            },
+                        )
+                    } catch (error: Exception) {
+                        draftError = error.message ?: "Could not add that"
+                    }
+                }
+            },
+            onUndraft = {
+                editingDraft = null
+                deleting = invoice
+            },
             onRebuild = {
                 scope.launch {
                     draftError = null
@@ -1112,7 +1134,11 @@ private fun DraftInvoiceDialog(
     onDismiss: () -> Unit,
     onSave: (dueDate: String?, notes: String?) -> Unit,
     onRebuild: () -> Unit,
+    onAddExtra: (note: String, amount: Double) -> Unit = { _, _ -> },
+    onUndraft: () -> Unit = {},
 ) {
+    var extraNote by remember(invoice.id) { mutableStateOf("") }
+    var extraAmount by remember(invoice.id) { mutableStateOf("") }
     var dueDate by remember(invoice.id) { mutableStateOf(invoice.dueDate.orEmpty()) }
     var notes by remember(invoice.id) { mutableStateOf(invoice.notes.orEmpty()) }
 
@@ -1171,6 +1197,51 @@ private fun DraftInvoiceDialog(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Rebuild from visits")
+                }
+
+                HorizontalDivider()
+
+                Text("Add to this invoice", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Plants, skip hire, a part — it goes on as its own line.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = extraNote,
+                    onValueChange = { extraNote = it },
+                    label = { Text("What for") },
+                    placeholder = { Text("Plants") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = extraAmount,
+                    onValueChange = { extraAmount = it.filter { c -> c.isDigit() || c == '.' } },
+                    label = { Text("Amount (£)") },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val extra = extraAmount.toDoubleOrNull()?.takeIf { it > 0 }
+                Button(
+                    onClick = { if (!saving && extra != null) onAddExtra(extraNote.trim().ifBlank { "Extras" }, extra) },
+                    enabled = !saving && extra != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (extra != null) "Add ${money(extra)} to ${invoice.number}" else "Add to invoice")
+                }
+
+                HorizontalDivider()
+
+                TextButton(
+                    onClick = { if (!saving) onUndraft() },
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Back to unbilled (take this draft apart)", color = MaterialTheme.colorScheme.error)
                 }
     }
 }

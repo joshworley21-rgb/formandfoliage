@@ -784,6 +784,11 @@ class AssistantService : Service() {
                     continue
                 }
                 if (!micHeardAnything) continue
+                // Typing in the chat during a call is not silence.
+                if (now - lastTypedAt < TYPED_QUIET_MS) {
+                    lastHeardAt = now
+                    continue
+                }
                 if (now - lastHeardAt < SILENCE_PROMPT_MS) continue
                 if (silencePrompts >= SILENCE_PROMPTS.size) continue
                 val wasListening = speech.isListening()
@@ -1775,6 +1780,10 @@ class AssistantService : Service() {
     /** Typed texts waiting in the pipeline, so the collector can tell them from speech. */
     private val pendingChat = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
+    /** When the owner last typed in the chat; a call stays quiet while they type. */
+    @Volatile
+    private var lastTypedAt = 0L
+
     /** True while the sentence being handled was typed rather than spoken. */
     @Volatile
     private var chatTurn = false
@@ -1800,6 +1809,7 @@ class AssistantService : Service() {
         runCatching { startService(Intent(this, AssistantService::class.java).setAction(ACTION_CHAT_KEEPALIVE)) }
             .onFailure { CrashLog.note(this, TAG, "chat keep-alive refused: ${it.message}") }
         pendingChat.add(clean)
+        lastTypedAt = SystemClock.elapsedRealtime()
         speech.injectTranscript(clean)
     }
 
@@ -3654,6 +3664,9 @@ class AssistantService : Service() {
 
         /** How long after a barge-in "stop" or "go on" still refers to it. */
         const val BARGE_FOLLOW_UP_MS = 8_000L
+
+        /** After a typed message, no "take your time" prompts for this long. */
+        const val TYPED_QUIET_MS = 3 * 60_000L
 
         /** How long an answer waits for a filler mid-line to finish. */
         const val FILLER_FINISH_MS = 2_500L

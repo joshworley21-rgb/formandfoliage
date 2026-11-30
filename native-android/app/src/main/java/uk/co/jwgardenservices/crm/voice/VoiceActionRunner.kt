@@ -290,10 +290,12 @@ class VoiceActionRunner(
             "Okay ${VoiceLines.OWNER_NAME}, ",
             "Right then, ",
         )
+        // "Yep Josh, it's ready", not "Yep Josh, It's ready".
+        fun join(body: String) = opening + VoiceLines.continueSentence(body)
         return when (reply.firstOrNull()) {
-            TtsProsody.FAST -> "${TtsProsody.FAST}$opening${reply.substring(1)}"
-            TtsProsody.SLOW -> "${TtsProsody.SLOW}$opening${reply.substring(1)}"
-            else -> opening + reply
+            TtsProsody.FAST -> "${TtsProsody.FAST}${join(reply.substring(1))}"
+            TtsProsody.SLOW -> "${TtsProsody.SLOW}${join(reply.substring(1))}"
+            else -> join(reply)
         }
     }
 
@@ -385,6 +387,14 @@ class VoiceActionRunner(
     /** Dispatch only; [run] wraps this with the ambiguity check. */
     private suspend fun execute(transcript: String, intent: IntentResult): String? {
         val text = transcript.lowercase()
+        // "Add £62 for plants to Hazel's invoice": onto their draft. An
+        // "un-draft" in the same breath just means "change it", so the add wins.
+        uk.co.jwgardenservices.crm.data.repository.DraftExtras.parse(text)?.let { request ->
+            return addToDraft(text, request)
+        }
+        if (uk.co.jwgardenservices.crm.data.repository.DraftExtras.wantsUndraft(text)) {
+            undraft(text)?.let { return it }
+        }
         // "Send / WhatsApp / draft a message for Louisa and George's invoice":
         // their invoice is already in drafts, so offer that one, whatever the
         // sentence was classified as.
@@ -2251,6 +2261,50 @@ class VoiceActionRunner(
             .maxByOrNull { it.issueDate }
 
     suspend fun hasDraftFor(clientId: String): Boolean = latestDraft(clientId) != null
+
+    /** The client a draft request is about: named, "their", or the invoice just discussed. */
+    private suspend fun draftClient(text: String): Client? {
+        val clients = repository.observeClients().first()
+        clientFor(clients, text)?.let { return it }
+        val topicInvoice = invoiceTopic?.invoiceId ?: return null
+        val clientId = repository.observeInvoices().first().firstOrNull { it.id == topicInvoice }?.clientId ?: return null
+        return clients.firstOrNull { it.id == clientId }
+    }
+
+    private suspend fun addToDraft(
+        text: String,
+        request: uk.co.jwgardenservices.crm.data.repository.DraftExtras.Request,
+    ): String {
+        val client = draftClient(text) ?: return "Whose invoice shall I add ${money(request.amount)} for ${request.note} to?"
+        val draft = latestDraft(client.id)
+            ?: return "${client.name} has no invoice in drafts to add it to. Log it as a visit, or raise an invoice first."
+        lastMentionedClientId = client.id
+        return commit("Add ${money(request.amount)} for ${request.note} to ${client.name}'s invoice ${draft.number}") {
+            val outcome = uk.co.jwgardenservices.crm.data.repository.DraftExtras.addToDraft(repository, draft.id, request) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uk.co.jwgardenservices.crm.data.repository.ServiceLocator.syncEngine.syncNow()
+                }
+            }
+            pendingSend = PendingSend(draft.id, client.name, outcome.newTotal ?: draft.total, null)
+            if (outcome.rebuilt && outcome.newTotal != null) {
+                slow("Done — ${money(request.amount)} for ${request.note} is on ${draft.number}. It's now ${money(outcome.newTotal)}. Send it, or leave it in drafts?")
+            } else {
+                "Added ${money(request.amount)} for ${request.note} to ${client.name}'s visit. The invoice catches up when there's signal — or tap Rebuild on it."
+            }
+        }
+    }
+
+    /** "Un-draft Hazel's invoice": the draft goes, its visits are back in ready to bill. */
+    private suspend fun undraft(text: String): String? {
+        val client = draftClient(text) ?: return null
+        val draft = latestDraft(client.id) ?: return "${client.name} has no invoice in drafts."
+        val visits = repository.observeVisits().first().count { it.invoiceId == draft.id }
+        return commit("Take ${client.name}'s draft ${draft.number} apart, ${plural(visits, "visit")} back to unbilled") {
+            repository.deleteInvoice(draft.id)
+            if (invoiceTopic?.invoiceId == draft.id) invoiceTopic = null
+            "Done — ${draft.number} is gone, and ${plural(visits, "visit")} ${if (visits == 1) "is" else "are"} back in ready to bill. Change what you need, then raise it again."
+        }
+    }
 
     /**
      * "What's happening with Louisa and George?", "how are the Smiths

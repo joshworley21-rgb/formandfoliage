@@ -31,11 +31,13 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         releaseJob?.cancel()
         AppLock.onForeground()
+        uk.co.jwgardenservices.crm.voice.OpenFromCall.appVisible = true
     }
 
     override fun onStop() {
         super.onStop()
         AppLock.onBackground()
+        uk.co.jwgardenservices.crm.voice.OpenFromCall.appVisible = false
         // A long background stay with the 190-660 MB recogniser resident makes
         // this the first process Android reclaims, which cold-starts the app
         // and shows the splash again. After half a minute away, and only when

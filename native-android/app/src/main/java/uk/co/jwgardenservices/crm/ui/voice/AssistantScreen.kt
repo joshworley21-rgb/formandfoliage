@@ -272,11 +272,6 @@ fun AssistantScreen(onOpenSettings: (() -> Unit)? = null) {
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                Text(
-                    text = "Type, or tap the phone to talk",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
             IconButton(onClick = { speakReplies = !speakReplies }) {
                 Icon(

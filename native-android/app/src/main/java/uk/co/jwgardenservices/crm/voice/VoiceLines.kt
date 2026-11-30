@@ -146,6 +146,23 @@ object VoiceLines {
 
     private val TITLES = setOf("mr", "mrs", "ms", "miss", "dr")
 
+    /** Ordinary words that open replies; after "Yep Josh," they go lower case. Names stay. */
+    private val SENTENCE_OPENERS = setOf(
+        "it's", "it", "that's", "that", "there's", "there", "the", "this", "these", "those", "done", "sorted",
+        "nothing", "no", "yes", "you", "your", "you've", "you're", "we", "opened", "sent", "left", "added",
+        "all", "right", "okay", "ok", "now", "next", "today", "tomorrow", "one", "two", "draft", "in",
+    )
+
+    /** [text] carrying on after a lead-in: its first word lower-cased if it's an ordinary word. */
+    fun continueSentence(text: String): String {
+        val first = text.substringBefore(' ')
+        return if (first.lowercase().trimEnd(',', '.', '—', '-') in SENTENCE_OPENERS) {
+            text.replaceFirstChar { it.lowercase() }
+        } else {
+            text
+        }
+    }
+
     /**
      * Call a client what the owner just called them: asked about "Simon",
      * the reply says "Simon", not "Simon Price"; "Mrs Jones" for Jane Jones.
@@ -158,6 +175,8 @@ object VoiceLines {
         for (name in clientNames.sortedByDescending { it.length }) {
             val parts = name.trim().split(Regex("\\s+"))
             if (parts.size < 2 || !out.contains(name)) continue
+            // "Louisa and George" is two people: never cut it down to one of them.
+            if (Regex("""\b(and|&)\b|&""", RegexOption.IGNORE_CASE).containsMatchIn(name)) continue
             if (said.contains(" ${name.lowercase()} ")) continue
             val first = parts.first()
             val last = parts.last()
