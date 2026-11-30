@@ -542,6 +542,7 @@ internal fun CompleteJobDialog(
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun MoveJobDialog(
     job: ScheduledJob,
@@ -550,6 +551,8 @@ internal fun MoveJobDialog(
     errorMessage: String?,
     onDismiss: () -> Unit,
     onMove: (date: String, time: String) -> Unit,
+    /** A visit in a run: move every remaining visit to this day of the week. */
+    onMoveRun: ((java.time.DayOfWeek) -> Unit)? = null,
 ) {
     val starts = parseTimestamp(job.startsAt)
     val time = starts?.formatTime() ?: "09:00"
@@ -607,8 +610,6 @@ internal fun MoveJobDialog(
                     )
                 }
 
-                HorizontalDivider()
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -620,7 +621,49 @@ internal fun MoveJobDialog(
                         enabled = dateValid && !saving,
                         onClick = { onMove(date, time) },
                     ) {
-                        Text("Move")
+                        Text("Move this visit")
+                    }
+                }
+
+                if (onMoveRun != null && job.seriesId != null) {
+                    HorizontalDivider()
+                    Text("Move the whole run", style = MaterialTheme.typography.titleSmall)
+                    val current = startDay.dayOfWeek
+                    Text(
+                        text = "Every remaining visit moves to the day you pick, at its own time. " +
+                            "Visits already done stay where they are.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    var runDay by remember(job.id) { mutableStateOf<java.time.DayOfWeek?>(null) }
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        java.time.DayOfWeek.entries.forEach { d ->
+                            androidx.compose.material3.FilterChip(
+                                selected = runDay == d,
+                                enabled = !saving && d != current,
+                                onClick = { runDay = d },
+                                label = {
+                                    Text(d.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.UK))
+                                },
+                            )
+                        }
+                    }
+                    val chosen = runDay
+                    Button(
+                        enabled = chosen != null && !saving,
+                        onClick = { chosen?.let(onMoveRun) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (chosen == null) {
+                                "Pick a day for the run"
+                            } else {
+                                "Move every ${current.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)} " +
+                                    "to ${chosen.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)}"
+                            },
+                        )
                     }
                 }
     }

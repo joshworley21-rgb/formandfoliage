@@ -1021,14 +1021,14 @@ private fun NewInvoiceDialog(
 ) {
     val initialClient = remember {
         clients.firstOrNull { client ->
-            visits.any { it.clientId == client.id && !it.billed && !it.missed }
+            visits.any { it.clientId == client.id && !it.billed && it.invoiceId == null && !it.missed }
         } ?: clients.firstOrNull()
     }
     var clientId by remember { mutableStateOf(initialClient?.id.orEmpty()) }
     var selected by remember {
         mutableStateOf(
             visits
-                .filter { it.clientId == initialClient?.id && !it.billed && !it.missed }
+                .filter { it.clientId == initialClient?.id && !it.billed && it.invoiceId == null && !it.missed }
                 .map { it.id }
                 .toSet(),
         )
@@ -1039,7 +1039,7 @@ private fun NewInvoiceDialog(
     var dueDate by remember { mutableStateOf(LocalDate.now().plusDays(14).toString()) }
 
     val available = visits
-        .filter { it.clientId == clientId && !it.billed && !it.missed }
+        .filter { it.clientId == clientId && !it.billed && it.invoiceId == null && !it.missed }
         .sortedBy { it.visitDate }
     val retainerValue = retainer.toDoubleOrNull() ?: 0.0
     val subtotal = available.filter { it.id in selected }.sumOf { it.amount } + retainerValue
@@ -1062,7 +1062,7 @@ private fun NewInvoiceDialog(
                     onSelect = { client ->
                         clientId = client.id
                         selected = visits
-                            .filter { it.clientId == client.id && !it.billed && !it.missed }
+                            .filter { it.clientId == client.id && !it.billed && it.invoiceId == null && !it.missed }
                             .map { it.id }
                             .toSet()
                     },
@@ -1470,7 +1470,7 @@ internal fun ReadyToBillCard(
     }
     val groups = remember(visits) {
         visits
-            .filter { !it.billed && !it.missed }
+            .filter { !it.billed && it.invoiceId == null && !it.missed }
             .groupBy { it.clientId }
             .map { (clientId, rows) ->
                 Triple(clientId, rows.sortedBy { it.visitDate }, rows.sumOf { it.amount })

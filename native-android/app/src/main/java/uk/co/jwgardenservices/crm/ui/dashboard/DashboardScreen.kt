@@ -168,7 +168,7 @@ fun DashboardScreen(
     val outstanding = state.invoices.filter { it.status == "sent" }
         .sumOf { it.total }
     val overdue = remember(state.invoices, today) { overdueInvoices(state.invoices, today) }
-    val unbilled = state.visits.filter { !it.billed && !it.missed }
+    val unbilled = state.visits.filter { !it.billed && it.invoiceId == null && !it.missed }
     val unbilledTotal = unbilled.sumOf { it.amount }
     val reminders = remember(state.jobs, state.invoices, state.visits, today) {
         buildReminderSummary(state.jobs, state.invoices, state.visits, today)

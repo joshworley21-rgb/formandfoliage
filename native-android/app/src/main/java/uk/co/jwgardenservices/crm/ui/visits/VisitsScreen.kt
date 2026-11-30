@@ -87,7 +87,7 @@ import uk.co.jwgardenservices.crm.ui.common.StatTile
 fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val unbilled = state.visits.filter { !it.billed && !it.missed }
+    val unbilled = state.visits.filter { !it.billed && it.invoiceId == null && !it.missed }
     val clientNames = remember(state.clients) { state.clients.associate { it.id to it.name } }
 
     var creating by remember { mutableStateOf(false) }
@@ -328,7 +328,7 @@ private fun VisitCard(visit: Visit, clientName: String, onClick: () -> Unit) {
                         color = MaterialTheme.colorScheme.error,
                         container = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
                     )
-                    visit.billed -> StatusChip(
+                    visit.billed || visit.invoiceId != null -> StatusChip(
                         label = "Invoiced",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         container = MaterialTheme.colorScheme.secondary,

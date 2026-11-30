@@ -2695,7 +2695,7 @@ class VoiceActionRunner(
     private suspend fun unbilled(): String {
         val clients = repository.observeClients().first()
         val groups = repository.observeVisits().first()
-            .filter { !it.billed && !it.missed }
+            .filter { !it.billed && it.invoiceId == null && !it.missed }
             .groupBy { it.clientId }
             .map { (id, rows) -> Triple(id, rows.size, rows.sumOf { it.amount }) }
             .sortedByDescending { it.third }
@@ -2825,7 +2825,7 @@ class VoiceActionRunner(
         val invoices = repository.observeInvoices().first()
             .filter { it.status != "paid" && it.status != "draft" && it.total > 0 }
         val unbilled = repository.observeVisits().first()
-            .filter { !it.billed && !it.missed && it.amount > 0 }
+            .filter { !it.billed && it.invoiceId == null && !it.missed && it.amount > 0 }
 
         val owed = HashMap<String, Double>()
         invoices.forEach { owed.merge(it.clientId, it.total, Double::plus) }
@@ -3092,7 +3092,7 @@ class VoiceActionRunner(
             return "Chase $name first: ${money(first.total)}, $days " +
                 "${if (days == 1L) "day" else "days"} over.$rest"
         }
-        val unbilled = repository.observeVisits().first().filter { !it.billed && !it.missed }
+        val unbilled = repository.observeVisits().first().filter { !it.billed && it.invoiceId == null && !it.missed }
         if (unbilled.isNotEmpty()) {
             val total = unbilled.sumOf { it.amount }
             return "Nothing is overdue. The next move is billing ${money(total)} across " +

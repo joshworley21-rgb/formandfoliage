@@ -913,6 +913,33 @@ internal suspend fun CrmRepository.workspaceOwnerId(): String =
  * description, from visits not yet on a sent invoice, so they stop printing on
  * invoices. Runs after a sync; does nothing once they are gone.
  */
+/**
+ * Visits linked to an invoice but flagged unbilled (a stale copy saved back
+ * over the server's): flag them billed again, so they stop showing as ready
+ * to bill and can never go on a second invoice. Returns how many.
+ */
+suspend fun CrmRepository.repairInvoicedVisits(): Int {
+    val known = observeInvoices().first().map { it.id }.toSet()
+    val broken = observeVisits().first().filter { !it.billed && it.invoiceId != null && it.invoiceId in known }
+    if (broken.isEmpty()) return 0
+    database.withTransaction {
+        visits.upsertAll(broken.map { it.copy(billed = true, updatedAt = null) })
+        enqueue(
+            label = "Re-link ${broken.size} invoiced visits",
+            ops = broken.map { v ->
+                QueuedOpDto(
+                    kind = QueuedOpDto.UPDATE,
+                    table = "visits",
+                    payload = buildJsonObject { put("billed", true) },
+                    match = idMatch(v.id),
+                )
+            },
+        )
+    }
+    onQueued()
+    return broken.size
+}
+
 suspend fun CrmRepository.clearLoggingNotes(): Int {
     var cleared = 0
     for (visit in observeVisits().first()) {

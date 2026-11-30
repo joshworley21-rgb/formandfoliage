@@ -882,6 +882,33 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             clientName = clientNames[job.clientId] ?: "Client",
             saving = state.saving,
             errorMessage = saveError,
+            onMoveRun = job.seriesId?.let { seriesId ->
+                { day: java.time.DayOfWeek ->
+                    scope.launch {
+                        saveError = null
+                        try {
+                            viewModel.editSeries(
+                                uk.co.jwgardenservices.crm.data.model.SeriesEditInput(
+                                    seriesId = seriesId,
+                                    startTime = parseTimestamp(job.startsAt)?.formatTime() ?: "09:00",
+                                    frequency = null,
+                                    durationMinutes = job.durationMinutes,
+                                    notes = job.notes,
+                                    weekday = day,
+                                ),
+                            )
+                            movingJob = null
+                            android.widget.Toast.makeText(
+                                calendarContext,
+                                "Run moved to ${day.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)}s",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        } catch (error: Exception) {
+                            saveError = error.message ?: "Could not move the run"
+                        }
+                    }
+                }
+            },
             onDismiss = {
                 if (!state.saving) {
                     movingJob = null

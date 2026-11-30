@@ -445,6 +445,7 @@ class CrmViewModel(
             runCatching { repository.reconcileLocalInvoices() }
             runCatching { repository.reconcileLocalQuotes() }
             runCatching { repository.clearLoggingNotes() }
+            runCatching { repository.repairInvoicedVisits() }
         }
     }
 

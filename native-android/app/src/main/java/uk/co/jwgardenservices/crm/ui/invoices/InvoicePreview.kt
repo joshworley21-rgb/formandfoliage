@@ -47,7 +47,7 @@ object InvoicePreview {
     const val NUMBER = "PREVIEW"
 
     fun build(context: Context, client: Client, visits: List<Visit>, settings: Settings?, dueInDays: Int? = null): File {
-        val rows = visits.filter { !it.billed && !it.missed }.sortedBy { it.visitDate }
+        val rows = visits.filter { !it.billed && it.invoiceId == null && !it.missed }.sortedBy { it.visitDate }
         val lines = InvoiceLines.groupLines(
             rows.flatMap { visit ->
                 InvoiceLines.linesForVisit(

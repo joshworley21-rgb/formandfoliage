@@ -741,7 +741,9 @@ class CrmRepository(
                 draft.materialsNote.clean()
             },
             amount = if (locked) existing!!.amount else if (draft.missed) 0.0 else round2(draft.amount),
-            billed = existing?.billed ?: false,
+            // On an invoice is billed, whatever this copy's flag says: a stale
+            // "false" saved back would let the visit be invoiced twice.
+            billed = existing?.billed == true || existing?.invoiceId != null,
             invoiceId = existing?.invoiceId,
             missed = if (locked) existing!!.missed else draft.missed,
             createdAt = existing?.createdAt,
@@ -968,24 +970,29 @@ class CrmRepository(
         val editable = editableVisits(domainJobs, Instant.now())
         if (editable.isEmpty()) error("Nothing left to move in this run")
 
-        val retimed = retimedVisits(
-            visits = editable,
-            startTime = input.startTime,
-            // Ignored when not respacing; the first visit's own day is kept.
-            frequency = input.frequency ?: Frequency.WEEKLY,
-            respace = input.frequency != null,
-        )
-
         val byId = rows.associateBy { it.id }
         val duration = input.durationMinutes.coerceIn(15, 24 * 60)
         val notes = input.notes.clean()
-        val updated = retimed.mapNotNull { visit ->
-            byId[visit.id]?.copy(
-                startsAt = visit.startsAt.toString(),
-                durationMinutes = duration,
-                notes = notes,
-                updatedAt = null,
+        val updated = if (input.weekday != null) {
+            // The whole run to another day: only the dates move.
+            uk.co.jwgardenservices.crm.domain.shiftedToWeekday(editable, input.weekday, java.time.LocalDate.now())
+                .mapNotNull { visit -> byId[visit.id]?.copy(startsAt = visit.startsAt.toString(), updatedAt = null) }
+        } else {
+            val retimed = retimedVisits(
+                visits = editable,
+                startTime = input.startTime,
+                // Ignored when not respacing; the first visit's own day is kept.
+                frequency = input.frequency ?: Frequency.WEEKLY,
+                respace = input.frequency != null,
             )
+            retimed.mapNotNull { visit ->
+                byId[visit.id]?.copy(
+                    startsAt = visit.startsAt.toString(),
+                    durationMinutes = duration,
+                    notes = notes,
+                    updatedAt = null,
+                )
+            }
         }
         if (updated.isEmpty()) error("Nothing left to move in this run")
 
@@ -1002,7 +1009,8 @@ class CrmRepository(
                     match = idMatch(row.id),
                 )
             }.toMutableList()
-            ops += QueuedOpDto(
+            // A day move leaves the run's own time, length and notes as they are.
+            if (input.weekday == null) ops += QueuedOpDto(
                 kind = QueuedOpDto.UPDATE,
                 table = "job_series",
                 payload = buildJsonObject {

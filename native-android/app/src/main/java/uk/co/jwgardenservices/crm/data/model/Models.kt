@@ -391,6 +391,11 @@ data class SeriesEditInput(
     val frequency: Frequency?,
     val durationMinutes: Int,
     val notes: String?,
+    /**
+     * Move the whole run to this day of the week, each visit keeping its own
+     * time, length and notes (the other fields are then not applied).
+     */
+    val weekday: java.time.DayOfWeek? = null,
 )
 
 @Serializable

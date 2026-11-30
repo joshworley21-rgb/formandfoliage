@@ -68,14 +68,18 @@ Deno.serve(
       const { data: rows, error } = await supabase
         .from("visits")
         .select(
-          "id, visit_date, hours, description, materials_cost, materials_note, amount, billed, missed",
+          "id, visit_date, hours, description, materials_cost, materials_note, amount, billed, missed, invoice_id",
         )
         .in("id", data.visitIds)
         .eq("client_id", data.clientId);
       if (error) throw error;
       // Missed visits are refused here too, not just hidden in the picker:
       // the app is not the only thing that can call this.
-      visits = ((rows ?? []) as VisitRow[]).filter((v) => !v.billed && !v.missed);
+      // A visit already on an invoice is refused even if its billed flag was
+      // lost: it must never go on two invoices.
+      visits = ((rows ?? []) as (VisitRow & { invoice_id: string | null })[]).filter(
+        (v) => !v.billed && !v.missed && !v.invoice_id,
+      );
     }
 
     if (visits.length === 0 && data.retainerAmount <= 0) {
