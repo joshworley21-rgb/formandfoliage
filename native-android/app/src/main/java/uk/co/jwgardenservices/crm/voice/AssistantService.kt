@@ -1277,7 +1277,7 @@ class AssistantService : Service() {
         val base64 = withContext(Dispatchers.IO) {
             Base64.encodeToString(pdf.readBytes(), Base64.NO_WRAP)
         }
-        val result = repository.sendInvoice(invoiceId, base64, message = message)
+        val result = repository.sendInvoice(invoiceId, base64, message = message ?: usualInvoiceMessage(invoice, client))
         if (result.sent) {
             // Sent money cannot be un-sent; the card row stays, undoless.
             CallLedger.record("Invoice emailed to ${result.to ?: client.name}")
@@ -1286,6 +1286,16 @@ class AssistantService : Service() {
             result.reason ?: "Email isn't set up yet, so it's still in drafts."
         }
     }.getOrElse { "I couldn't send it: ${it.message ?: "unknown error"}." }
+
+    /** "Hi [name] … my invoice for [months] … Thanks Josh.", as on the app's Send screen. */
+    private suspend fun usualInvoiceMessage(
+        invoice: uk.co.jwgardenservices.crm.data.model.Invoice,
+        client: uk.co.jwgardenservices.crm.data.model.Client,
+    ): String {
+        val dates = ServiceLocator.crmRepository.observeVisits().first().filter { it.invoiceId == invoice.id }
+            .mapNotNull { uk.co.jwgardenservices.crm.domain.parseDate(it.visitDate) }
+        return uk.co.jwgardenservices.crm.domain.InvoiceMessage.forClient(client, dates, VoiceLines.OWNER_NAME)
+    }
 
     /** Share the invoice PDF plus drafted message through WhatsApp. */
     private suspend fun shareInvoiceWhatsAppByVoice(
@@ -1306,10 +1316,7 @@ class AssistantService : Service() {
                 repository.getSettings(),
             )
         }
-        val text = message?.takeIf { it.isNotBlank() } ?: run {
-            "Hi ${client.name.substringBefore(' ')}, here's invoice ${invoice.number} " +
-                "for ${money(invoice.total)}. Thanks, ${VoiceLines.OWNER_NAME}."
-        }
+        val text = message?.takeIf { it.isNotBlank() } ?: usualInvoiceMessage(invoice, client)
         // From a call the app is in the background, where Android silently
         // refuses to open WhatsApp: a notification does it on one tap.
         val result = withContext(Dispatchers.Main) {

@@ -301,9 +301,10 @@ class CrmViewModel(
     suspend fun sendInvoice(
         invoiceId: String,
         pdfBase64: String,
+        message: String? = null,
     ): SendInvoiceResult = withSavingResult {
         runCatching { syncEngine.syncNow() }
-        repository.sendInvoice(invoiceId, pdfBase64)
+        repository.sendInvoice(invoiceId, pdfBase64, message = message)
     }
 
     suspend fun markInvoicePaid(id: String) {

@@ -39,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import uk.co.jwgardenservices.crm.domain.InvoiceMessage
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -418,6 +419,11 @@ private fun ClientEditorDialog(
         mutableStateOf(existing?.fixedPrice?.let { if (it == 0.0) "" else it.toString() } ?: "")
     }
     var reminders by remember(existing?.id) { mutableStateOf(existing?.paymentReminders ?: false) }
+    // "Hi …" in invoice messages: follows the name until it is edited by hand.
+    var greeting by remember(existing?.id) {
+        mutableStateOf(existing?.greetingName?.takeIf { it.isNotBlank() } ?: InvoiceMessage.suggestedGreeting(existing?.name.orEmpty()))
+    }
+    var greetingEdited by remember(existing?.id) { mutableStateOf(!existing?.greetingName.isNullOrBlank()) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     val valid = name.isNotBlank()
@@ -427,8 +433,22 @@ private fun ClientEditorDialog(
 
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = {
+                        name = it
+                        if (!greetingEdited) greeting = InvoiceMessage.suggestedGreeting(it)
+                    },
                     label = { Text("Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = greeting,
+                    onValueChange = {
+                        greeting = it
+                        greetingEdited = true
+                    },
+                    label = { Text("Name in messages") },
+                    supportingText = { Text("Invoice messages start \"Hi ${greeting.ifBlank { "…" }}\"") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -557,6 +577,11 @@ private fun ClientEditorDialog(
                                     hourlyRate = hourlyRate.toDoubleOrNull() ?: 0.0,
                                     fixedPrice = fixedPrice.toDoubleOrNull() ?: 0.0,
                                     paymentReminders = reminders,
+                                    // Only stored when it differs from what the name gives,
+                                    // so a renamed client's greeting still follows the name.
+                                    greetingName = greeting.trim().takeIf {
+                                        it.isNotEmpty() && it != InvoiceMessage.suggestedGreeting(name)
+                                    },
                                 ),
                                 aliases,
                                 visitNote,

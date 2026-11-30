@@ -161,7 +161,21 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
         }
     }
 
-    fun shareViaWhatsApp(invoice: Invoice) {
+    // The usual message for an invoice: "Hi [name] … my invoice for [months] … Thanks Josh."
+    val ownerName by uk.co.jwgardenservices.crm.voice.AssistantPreferences.ownerNameFlow(context)
+        .collectAsStateWithLifecycle(initialValue = "")
+    fun defaultMessage(invoice: Invoice): String {
+        val client = state.clients.find { it.id == invoice.clientId } ?: return ""
+        val dates = state.visits.filter { it.invoiceId == invoice.id }.mapNotNull { parseDate(it.visitDate) }
+            .ifEmpty { listOfNotNull(parseDate(invoice.periodStart), parseDate(invoice.periodEnd)) }
+            .ifEmpty { listOfNotNull(parseDate(invoice.issueDate)) }
+        val owner = ownerName.trim().ifBlank { uk.co.jwgardenservices.crm.voice.VoiceLines.OWNER_NAME }
+        return uk.co.jwgardenservices.crm.domain.InvoiceMessage.forClient(client, dates, owner)
+    }
+    // Send / WhatsApp open the message first, to read and edit before it goes.
+    var composing by remember { mutableStateOf<Invoice?>(null) }
+
+    fun shareViaWhatsApp(invoice: Invoice, message: String? = null) {
         scope.launch {
             busyId = invoice.id
             try {
@@ -171,13 +185,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 val file = withContext(Dispatchers.IO) {
                     InvoicePdf.build(context, invoice, client, items, state.settings)
                 }
-                val due = invoice.dueDate?.let { parseDate(it)?.formatDayMonth() }
-                val message = buildString {
-                    append("Hi ${client.name}, here's invoice ${invoice.number} for ${money(invoice.total)}")
-                    if (due != null) append(" — due $due")
-                    append(". Thanks!")
-                }
-                PdfSharing.shareViaWhatsApp(context, file, message)
+                PdfSharing.shareViaWhatsApp(context, file, message ?: defaultMessage(invoice))
             } catch (error: Exception) {
                 toast(error.message ?: "Could not build the PDF")
             } finally {
@@ -186,12 +194,12 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
         }
     }
 
-    fun send(invoice: Invoice) {
+    fun send(invoice: Invoice, message: String? = null) {
         // No signal: queue it, and it emails itself when the phone is back online.
         if (!invoice.id.startsWith("local-") &&
             !uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.online(context)
         ) {
-            uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id)
+            uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id, message ?: defaultMessage(invoice))
             toast("No signal: ${invoice.number} will send itself when you're back online")
             return
         }
@@ -207,7 +215,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 val base64 = withContext(Dispatchers.IO) {
                     Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
                 }
-                val result = viewModel.sendInvoice(invoice.id, base64)
+                val result = viewModel.sendInvoice(invoice.id, base64, message ?: defaultMessage(invoice))
                 if (result.sent) {
                     confirmTap()
                     toast("Invoice emailed to ${result.to ?: "the client"}")
@@ -216,7 +224,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 }
             } catch (error: java.io.IOException) {
                 // The connection dropped mid-send: try again by itself later.
-                uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id)
+                uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id, message ?: defaultMessage(invoice))
                 toast("Signal dropped: ${invoice.number} will send itself when you're back online")
             } catch (error: Exception) {
                 toast(error.message ?: "Could not send the invoice")
@@ -232,6 +240,28 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
         sendQueue = rest
         previewing = null
         if (rest.isEmpty()) toast("That's all the drafts") else previewPdf(rest.first())
+    }
+
+    composing?.let { invoice ->
+        val client = state.clients.find { it.id == invoice.clientId }
+        if (client == null) {
+            composing = null
+        } else {
+            SendInvoiceDialog(
+                invoice = invoice,
+                client = client,
+                defaultMessage = defaultMessage(invoice),
+                onDismiss = { composing = null },
+                onEmail = { message ->
+                    composing = null
+                    send(invoice, message)
+                },
+                onWhatsApp = { message ->
+                    composing = null
+                    shareViaWhatsApp(invoice, message)
+                },
+            )
+        }
     }
 
     previewing?.let { (invoice, pages) ->
@@ -250,8 +280,13 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
             onDismiss = { if (queued) nextInQueue() else previewing = null },
             onConfirm = if (invoice.status == "draft") {
                 {
-                    send(invoice)
-                    if (queued) nextInQueue() else previewing = null
+                    if (queued) {
+                        send(invoice)
+                        nextInQueue()
+                    } else {
+                        previewing = null
+                        composing = invoice
+                    }
                 }
             } else {
                 null
@@ -413,8 +448,8 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 },
                 onPdf = { sharePdf(invoice) },
                 onPreview = { previewPdf(invoice) },
-                onWhatsApp = { shareViaWhatsApp(invoice) },
-                onSend = { send(invoice) },
+                onWhatsApp = { composing = invoice },
+                onSend = { composing = invoice },
                 onPaid = { markPaid(invoice) },
                 onEdit = {
                     draftError = null

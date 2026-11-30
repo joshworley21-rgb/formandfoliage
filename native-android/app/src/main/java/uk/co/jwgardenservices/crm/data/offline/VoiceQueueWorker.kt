@@ -87,6 +87,7 @@ class VoiceQueueWorker(
                 hourlyRate = client.hourlyRate,
                 fixedPrice = client.fixedPrice,
                 paymentReminders = client.paymentReminders,
+                greetingName = client.greetingName,
             ),
         )
     }

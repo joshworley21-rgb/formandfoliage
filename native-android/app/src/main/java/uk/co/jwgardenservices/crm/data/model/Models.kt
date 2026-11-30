@@ -32,6 +32,8 @@ data class Client(
     @SerialName("fixed_price") val fixedPrice: Double = 0.0,
     val active: Boolean = true,
     @SerialName("payment_reminders") val paymentReminders: Boolean = false,
+    /** How messages greet them ("Louisa and George"); null = worked out from [name]. */
+    @SerialName("greeting_name") val greetingName: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
 )
@@ -197,6 +199,7 @@ data class ClientDraft(
     val hourlyRate: Double = 0.0,
     val fixedPrice: Double = 0.0,
     val paymentReminders: Boolean = false,
+    val greetingName: String? = null,
 )
 
 /** The writable part of a visit, as the visit editor collects it. */

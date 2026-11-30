@@ -1,0 +1,89 @@
+package uk.co.jwgardenservices.crm.ui.invoices
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Chat
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import uk.co.jwgardenservices.crm.data.model.Client
+import uk.co.jwgardenservices.crm.data.model.Invoice
+import uk.co.jwgardenservices.crm.domain.money
+import uk.co.jwgardenservices.crm.ui.common.DialogTitle
+import uk.co.jwgardenservices.crm.ui.common.JwDialog
+
+/**
+ * The message that goes with the invoice, shown before anything is sent:
+ * edit it, then send it by email or WhatsApp. The PDF goes with either.
+ */
+@Composable
+fun SendInvoiceDialog(
+    invoice: Invoice,
+    client: Client,
+    defaultMessage: String,
+    onDismiss: () -> Unit,
+    onEmail: (String) -> Unit,
+    onWhatsApp: (String) -> Unit,
+) {
+    var message by remember(invoice.id, defaultMessage) { mutableStateOf(defaultMessage) }
+    val hasEmail = !client.email.isNullOrBlank()
+
+    JwDialog(onDismissRequest = onDismiss) {
+        DialogTitle(
+            title = "Send ${invoice.number}",
+            description = "${client.name} · ${money(invoice.total)}. The invoice PDF is attached either way.",
+        )
+        OutlinedTextField(
+            value = message,
+            onValueChange = { message = it },
+            label = { Text("Message") },
+            minLines = 7,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (message != defaultMessage) {
+            TextButton(onClick = { message = defaultMessage }) {
+                Icon(Icons.Outlined.Restore, contentDescription = null)
+                Text("  Back to the usual message")
+            }
+        }
+        Text(
+            text = if (hasEmail) "Email goes to ${client.email}." else "No email address for ${client.name} — add one on their details to email it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { onWhatsApp(message.trim()) },
+                enabled = message.isNotBlank(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Outlined.Chat, contentDescription = null)
+                Text("  WhatsApp", maxLines = 1)
+            }
+            Button(
+                onClick = { onEmail(message.trim()) },
+                enabled = hasEmail && message.isNotBlank(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null)
+                Text("  Email", maxLines = 1)
+            }
+        }
+        TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+    }
+}

@@ -414,6 +414,7 @@ class CrmRepository(
             hourlyRate = draft.hourlyRate,
             fixedPrice = draft.fixedPrice,
             paymentReminders = draft.paymentReminders,
+            greetingName = draft.greetingName.clean(),
             updatedAt = null,
         )
         database.withTransaction {
@@ -1127,6 +1128,7 @@ class CrmRepository(
         hourlyRate = hourlyRate,
         fixedPrice = fixedPrice,
         paymentReminders = paymentReminders,
+        greetingName = greetingName.clean(),
     )
 
     internal fun idMatch(id: String) = buildJsonObject { put("id", id) }

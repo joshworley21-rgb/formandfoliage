@@ -1741,6 +1741,7 @@ class VoiceActionRunner(
                 hourlyRate = client.hourlyRate,
                 fixedPrice = client.fixedPrice,
                 paymentReminders = client.paymentReminders,
+                greetingName = client.greetingName,
             )
             repository.updateClient(
                 client,
@@ -2000,6 +2001,7 @@ class VoiceActionRunner(
         hourlyRate = client.hourlyRate,
         fixedPrice = client.fixedPrice,
         paymentReminders = client.paymentReminders,
+                greetingName = client.greetingName,
     )
 
     /**
@@ -2212,25 +2214,14 @@ class VoiceActionRunner(
 
         val visitsText = if (visits.size == 1) "one visit" else "${visits.size} visits"
         val totalValue = if (made.total > 0.0) made.total else expected
-        val lowerText = text.lowercase()
-        val wantsMessage = lowerText.contains("message") || lowerText.contains("email") ||
-            lowerText.contains("drop them a line") || lowerText.contains("write to them")
-        val drafted = if (wantsMessage) {
-            draftInvoiceMessage(client, visits.size, totalValue)
-        } else {
-            null
-        }
+        // The usual message ("Hi … my invoice for November …") goes with it
+        // whichever way it is sent; it is not read out, it is the one in the app.
+        val drafted = draftInvoiceMessage(client, visits.mapNotNull { parseDate(it.visitDate) })
         pendingSend = PendingSend(made.invoiceId, client.name, totalValue, drafted)
         CallLedger.record("Draft invoice for ${client.name}, ${money(totalValue)}") {
             runCatching { repository.deleteInvoice(made.invoiceId) }
             pendingSend = null
             "That draft invoice is gone."
-        }
-        if (drafted != null) {
-            return slow(
-                "Draft invoice for ${client.name} — $visitsText, ${money(totalValue)}. " +
-                    "Message: \"$drafted\". Send it, or leave it in drafts?",
-            )
         }
         return slow(
             VoiceLines.pick(
@@ -2325,11 +2316,11 @@ class VoiceActionRunner(
         alreadyThere: Boolean,
     ): String {
         lastMentionedClientId = client.id
-        val visits = repository.observeVisits().first().count { it.invoiceId == draft.id }.coerceAtLeast(1)
+        val dates = repository.observeVisits().first().filter { it.invoiceId == draft.id }
+            .mapNotNull { parseDate(it.visitDate) }
+            .ifEmpty { listOfNotNull(parseDate(draft.periodStart), parseDate(draft.periodEnd)) }
         val lower = text.lowercase()
-        val wantsMessage = lower.contains("message") || lower.contains("whatsapp") || lower.contains("whats app") ||
-            lower.contains("what's app") || lower.contains("email")
-        val drafted = if (wantsMessage) draftInvoiceMessage(client, visits, draft.total) else null
+        val drafted = draftInvoiceMessage(client, dates)
         if (lower.contains("whatsapp") || lower.contains("whats app") || lower.contains("what's app")) {
             val share = shareWhatsApp ?: return "Open ${client.name}'s draft invoice to share it on WhatsApp."
             return share(draft.id, drafted)
@@ -2340,22 +2331,12 @@ class VoiceActionRunner(
         } else {
             "${client.name}'s invoice ${draft.number} is in drafts, not sent yet — ${money(draft.total)}."
         }
-        val message = drafted?.let { " Message: \"$it\"." }.orEmpty()
-        return slow("$lead$message Send it by email, on WhatsApp, or leave it?")
+        return slow("$lead Send it with your usual message by email, on WhatsApp, or leave it?")
     }
 
-    private suspend fun draftInvoiceMessage(
-        client: Client,
-        visits: Int,
-        total: Double,
-    ): String {
-        // Personal sign-off from Josh, not the app/business branding. The
-        // formal invoice PDF still carries the business name.
-        val firstName = client.name.substringBefore(' ').ifBlank { client.name }
-        val work = if (visits == 1) "last week's visit" else "the last $visits visits"
-        return "Hi $firstName, here's the invoice for $work — ${money(total)} in total. " +
-            "Give me a shout if anything needs checking. Thanks, ${VoiceLines.OWNER_NAME}."
-    }
+    /** The same message the app's Send screen starts with, for the months the work was in. */
+    private fun draftInvoiceMessage(client: Client, visitDates: List<LocalDate>): String =
+        uk.co.jwgardenservices.crm.domain.InvoiceMessage.forClient(client, visitDates, VoiceLines.OWNER_NAME)
 
     /**
      * "Raise invoices for all the unbilled work" — one draft per client. A
@@ -2485,6 +2466,7 @@ class VoiceActionRunner(
                     hourlyRate = rate,
                     fixedPrice = client.fixedPrice,
                     paymentReminders = client.paymentReminders,
+                greetingName = client.greetingName,
                 ),
             )
             val line = repriced(last, last.materials, null)
