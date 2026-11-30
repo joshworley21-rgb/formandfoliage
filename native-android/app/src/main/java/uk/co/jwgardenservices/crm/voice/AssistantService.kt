@@ -1136,10 +1136,16 @@ class AssistantService : Service() {
         // The answer is ready: stop any pending filler before the short
         // listening beat, so a fast turn never says "let me check" after it
         // has already answered.
+        // Let a filler already being said finish its line (a person does not
+        // stop mid-word), but start no new one; only a long clip is cut.
         thinkingMask?.let { mask ->
             if (mask.isActive) {
-                mask.cancel()
-                speaker.stopPlayback()
+                _thinking.value = false
+                val finished = withTimeoutOrNull(FILLER_FINISH_MS) { mask.join() } != null
+                if (!finished) {
+                    mask.cancel()
+                    speaker.stopPlayback()
+                }
             }
         }
         thinkingMask = null
@@ -1304,10 +1310,23 @@ class AssistantService : Service() {
             "Hi ${client.name.substringBefore(' ')}, here's invoice ${invoice.number} " +
                 "for ${money(invoice.total)}. Thanks, ${VoiceLines.OWNER_NAME}."
         }
-        withContext(Dispatchers.Main) {
-            PdfSharing.shareViaWhatsApp(this@AssistantService, pdf, text)
+        // From a call the app is in the background, where Android silently
+        // refuses to open WhatsApp: a notification does it on one tap.
+        val result = withContext(Dispatchers.Main) {
+            OpenFromCall.open(
+                this@AssistantService,
+                PdfSharing.whatsAppIntent(this@AssistantService, pdf, text),
+                "Send ${client.name}'s invoice on WhatsApp",
+                "Tap to open WhatsApp with invoice ${invoice.number} and your message ready. Pick ${client.name}'s chat and send.",
+                WHATSAPP_NOTIFICATION_ID,
+            )
         }
-        "Opened WhatsApp — choose ${client.name}'s chat and send."
+        CrashLog.note(this@AssistantService, TAG, "invoice WhatsApp: $result")
+        if (result == OpenFromCall.Result.Opened) {
+            "Opened WhatsApp — choose ${client.name}'s chat and send."
+        } else {
+            OpenFromCall.spoken(result, "for ${client.name}")
+        }
     }.getOrElse { "I couldn't open WhatsApp: ${it.message ?: "unknown error"}." }
 
     /** Close the microphone but keep the service (and the loaded model) alive. */
@@ -1860,12 +1879,17 @@ class AssistantService : Service() {
                     say("Cancelled that message.")
                     return@collect
                 }
-                val opened = Messaging.whatsapp(this, client.phone.orEmpty(), text.trim())
+                val intent = Messaging.whatsappIntent(client.phone.orEmpty(), text.trim())
                 say(
-                    if (opened) {
-                        "Opened WhatsApp for ${client.name} — tap send."
-                    } else {
+                    if (intent == null) {
                         "I don't have a mobile number for ${client.name}, so I couldn't open WhatsApp."
+                    } else {
+                        val result = OpenFromCall.open(
+                            this, intent, "WhatsApp ${client.name}", "Tap to open your message to ${client.name}, ready to send.",
+                            WHATSAPP_NOTIFICATION_ID,
+                        )
+                        CrashLog.note(this, TAG, "message WhatsApp: $result")
+                        OpenFromCall.spoken(result, "for ${client.name}")
                     },
                 )
                 return@collect
@@ -2195,7 +2219,9 @@ class AssistantService : Service() {
                             "Still looking that up — nearly there."
                         }
                         CrashLog.note(this@AssistantService, TAG, "turn slow at ${elapsed}ms: $line")
-                        speakStatus(line)
+                        // The fillers already say it is working; a status
+                        // line on top of them only talks over them.
+                        if (thinkingMask?.isActive != true) speakStatus(line)
                     }
                     TurnWatch.Step.GiveUp -> {
                         CrashLog.note(this@AssistantService, TAG, "turn gave up at ${elapsed}ms")
@@ -3046,12 +3072,13 @@ class AssistantService : Service() {
         val firstName = client.name.substringBefore(' ')
         val message = "Hi $firstName, running about $minutes minutes late — see you shortly. " +
             "Thanks, ${VoiceLines.OWNER_NAME}."
-        val opened = Messaging.whatsapp(this, phone, message)
-        if (opened) {
-            "Opened WhatsApp for ${client.name} — tap send."
-        } else {
-            "I couldn't open WhatsApp for ${client.name}."
-        }
+        val intent = Messaging.whatsappIntent(phone, message)
+            ?: return@runCatching "I couldn't open WhatsApp for ${client.name}."
+        val result = OpenFromCall.open(
+            this, intent, "Running late: WhatsApp ${client.name}", "Tap to send: \"$message\"", WHATSAPP_NOTIFICATION_ID,
+        )
+        CrashLog.note(this, TAG, "running-late WhatsApp: $result")
+        OpenFromCall.spoken(result, "for ${client.name}")
     }.getOrElse { "I couldn't open that message: ${it.message ?: "unknown error"}." }
 
     /** "Message Louisa on WhatsApp" -> Louisa; null for "send it on WhatsApp". */
@@ -3594,6 +3621,12 @@ class AssistantService : Service() {
 
         /** How long after a barge-in "stop" or "go on" still refers to it. */
         const val BARGE_FOLLOW_UP_MS = 8_000L
+
+        /** How long an answer waits for a filler mid-line to finish. */
+        const val FILLER_FINISH_MS = 2_500L
+
+        /** One "ready to send" notification at a time; a newer one replaces it. */
+        const val WHATSAPP_NOTIFICATION_ID = 4210
 
         /** How long "and tomorrow?" can still lean on the last question. */
         const val FOLLOW_UP_WINDOW_MS = 3 * 60_000L

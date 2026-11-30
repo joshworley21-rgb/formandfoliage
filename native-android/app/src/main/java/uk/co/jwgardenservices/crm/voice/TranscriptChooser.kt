@@ -20,10 +20,36 @@ object TranscriptChooser {
     ): String {
         val live = streaming.trim()
         val whole = offline.trim()
-        if (live.isEmpty()) return whole
+        // The live recogniser heard nothing: the audio was most likely not
+        // speech, and Whisper is known to invent text on silence and noise
+        // ("Thank you.", "Okay.", "The The The…"). Only a real command counts.
+        if (live.isEmpty()) return if (plausibleAlone(whole, clientNames, today)) whole else ""
         if (whole.isEmpty()) return live
         if (live.equals(whole, ignoreCase = true)) return live
         return if (score(whole, clientNames, today) > score(live, clientNames, today)) whole else live
+    }
+
+    /** Whisper's stock inventions on silence, background talk and road noise. */
+    private val INVENTED = setOf(
+        "thank you", "thanks", "thank you very much", "thanks for watching", "thank you for watching",
+        "okay", "ok", "you", "bye", "bye bye", "yeah", "so", "oh", "hmm", "right", "the", "i", "uh", "um",
+        "please subscribe", "subtitles by the amara org community", "music", "applause",
+    )
+
+    /**
+     * Whether an offline-only transcript (the streaming recogniser heard
+     * nothing) is worth acting on: not a stock invention, not a stutter loop,
+     * and a recognisable command rather than a stray sentence.
+     */
+    fun plausibleAlone(text: String, clientNames: List<String>, today: LocalDate = LocalDate.now()): Boolean {
+        val plain = text.lowercase().replace(Regex("[^a-z' ]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (plain.isEmpty() || plain in INVENTED) return false
+        val words = plain.split(' ')
+        // "The The The …": one word over and over.
+        if (words.size >= 3 && words.toSet().size <= 2) return false
+        if (words.zipWithNext().count { (a, b) -> a == b } >= 2) return false
+        val intent = IntentRules.classify(text).intent
+        return intent != SpokenIntent.Other || score(text, clientNames, today) >= 3
     }
 
     fun score(text: String, clientNames: List<String>, today: LocalDate = LocalDate.now()): Int {

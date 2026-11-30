@@ -1355,7 +1355,11 @@ class SherpaSpeechService(private val context: Context) : AutoCloseable {
                         context,
                         TAG,
                         "endpoint: nemotron=${text.take(120)} offline=${refined.take(120)} " +
-                            "chosen=${if (finalText == heard.trim()) "streaming" else "offline"}",
+                            "chosen=${when {
+                                finalText.isEmpty() && refined.isNotBlank() -> "none (offline-only text looked invented)"
+                                finalText == heard.trim() -> "streaming"
+                                else -> "offline"
+                            }}",
                     )
                     if (captureWanted) {
                         CallAudio.save(

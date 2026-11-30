@@ -45,6 +45,16 @@ object PdfSharing {
      * shared from the Files app. Falls back to the generic chooser when
      * neither WhatsApp variant is installed.
      */
+    /** The share into WhatsApp (or Business), or the chooser when neither is installed. */
+    fun whatsAppIntent(context: Context, file: File, message: String): Intent {
+        for (target in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            val direct = pdfIntent(context, file, message).apply { setPackage(target) }
+            if (direct.resolveActivity(context.packageManager) != null) return direct
+        }
+        return Intent.createChooser(pdfIntent(context, file, message), "Share invoice via WhatsApp")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
     fun shareViaWhatsApp(context: Context, file: File, message: String) {
         for (target in listOf("com.whatsapp", "com.whatsapp.w4b")) {
             try {

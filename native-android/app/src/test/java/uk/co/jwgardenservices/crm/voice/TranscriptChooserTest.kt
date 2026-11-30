@@ -13,7 +13,10 @@ class TranscriptChooserTest {
 
     @Test
     fun `an empty transcript yields to the other one`() {
-        assertEquals("At least I had those things.", choose("", "At least I had those things."))
+        // Offline-only text counts when it is a command the streaming side
+        // missed; a stray sentence on silence is Whisper inventing (30 Nov).
+        assertEquals("Log three hours at the Smiths", choose("", "Log three hours at the Smiths"))
+        assertEquals("", choose("", "At least I had those things."))
         assertEquals("Mark a visit Tuesday, Tuesday", choose("Mark a visit Tuesday, Tuesday", ""))
         assertEquals("", choose("", ""))
     }
