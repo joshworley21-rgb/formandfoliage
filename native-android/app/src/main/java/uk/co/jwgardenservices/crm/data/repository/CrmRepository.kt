@@ -174,7 +174,11 @@ class CrmRepository(
         val uid = userId()
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
-        val from = today.minusDays(30).atStartOfDay(zone).toInstant()
+        // Back to the start of the tax year (or 30 days, if that is earlier):
+        // a run booked from a past date — 18 September — must show its earlier
+        // visits too, not just the ones from last month on.
+        val taxYearStart = uk.co.jwgardenservices.crm.domain.ukTaxYearContaining(today).start
+        val from = minOf(today.minusDays(30), taxYearStart).atStartOfDay(zone).toInstant()
         // A year ahead: enough to cover a repeating run being retimed, while
         // still bounded.
         val to = today.plusDays(365).atStartOfDay(zone).toInstant()
