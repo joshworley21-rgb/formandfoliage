@@ -2583,6 +2583,11 @@ class AssistantService : Service() {
             !lowBattery &&
             looksLikeQuestion(text)
         ) {
+            // A question to the assistant ("have you changed it?") is not for the web.
+            statusReply(text)?.let {
+                sayAnswer(it)
+                return
+            }
             // A question naming a client is about the client, not the web.
             runCatching { actions.clientSummary(text) }.getOrNull()?.let { summary ->
                 lastTurnUnderstood = "client summary"
@@ -2641,7 +2646,20 @@ class AssistantService : Service() {
         }
 
     /** Carry out a local intent and speak its result. */
+    /** "Have you changed it?", "is it done?": what was actually done, or what is waiting. */
+    private fun statusReply(text: String): String? {
+        if (!ChatClaims.asksIfDone(text)) return null
+        actions.pendingChange()?.let { return "Not yet — I'm waiting for a yes: $it. Shall I go ahead?" }
+        val last = AssistantMemory.lastChange
+        val fresh = System.currentTimeMillis() - AssistantMemory.lastChangeAt < 30 * 60_000L
+        return if (last != null && fresh) "Yes — that's done: $last." else "I haven't changed anything just now. What would you like changing?"
+    }
+
     private suspend fun runIntent(text: String, intent: IntentResult) {
+        statusReply(text)?.let {
+            sayAnswer(it)
+            return
+        }
         lastTurnUnderstood = intent.intent.wire
         _thinkingStatus.value = "Looking that up…"
         // "What's happening with Louisa and George?" is about a client, not
@@ -2973,8 +2991,14 @@ class AssistantService : Service() {
                 CrashLog.note(this@AssistantService, TAG, "smart chat failed: ${error.message}")
             }
         }
-        val reply = ChatBrain.tidy(raw.toString())
+        var reply = ChatBrain.tidy(raw.toString())
         if (reply.isBlank()) return false
+        // The chat model can only talk; it cannot change anything. If it says
+        // it has (or will), that is untrue: say so plainly instead.
+        if (ChatClaims.claimsAction(reply)) {
+            CrashLog.note(this, TAG, "smart reply claimed an action; replaced: ${reply.take(120)}")
+            reply = ChatClaims.HONEST
+        }
         CrashLog.note(this, TAG, "smart reply: ${reply.take(160)}")
         say(reply)
         return true

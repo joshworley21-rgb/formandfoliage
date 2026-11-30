@@ -22,6 +22,8 @@ class ChangeGate {
 
     val isPending: Boolean get() = pending != null
 
+    fun pendingSummary(): String? = pending?.summary
+
     suspend fun commit(summary: String, block: suspend () -> String): String {
         if (!enabled || approved) return block()
         pending = Pending(summary, block)

@@ -159,7 +159,15 @@ class VoiceActionRunner(
     fun confirmPending(): Boolean = gate.isPending
 
     private suspend fun commit(summary: String, block: suspend () -> String): String =
-        gate.commit(summary, block)
+        gate.commit(summary) {
+            block().also {
+                AssistantMemory.lastChange = summary
+                AssistantMemory.lastChangeAt = System.currentTimeMillis()
+            }
+        }
+
+    /** The change waiting for a yes, if any (for "have you done it?"). */
+    fun pendingChange(): String? = gate.pendingSummary()
 
     /** The answer to "shall I go ahead?"; null when the sentence is something else. */
     suspend fun continueConfirm(transcript: String): String? =
@@ -387,6 +395,10 @@ class VoiceActionRunner(
     /** Dispatch only; [run] wraps this with the ambiguity check. */
     private suspend fun execute(transcript: String, intent: IntentResult): String? {
         val text = transcript.lowercase()
+        // "Change the extras to plants for trough": relabel a line on a draft.
+        uk.co.jwgardenservices.crm.data.repository.DraftExtras.parseRename(text)?.let { rename ->
+            renameOnDraft(text, rename)?.let { return it }
+        }
         // "Add £62 for plants to Hazel's invoice": onto their draft. An
         // "un-draft" in the same breath just means "change it", so the add wins.
         uk.co.jwgardenservices.crm.data.repository.DraftExtras.parse(text)?.let { request ->
@@ -2290,6 +2302,33 @@ class VoiceActionRunner(
                 slow("Done — ${money(request.amount)} for ${request.note} is on ${draft.number}. It's now ${money(outcome.newTotal)}. Send it, or leave it in drafts?")
             } else {
                 "Added ${money(request.amount)} for ${request.note} to ${client.name}'s visit. The invoice catches up when there's signal — or tap Rebuild on it."
+            }
+        }
+    }
+
+    private suspend fun renameOnDraft(
+        text: String,
+        rename: uk.co.jwgardenservices.crm.data.repository.DraftExtras.Rename,
+    ): String? {
+        val named = clientFor(repository.observeClients().first(), text)
+        val draftId = named?.let { latestDraft(it.id)?.id }
+        // Only when a draft really has a line by that name; else it means something else.
+        val exists = repository.observeVisits().first().any { v ->
+            v.invoiceId != null && (draftId == null || v.invoiceId == draftId) &&
+                v.materialsNote?.lowercase()?.contains(rename.from) == true &&
+                repository.observeInvoices().first().any { it.id == v.invoiceId && it.status == "draft" }
+        }
+        if (!exists) return null
+        return commit("Change \"${rename.from}\" to \"${rename.to}\" on the draft") {
+            val done = uk.co.jwgardenservices.crm.data.repository.DraftExtras.renameOnDraft(repository, rename, draftId) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uk.co.jwgardenservices.crm.data.repository.ServiceLocator.syncEngine.syncNow()
+                }
+            } ?: return@commit "I couldn't find one line called ${rename.from} — say which client's invoice."
+            if (done.second) {
+                "Done — it now says \"${rename.to.replaceFirstChar { it.uppercase() }}\" on ${done.first}."
+            } else {
+                "Changed it on the visit — ${done.first} catches up when there's signal, or tap Rebuild."
             }
         }
     }

@@ -58,6 +58,13 @@ object AssistantMemory {
     @Volatile
     var wasInterrupted = false
 
+    /** The last change actually made, for "have you done it?". */
+    @Volatile
+    var lastChange: String? = null
+
+    @Volatile
+    var lastChangeAt = 0L
+
     private val FACTS = stringPreferencesKey("facts")
     private val TURNS = stringPreferencesKey("turns")
     private val LAST_CALL = stringPreferencesKey("last_call")

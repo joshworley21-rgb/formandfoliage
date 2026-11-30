@@ -29,9 +29,67 @@ object DraftExtras {
         if (!Regex("""\b(invoice|draft|drafted|bill)\b""").containsMatchIn(lower)) return null
         val m = ADD.find(lower) ?: return null
         val amount = m.groupValues[1].toDoubleOrNull()?.takeIf { it > 0 } ?: return null
-        val note = TAIL.replace(" " + m.groupValues[2], "").trim().trim('.', '!', '?')
+        val rest = m.groupValues[2].trim().trimEnd('.', '!', '?')
+        // "for plants" straight after the amount, or after the invoice
+        // ("add £62 to Hazel's invoice in drafts for plants").
+        val raw = if (Regex("""^(?:to|on|onto|into|in)\b""").containsMatchIn(rest)) {
+            Regex("""\b(?:for|of)\s+(.+)$""").find(rest)?.groupValues?.get(1).orEmpty()
+        } else {
+            rest
+        }
+        val note = TAIL.replace(" $raw", "").trim().trim('.', '!', '?')
             .removePrefix("the ").removePrefix("some ").trim()
         return Request(round2(amount), note.ifBlank { "extras" })
+    }
+
+    /** "Change the extras to plants for trough": relabel a line on a draft. */
+    data class Rename(val from: String, val to: String)
+
+    private val RENAME = Regex(
+        """^(?:can you |could you |please |just )?(?:change|rename|relabel|call|make|update) (?:the )?(.+?) (?:line |item )?(?:to|into|as) (?:say |read |be )?(.+?)(?: on (?:the |their |his |her )?.*?(?:invoice|draft))?$""",
+    )
+
+    fun parseRename(text: String): Rename? {
+        val lower = text.lowercase(Locale.UK).replace("’", "'").trim().trimEnd('.', '!', '?')
+        val m = RENAME.find(lower) ?: return null
+        val from = m.groupValues[1].removeSuffix(" line").removeSuffix(" item").trim()
+        val to = m.groupValues[2].trim()
+        if (from.isBlank() || to.isBlank() || from.split(' ').size > 4 || to.split(' ').size > 8) return null
+        return Rename(from, to)
+    }
+
+    /**
+     * Relabel the materials named [rename.from] on a draft's visits (the draft
+     * with exactly one such line, or [invoiceId] when given). Null when no
+     * draft line has that name, so the sentence can mean something else.
+     */
+    suspend fun renameOnDraft(
+        repository: CrmRepository,
+        rename: Rename,
+        invoiceId: String?,
+        sync: suspend () -> Unit,
+    ): Pair<String, Boolean>? {
+        val drafts = repository.observeInvoices().first().filter { it.status == "draft" }.associateBy { it.id }
+        val matches = repository.observeVisits().first().filter { v ->
+            v.invoiceId != null && v.invoiceId in drafts && (invoiceId == null || v.invoiceId == invoiceId) &&
+                v.materialsNote?.lowercase(Locale.UK)?.contains(rename.from) == true
+        }
+        val invoiceIds = matches.mapNotNull { it.invoiceId }.distinct()
+        if (invoiceIds.size != 1) return null
+        val target = invoiceIds.single()
+        val to = rename.to.replaceFirstChar { it.uppercase() }
+        for (visit in matches) {
+            val note = visit.materialsNote!!.replace(Regex(Regex.escape(rename.from), RegexOption.IGNORE_CASE), to)
+            repository.saveVisit(
+                VisitDraft(
+                    id = visit.id, clientId = visit.clientId, visitDate = visit.visitDate, hours = visit.hours,
+                    materialsCost = visit.materialsCost, materialsNote = note, description = visit.description,
+                    amount = visit.amount, missed = visit.missed,
+                ),
+            )
+        }
+        val rebuilt = runCatching { sync(); repository.rebuildInvoice(target) }.isSuccess
+        return (drafts[target]?.number ?: "the draft") to rebuilt
     }
 
     /** "Un-draft it", "put it back to unbilled": turn the draft back into unbilled work. */
