@@ -45,4 +45,11 @@ class VisitGroupsTest {
         assertEquals("Draft", groups[1].status)
         assertEquals(listOf("b", "a"), groups[1].visits.map { it.id })
     }
+
+    @Test
+    fun `within a month, visits are put together by client`() {
+        val november = VisitGroups.group(visits, VisitGrouping.Month, names, invoices)[0]
+        val cards = VisitGroups.byClient(november.visits)
+        assertEquals(listOf(listOf("e", "b", "a"), listOf("c")), cards.map { rows -> rows.map { it.id } })
+    }
 }

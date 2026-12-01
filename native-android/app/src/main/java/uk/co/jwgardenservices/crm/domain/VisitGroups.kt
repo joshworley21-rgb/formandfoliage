@@ -84,6 +84,13 @@ object VisitGroups {
         }
     }
 
+    /**
+     * A group's visits put together by client, for one card per client:
+     * the client seen most recently first, each client's visits newest first.
+     */
+    fun byClient(visits: List<Visit>): List<List<Visit>> =
+        visits.sortedByDescending { it.visitDate }.groupBy { it.clientId }.values.toList()
+
     fun isUnbilled(visit: Visit): Boolean = !visit.billed && visit.invoiceId == null && !visit.missed
 
     fun summary(rows: List<Visit>): String {

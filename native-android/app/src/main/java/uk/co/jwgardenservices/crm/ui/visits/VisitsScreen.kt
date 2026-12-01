@@ -234,18 +234,46 @@ fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                 )
             }
             if (open) {
-                items(group.visits, key = { it.id }) { visit ->
-                    VisitCard(
-                        visit = visit,
-                        clientName = clientNames[visit.clientId] ?: "Client",
-                        // Under a client heading the name is already said: lead with the date.
-                        titleIsDate = grouping == VisitGrouping.Client,
-                        showStatus = grouping != VisitGrouping.Invoice,
-                        onClick = {
-                            saveError = null
-                            editing = visit
-                        },
-                    )
+                if (grouping == VisitGrouping.Client) {
+                    items(group.visits, key = { it.id }) { visit ->
+                        VisitCard(
+                            visit = visit,
+                            clientName = clientNames[visit.clientId] ?: "Client",
+                            // Under a client heading the name is already said: lead with the date.
+                            titleIsDate = true,
+                            onClick = {
+                                saveError = null
+                                editing = visit
+                            },
+                        )
+                    }
+                } else {
+                    // Within a month or an invoice, one card per client with
+                    // their visits listed on it.
+                    items(VisitGroups.byClient(group.visits), key = { "${group.key}-${it.first().clientId}" }) { rows ->
+                        val name = clientNames[rows.first().clientId] ?: "Client"
+                        if (rows.size == 1) {
+                            VisitCard(
+                                visit = rows.first(),
+                                clientName = name,
+                                showStatus = grouping != VisitGrouping.Invoice,
+                                onClick = {
+                                    saveError = null
+                                    editing = rows.first()
+                                },
+                            )
+                        } else {
+                            ClientVisitsCard(
+                                clientName = name,
+                                visits = rows,
+                                showStatus = grouping != VisitGrouping.Invoice,
+                                onClick = { visit ->
+                                    saveError = null
+                                    editing = visit
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -334,6 +362,88 @@ private fun VisitGroupHeader(group: VisitGroup, open: Boolean, onToggle: () -> U
             contentDescription = if (open) "Hide ${group.title}" else "Show ${group.title}",
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** One client's visits in a month (or on an invoice), each row tappable to edit. */
+@Composable
+private fun ClientVisitsCard(
+    clientName: String,
+    visits: List<Visit>,
+    showStatus: Boolean,
+    onClick: (Visit) -> Unit,
+) {
+    JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(clientName, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    VisitGroups.summary(visits).substringAfter(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                money(visits.filter { !it.missed }.sumOf { it.amount }),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        visits.forEachIndexed { index, visit ->
+            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onClick(visit) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val date = parseDate(visit.visitDate)
+                val dateText = when {
+                    date == null -> visit.visitDate
+                    date.year == java.time.LocalDate.now().year -> date.formatDayMonth()
+                    else -> date.formatDayMonthYear()
+                }
+                Text(
+                    listOfNotNull(
+                        dateText,
+                        if (!visit.missed && visit.hours > 0) hoursLabel(visit.hours) else null,
+                        if (!visit.missed && visit.materialsCost > 0) "materials ${money(visit.materialsCost)}" else null,
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (visit.missed) {
+                    StatusChip(
+                        label = "Missed",
+                        color = MaterialTheme.colorScheme.error,
+                        container = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
+                    )
+                } else {
+                    if (showStatus && (visit.billed || visit.invoiceId != null)) {
+                        StatusChip(
+                            label = "Invoiced",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            container = MaterialTheme.colorScheme.secondary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(money(visit.amount), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                }
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = "Edit visit",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.padding(bottom = 6.dp))
     }
 }
 
