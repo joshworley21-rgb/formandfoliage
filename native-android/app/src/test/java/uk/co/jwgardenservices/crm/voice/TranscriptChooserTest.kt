@@ -68,4 +68,28 @@ class TranscriptChooserTest {
         assertEquals(true, doubled < clean)
         assertEquals(true, cut < clean)
     }
+
+    @Test
+    fun `whisper's unrelated sentence does not replace a short live word`() {
+        // Real call 30 Nov 13:08: live "Messages", offline "I just don't show up.".
+        assertEquals("Messages", choose("Messages", "I just don't show up."))
+    }
+
+    @Test
+    fun `an unrelated offline sentence still wins when it is a clear command`() {
+        assertEquals("log three hours for Smith today", choose("Happy bag", "log three hours for Smith today"))
+    }
+
+    @Test
+    fun `transcripts that share words are scored as before`() {
+        assertEquals(
+            "Can you draft a message for Louisa and George's latest invoice",
+            choose(
+                "Can you draft a message for Louisa and George's latest invoice",
+                "and you draft a message for the Reiser and George's latest invoice.",
+            ),
+        )
+        assertEquals(true, TranscriptChooser.sharesWords("Messages", "the message"))
+        assertEquals(false, TranscriptChooser.sharesWords("Messages", "I just don't show up."))
+    }
 }

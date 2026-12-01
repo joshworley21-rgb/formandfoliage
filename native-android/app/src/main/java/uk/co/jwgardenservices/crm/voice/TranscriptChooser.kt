@@ -26,6 +26,16 @@ object TranscriptChooser {
         if (live.isEmpty()) return if (plausibleAlone(whole, clientNames, today)) whole else ""
         if (whole.isEmpty()) return live
         if (live.equals(whole, ignoreCase = true)) return live
+        // The two heard different sentences altogether (live "Messages",
+        // offline "I just don't show up."). Whisper invents sentences on
+        // short, noisy audio; Nemotron heard it as it was said. The offline
+        // one only wins then when it is a command or names something real
+        // and still scores clearly higher.
+        if (!sharesWords(live, whole)) {
+            return if (plausibleAlone(whole, clientNames, today) &&
+                score(whole, clientNames, today) >= score(live, clientNames, today) + 2
+            ) whole else live
+        }
         return if (score(whole, clientNames, today) > score(live, clientNames, today)) whole else live
     }
 
@@ -50,6 +60,19 @@ object TranscriptChooser {
         if (words.zipWithNext().count { (a, b) -> a == b } >= 2) return false
         val intent = IntentRules.classify(text).intent
         return intent != SpokenIntent.Other || score(text, clientNames, today) >= 3
+    }
+
+    private val SMALL = setOf("a", "an", "the", "i", "to", "and", "of", "it", "is", "you", "me", "for", "on", "in")
+
+    /** Whether the two transcripts have any real word in common. */
+    fun sharesWords(a: String, b: String): Boolean {
+        fun words(t: String) = t.lowercase().replace(Regex("[^a-z0-9' ]"), " ").split(Regex("\\s+"))
+            .map { it.removeSuffix("'s").trimEnd('s') }
+            .filter { it.length >= 2 && it !in SMALL }
+            .toSet()
+        val left = words(a)
+        val right = words(b)
+        return left.isEmpty() || right.isEmpty() || left.any { it in right }
     }
 
     fun score(text: String, clientNames: List<String>, today: LocalDate = LocalDate.now()): Int {

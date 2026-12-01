@@ -80,4 +80,21 @@ class HeadsetAudioTest {
     fun `empty input is returned as it is`() {
         assertTrue(HeadsetAudio().process(FloatArray(0)).isEmpty())
     }
+
+    @Test
+    fun `a hot car mic is turned down rather than clipped`() {
+        // Real car and earbud calls reached full scale on every loud word.
+        val audio = HeadsetAudio()
+        val loud = settle(audio, level = 0.3f, frames = 6)
+        assertTrue("peak was ${loud.maxOf { abs(it) }}", loud.all { abs(it) <= 0.86f })
+        assertTrue("level was ${rms(loud)}", rms(loud) in 0.08f..0.4f)
+    }
+
+    @Test
+    fun `a sudden loud word straight after quiet speech is not clipped`() {
+        val audio = HeadsetAudio()
+        settle(audio, level = 0.01f, frames = 8)
+        val burst = audio.process(tone(0.25f))
+        assertTrue("peak was ${burst.maxOf { abs(it) }}", burst.all { abs(it) <= 0.86f })
+    }
 }

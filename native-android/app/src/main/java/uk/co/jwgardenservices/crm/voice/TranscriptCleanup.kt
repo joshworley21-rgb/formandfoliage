@@ -19,5 +19,6 @@ object TranscriptCleanup {
     fun stripNotes(text: String): String =
         text.replace(notes, " ").replace(Regex("\\s+"), " ").trim()
 
-    fun clean(text: String): String = stripFillers(stripNotes(text))
+    /** Notes and fillers out, then the known mishearings repaired ([SpokenFixes]). */
+    fun clean(text: String): String = SpokenFixes.fix(stripFillers(stripNotes(text)))
 }

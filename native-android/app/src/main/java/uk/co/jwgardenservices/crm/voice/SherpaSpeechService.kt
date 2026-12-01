@@ -1345,7 +1345,10 @@ class SherpaSpeechService(private val context: Context) : AutoCloseable {
                     // same buffered audio, gives the final sentence. That is the
                     // hybrid: streaming feel without the NeMo low-energy misses.
                     val heard = TranscriptCleanup.clean(text)
-                    val refined = TranscriptCleanup.clean(decodeSecondLook(utterance, heard))
+                    // Near-silent audio the live recogniser heard nothing in is
+                    // noise that opened a turn; Whisper only invents text on it.
+                    val nearSilent = heard.isBlank() && utteranceRms(utterance) < POST_GAIN_MIN_RMS
+                    val refined = if (nearSilent) "" else TranscriptCleanup.clean(decodeSecondLook(utterance, heard))
                     // Neither recogniser is always right, so the one that reads as
                     // something the owner could have said wins (a command the rules
                     // know, a client, a day, a time, a length); a tie keeps the
@@ -1937,6 +1940,13 @@ class SherpaSpeechService(private val context: Context) : AutoCloseable {
         val session = SpeechDenoiser.open(context)
         CrashLog.note(context, TAG, "noise suppression ${if (session != null) "on" else "unavailable"}")
         return session
+    }
+
+    private fun utteranceRms(samples: List<Float>): Float {
+        if (samples.isEmpty()) return 0f
+        var energy = 0.0
+        for (sample in samples) energy += sample * sample
+        return sqrt(energy / samples.size).toFloat()
     }
 
     private fun rmsOf(samples: FloatArray): Float {
