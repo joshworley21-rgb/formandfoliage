@@ -116,11 +116,24 @@ object InvoiceLines {
         return sorted.joinToString(", ") { dayMonth(it) }
     }
 
-    /** Merges lines with the same wording and figures into "N visits: dates". */
+    /** A materials line, as [linesForVisit] names them. */
+    fun isMaterials(line: Line): Boolean = line.description.trim().lowercase().let { it == "materials" || it.startsWith("materials ") }
+
+    private fun hoursText(hours: Double): String {
+        val n = round2(hours)
+        val number = if (n % 1.0 == 0.0) n.toLong().toString() else n.toString()
+        return "$number ${if (n == 1.0) "hr" else "hrs"}"
+    }
+
+    /**
+     * Merges lines that read the same at the same unit price, adding their
+     * quantities ("4 visits, 11 hrs: dates" at the hourly rate, or "4 visits"
+     * at a day rate), and puts the work before the materials.
+     */
     fun groupLines(lines: List<Line>): List<Line> {
         val groups = LinkedHashMap<String, MutableList<Line>>()
         for (line in lines) {
-            val key = "${line.description}|${line.amount}|${line.unitPrice}|${line.quantity}"
+            val key = "${line.description}|${line.unitPrice}"
             groups.getOrPut(key) { mutableListOf() } += line
         }
         return groups.values.map { group ->
@@ -131,17 +144,24 @@ object InvoiceLines {
             } else {
                 val dates = group.mapNotNull { it.itemDate }.sorted()
                 val label = datesLabel(dates)
+                val quantity = round2(group.sumOf { it.quantity })
+                val amount = round2(group.sumOf { it.amount })
+                val what = when {
+                    isMaterials(first) -> ""
+                    abs(quantity - group.size) < 0.001 -> " — ${group.size} visits"
+                    else -> " — ${group.size} visits, ${hoursText(quantity)}"
+                }
                 Line(
                     visitId = first.visitId,
                     itemDate = dates.firstOrNull() ?: first.itemDate,
-                    description = "${first.description} — ${group.size} visits" + if (label.isNotEmpty()) ": $label" else "",
-                    quantity = group.size.toDouble(),
-                    unitPrice = first.amount,
-                    amount = round2(first.amount * group.size),
+                    description = first.description + what + if (label.isNotEmpty()) ": $label" else "",
+                    quantity = quantity,
+                    unitPrice = first.unitPrice,
+                    amount = amount,
                     grouped = true,
                 )
             }
-            merged to sortKey
+            merged to "${if (isMaterials(first)) 1 else 0}|$sortKey"
         }.sortedBy { it.second }.map { it.first }
     }
 }

@@ -53,9 +53,10 @@ class InvoiceLinesTest {
         }
         val lines = InvoiceLines.groupLines(visits.flatMap { InvoiceLines.linesForVisit(it, false, 33.75) })
         assertEquals(1, lines.size)
-        assertEquals("Garden maintenance — 4 visits: 5, 12, 19, 26 Nov", lines[0].description)
-        assertEquals(4.0, lines[0].quantity, 0.0)
-        assertEquals(270.0, lines[0].unitPrice, 0.0)
+        // Charged by the hour, so the quantity is the hours and the words say both.
+        assertEquals("Garden maintenance — 4 visits, 32 hrs: 5, 12, 19, 26 Nov", lines[0].description)
+        assertEquals(32.0, lines[0].quantity, 0.0)
+        assertEquals(33.75, lines[0].unitPrice, 0.0)
         assertEquals(1080.0, lines[0].amount, 0.0)
         assertTrue(lines[0].grouped)
     }
@@ -93,5 +94,44 @@ class InvoiceLinesTest {
         assertEquals("Garden maintenance visit — 2 visits: 12, 26 Nov", InvoiceLines.customerText("Completed by voice — 2 visits: 12, 26 Nov", fixedPrice = true))
         assertEquals("Hedge cut", InvoiceLines.customerText("Hedge cut", fixedPrice = false))
         assertEquals("Garden maintenance", InvoiceLines.customerText("filled in by voice", fixedPrice = false))
+    }
+
+    @Test
+    fun hourlyVisitsOfDifferentLengthsBecomeOneLineOfHours() {
+        val visits = listOf("2026-11-05" to 3.0, "2026-11-12" to 2.5, "2026-11-19" to 3.0, "2026-11-26" to 2.5)
+            .mapIndexed { i, (d, h) -> visit(id = "v$i", date = d, hours = h, description = null, amount = h * 30) }
+        val lines = InvoiceLines.groupLines(visits.flatMap { InvoiceLines.linesForVisit(it, false, 30.0) })
+        assertEquals(1, lines.size)
+        assertEquals("Garden maintenance — 4 visits, 11 hrs: 5, 12, 19, 26 Nov", lines[0].description)
+        assertEquals(11.0, lines[0].quantity, 0.0)
+        assertEquals(330.0, lines[0].amount, 0.0)
+    }
+
+    @Test
+    fun materialsComeAfterTheWork() {
+        val lines = InvoiceLines.groupLines(
+            listOf(
+                visit(id = "a", date = "2026-11-05", materials = 62.0, note = "plants", amount = 152.0),
+                visit(id = "b", date = "2026-11-12"),
+                visit(id = "c", date = "2026-11-19", materials = 18.0, note = "compost", amount = 108.0),
+            ).flatMap { InvoiceLines.linesForVisit(it, false, 30.0) },
+        )
+        assertEquals(
+            listOf("Mow, edge, hedge front — 3 visits, 9 hrs: 5, 12, 19 Nov", "Materials — plants", "Materials — compost"),
+            lines.map { it.description },
+        )
+        assertEquals(350.0, lines.sumOf { it.amount }, 0.001)
+    }
+
+    @Test
+    fun dayRateRoundStaysApartFromOtherWorkAtTheSamePrice() {
+        val visits = listOf(
+            visit(id = "a", date = "2026-08-05", description = "Garden maintenance visit", amount = 270.0),
+            visit(id = "b", date = "2026-08-12", description = "Garden maintenance visit", amount = 270.0),
+            visit(id = "c", date = "2026-08-19", description = "Hedge reduction", amount = 270.0),
+        )
+        val lines = InvoiceLines.groupLines(visits.flatMap { InvoiceLines.linesForVisit(it, true, 0.0) })
+        assertEquals(listOf("Garden maintenance visit — 2 visits: 5, 12 Aug", "Hedge reduction"), lines.map { it.description })
+        assertEquals(2.0, lines[0].quantity, 0.0)
     }
 }

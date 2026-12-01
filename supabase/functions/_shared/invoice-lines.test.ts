@@ -331,7 +331,7 @@ test("materials lines group by their note as well as their price", () => {
     materials("c", "2026-08-19", "bark", 12),
   ]);
   expect(out).toHaveLength(2);
-  expect(out[0]!.description).toBe("Materials — compost — 2 visits: 5, 12 Aug");
+  expect(out[0]!.description).toBe("Materials — compost: 5, 12 Aug");
 });
 
 test("a long run of visits gets a range rather than a list of dates", () => {
@@ -377,4 +377,71 @@ test("repeat visits logged by voice group into one line", () => {
   );
   expect(lines).toHaveLength(1);
   expect(lines[0]!.description).toBe("Garden maintenance visit — 4 visits: 5, 12, 19, 26 Nov");
+});
+
+test("hourly visits of different lengths become one line of hours", () => {
+  const lines = groupLines(
+    [
+      ["2026-11-05", 3],
+      ["2026-11-12", 2.5],
+      ["2026-11-19", 3],
+      ["2026-11-26", 2.5],
+    ].flatMap(([d, h], i) =>
+      linesForVisit(
+        visit({
+          id: `v${i}`,
+          visit_date: d as string,
+          hours: h as number,
+          amount: (h as number) * 30,
+          description: null,
+        }),
+        HOURLY,
+      ),
+    ),
+  );
+  expect(lines).toHaveLength(1);
+  expect(lines[0]!.quantity).toBe(11);
+  expect(lines[0]!.unit_price).toBe(30);
+  expect(lines[0]!.amount).toBe(330);
+  expect(lines[0]!.description).toBe("Garden maintenance — 4 visits, 11 hrs: 5, 12, 19, 26 Nov");
+});
+
+test("materials come after the work, in date order", () => {
+  const lines = groupLines(
+    [
+      visit({
+        id: "a",
+        visit_date: "2026-11-05",
+        materials_cost: 62,
+        materials_note: "plants",
+        amount: 152,
+      }),
+      visit({ id: "b", visit_date: "2026-11-12" }),
+      visit({
+        id: "c",
+        visit_date: "2026-11-19",
+        materials_cost: 18,
+        materials_note: "compost",
+        amount: 108,
+      }),
+    ].flatMap((v) => linesForVisit(v, HOURLY)),
+  );
+  expect(lines.map((l) => l.description)).toEqual([
+    "Mow, edge, hedge front — 3 visits, 9 hrs: 5, 12, 19 Nov",
+    "Materials — plants",
+    "Materials — compost",
+  ]);
+  expect(lines.reduce((s, l) => s + l.amount, 0)).toBe(350);
+});
+
+test("a day-rate round and a different job at the same price stay apart", () => {
+  const out = groupLines([
+    labour("a", "2026-08-05", 270, "Garden maintenance visit"),
+    labour("b", "2026-08-12", 270, "Garden maintenance visit"),
+    labour("c", "2026-08-19", 270, "Hedge reduction"),
+  ]);
+  expect(out.map((l) => l.description)).toEqual([
+    "Garden maintenance visit — 2 visits: 5, 12 Aug",
+    "Hedge reduction",
+  ]);
 });

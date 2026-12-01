@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -36,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -54,6 +57,9 @@ import uk.co.jwgardenservices.crm.data.model.ScheduledJob
 import uk.co.jwgardenservices.crm.data.model.Visit
 import uk.co.jwgardenservices.crm.data.model.VisitDraft
 import uk.co.jwgardenservices.crm.domain.PayMode
+import uk.co.jwgardenservices.crm.domain.VisitGroup
+import uk.co.jwgardenservices.crm.domain.VisitGrouping
+import uk.co.jwgardenservices.crm.domain.VisitGroups
 import uk.co.jwgardenservices.crm.domain.JobLink
 import uk.co.jwgardenservices.crm.domain.findJobForVisit
 import uk.co.jwgardenservices.crm.domain.formatDayMonthYear
@@ -92,6 +98,8 @@ fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
 
     var creating by remember { mutableStateOf(false) }
     var showUnbilledOnly by rememberSaveable { mutableStateOf(true) }
+    var grouping by rememberSaveable { mutableStateOf(VisitGrouping.Month) }
+    val collapsed = remember { mutableStateListOf<String>() }
     var defaultMissed by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Visit?>(null) }
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -178,16 +186,34 @@ fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
             return@LazyColumn
         }
 
-        // Unbilled first, as that is what needs doing; All shows the history by month.
+        // Unbilled first, as that is what needs doing; All shows the history.
+        // Either can be grouped by month, client or invoice.
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                uk.co.jwgardenservices.crm.ui.common.FilterPill(
-                    "Unbilled (${unbilled.size})", showUnbilledOnly, { showUnbilledOnly = true },
-                )
-                uk.co.jwgardenservices.crm.ui.common.FilterPill("All", !showUnbilledOnly, { showUnbilledOnly = false })
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    uk.co.jwgardenservices.crm.ui.common.FilterPill(
+                        "Unbilled (${unbilled.size})", showUnbilledOnly, { showUnbilledOnly = true },
+                    )
+                    uk.co.jwgardenservices.crm.ui.common.FilterPill("All", !showUnbilledOnly, { showUnbilledOnly = false })
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Group by",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    VisitGrouping.entries.forEach { option ->
+                        uk.co.jwgardenservices.crm.ui.common.FilterPill(
+                            option.label, grouping == option, { grouping = option },
+                        )
+                    }
+                }
             }
         }
-        val shown = (if (showUnbilledOnly) unbilled else state.visits).sortedByDescending { it.visitDate }
+        val shown = if (showUnbilledOnly) unbilled else state.visits
         if (shown.isEmpty()) {
             item {
                 Text(
@@ -197,29 +223,30 @@ fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                 )
             }
         }
-        shown.groupBy { it.visitDate.take(7) }.forEach { (month, rows) ->
-            item(key = "month-$month") {
-                val label = runCatching {
-                    java.time.YearMonth.parse(month).format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.UK))
-                }.getOrDefault(month)
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    Text(
-                        "${money(rows.filter { !it.missed }.sumOf { it.amount })} · ${rows.size} ${if (rows.size == 1) "visit" else "visits"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        val groups = VisitGroups.group(shown, grouping, clientNames, state.invoices)
+        groups.forEach { group ->
+            val open = group.key !in collapsed
+            item(key = group.key) {
+                VisitGroupHeader(
+                    group = group,
+                    open = open,
+                    onToggle = { if (open) collapsed.add(group.key) else collapsed.remove(group.key) },
+                )
+            }
+            if (open) {
+                items(group.visits, key = { it.id }) { visit ->
+                    VisitCard(
+                        visit = visit,
+                        clientName = clientNames[visit.clientId] ?: "Client",
+                        // Under a client heading the name is already said: lead with the date.
+                        titleIsDate = grouping == VisitGrouping.Client,
+                        showStatus = grouping != VisitGrouping.Invoice,
+                        onClick = {
+                            saveError = null
+                            editing = visit
+                        },
                     )
                 }
-            }
-            items(rows, key = { it.id }) { visit ->
-                VisitCard(
-                    visit = visit,
-                    clientName = clientNames[visit.clientId] ?: "Client",
-                    onClick = {
-                        saveError = null
-                        editing = visit
-                    },
-                )
             }
         }
     }
@@ -268,7 +295,56 @@ fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
 }
 
 @Composable
-private fun VisitCard(visit: Visit, clientName: String, onClick: () -> Unit) {
+private fun VisitGroupHeader(group: VisitGroup, open: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    group.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                group.status?.let {
+                    Spacer(Modifier.width(8.dp))
+                    val (color, container) = when {
+                        it.equals("Paid", true) -> MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        it.contains("unbilled", true) -> MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        it.equals("Overdue", true) -> MaterialTheme.colorScheme.error to MaterialTheme.colorScheme.error.copy(alpha = 0.10f)
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.secondary
+                    }
+                    StatusChip(label = it, color = color, container = container)
+                }
+            }
+            Text(
+                group.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            contentDescription = if (open) "Hide ${group.title}" else "Show ${group.title}",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun VisitCard(
+    visit: Visit,
+    clientName: String,
+    onClick: () -> Unit,
+    titleIsDate: Boolean = false,
+    showStatus: Boolean = true,
+) {
     JwCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -277,8 +353,13 @@ private fun VisitCard(visit: Visit, clientName: String, onClick: () -> Unit) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val visitDay = parseDate(visit.visitDate)
                 Text(
-                    text = clientName,
+                    text = if (titleIsDate && visitDay != null) {
+                        if (visitDay.year == java.time.LocalDate.now().year) visitDay.formatDayMonth() else visitDay.formatDayMonthYear()
+                    } else {
+                        clientName
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
@@ -304,7 +385,7 @@ private fun VisitCard(visit: Visit, clientName: String, onClick: () -> Unit) {
                     else -> date.formatDayMonthYear()
                 }
                 val details = listOfNotNull(
-                    dateText.ifEmpty { null },
+                    if (titleIsDate) null else dateText.ifEmpty { null },
                     if (!visit.missed && visit.hours > 0) hoursLabel(visit.hours) else null,
                     if (!visit.missed && visit.materialsCost > 0) {
                         "materials ${money(visit.materialsCost)}" + (visit.materialsNote?.let { " ($it)" } ?: "")
@@ -322,7 +403,7 @@ private fun VisitCard(visit: Visit, clientName: String, onClick: () -> Unit) {
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
-                when {
+                if (showStatus || visit.missed) when {
                     visit.missed -> StatusChip(
                         label = "Missed",
                         color = MaterialTheme.colorScheme.error,
