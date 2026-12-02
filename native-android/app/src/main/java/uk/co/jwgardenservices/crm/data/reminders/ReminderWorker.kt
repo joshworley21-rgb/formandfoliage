@@ -58,6 +58,10 @@ class ReminderWorker(
         val tomorrow = java.time.LocalDate.now().plusDays(1)
         val wetTomorrow = summary.tomorrowJobs.isNotEmpty() &&
             RainPlan.isWet(runCatching { RainForecast.refresh(context) }.getOrDefault(emptyMap())[tomorrow])
+        // Last working day of the month: one tap to the invoices to raise the drafts.
+        if (uk.co.jwgardenservices.crm.domain.MonthEnd.isLastWorkingDay(java.time.LocalDate.now())) {
+            monthEndNudge(summary.unbilledVisits)
+        }
         if (summary.isEmpty && marking.isEmpty()) return Result.success()
 
         val clientRows = database.clientDao().observeAll().first()
@@ -132,7 +136,34 @@ class ReminderWorker(
         return Result.success()
     }
 
+    private fun monthEndNudge(unbilled: List<uk.co.jwgardenservices.crm.data.model.Visit>) {
+        val billable = unbilled.filter { !it.missed && it.invoiceId == null && !it.billed }
+        val headline = uk.co.jwgardenservices.crm.domain.MonthEnd.headline(
+            billable.map { it.clientId }.distinct().size,
+            billable.sumOf { it.amount },
+        ) ?: return
+        ensureChannel(context)
+        val open = PendingIntent.getActivity(
+            context,
+            1,
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MainActivity.EXTRA_OPEN_BILLING, true),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(headline)
+            .setContentText("Tap to raise the drafts. You check each one before anything is sent.")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        NotificationManagerCompat.from(context).notify(MONTH_END_ID, notification)
+    }
+
     companion object {
+        private const val MONTH_END_ID = 4102
         private const val CHANNEL = "daily-reminders"
         private const val NOTIFICATION_ID = 4101
         private const val UNIQUE = "crm-daily-reminder"

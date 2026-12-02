@@ -668,6 +668,25 @@ class CrmRepository(
         }
     }
 
+    /** A receipt photo, stored beside the job photos; returns its storage path. Needs signal. */
+    suspend fun uploadReceipt(bytes: ByteArray): String {
+        val owner = workspaceOwnerId()
+        val path = "$owner/receipts/${UUID.randomUUID()}.jpg"
+        try {
+            client.storage.from("job-photos").upload(path, bytes) {
+                upsert = false
+                contentType = ContentType.parse("image/jpeg")
+            }
+        } catch (failure: IOException) {
+            throw IllegalStateException("Adding a receipt needs a connection. Try again when you have signal.", failure)
+        }
+        return path
+    }
+
+    /** A link to look at a receipt for the next hour. */
+    suspend fun receiptUrl(path: String): String =
+        client.storage.from("job-photos").createSignedUrl(path, 3600.seconds)
+
     suspend fun uploadJobPhoto(
         jobId: String,
         bytes: ByteArray,
@@ -753,6 +772,11 @@ class CrmRepository(
             billed = existing?.billed == true || existing?.invoiceId != null,
             invoiceId = existing?.invoiceId,
             missed = if (locked) existing!!.missed else draft.missed,
+            receiptPath = when {
+                draft.receiptPath == null -> existing?.receiptPath
+                draft.receiptPath.isBlank() -> null
+                else -> draft.receiptPath
+            },
             createdAt = existing?.createdAt,
             updatedAt = null,
         )

@@ -69,6 +69,28 @@ object PriceList {
         _current.value ?: read(File(dir(context), CURRENT)).also { _current.value = it }
     }
 
+    /**
+     * What the assistant prices from: the finished list, plus anything a check
+     * still under way has found (newer prices win). So "price up bark" works
+     * part way through the first check, not only after the last page.
+     */
+    suspend fun usable(context: Context): PriceSnapshot = withContext(Dispatchers.IO) {
+        val saved = load(context)
+        val (startedAt, found) = PriceCrawler.partial(context) ?: return@withContext saved
+        merge(saved, found, startedAt)
+    }
+
+    internal fun merge(saved: PriceSnapshot, found: List<SupplierPrice>, startedAt: Long): PriceSnapshot {
+        if (found.isEmpty()) return saved
+        val byKey = LinkedHashMap<String, SupplierPrice>()
+        saved.items.forEach { byKey[it.path + "|" + it.size] = it }
+        found.forEach { byKey[it.path + "|" + it.size] = it }
+        return saved.copy(
+            finishedAt = if (saved.items.isEmpty()) startedAt else saved.finishedAt,
+            items = byKey.values.sortedBy { it.label.lowercase() },
+        )
+    }
+
     suspend fun previous(context: Context): PriceSnapshot = withContext(Dispatchers.IO) {
         previousCache ?: read(File(dir(context), PREVIOUS)).also { previousCache = it }
     }

@@ -186,6 +186,21 @@ class ScreenshotTest {
         }
     }
 
+    @Test fun mtdQuartersLight() = shoot("mtd_quarters", dark = false) {
+        val today = java.time.LocalDate.of(2026, 12, 2)
+        val q = uk.co.jwgardenservices.crm.domain.MtdQuarters.quarters(
+            listOf(
+                Invoice(id = "a", userId = "u", clientId = "c", number = "1", issueDate = "2026-06-01", subtotal = 4200.0, status = "paid", paidAt = "2026-06-10"),
+                Invoice(id = "b", userId = "u", clientId = "c", number = "2", issueDate = "2026-09-01", subtotal = 6100.0, status = "paid", paidAt = "2026-09-10"),
+                Invoice(id = "c", userId = "u", clientId = "c", number = "3", issueDate = "2026-11-01", subtotal = 2350.0, status = "paid", paidAt = "2026-11-10"),
+            ),
+            emptyList(),
+            listOf(uk.co.jwgardenservices.crm.data.model.RunningCost(id = "r", userId = "u", name = "Van", amount = 2400.0, frequency = "annual")),
+            today,
+        )
+        Box(Modifier.padding(16.dp)) { uk.co.jwgardenservices.crm.ui.business.MtdQuartersCard(q, today) }
+    }
+
     @Test fun rotaDayLight() = shoot("rota_day", dark = false) {
         val monday = java.time.LocalDate.of(2026, 11, 30)
         val days = (0L..6L).map { monday.plusDays(it) }

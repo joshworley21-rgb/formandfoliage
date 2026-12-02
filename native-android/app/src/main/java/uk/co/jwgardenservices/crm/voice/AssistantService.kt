@@ -149,6 +149,12 @@ class AssistantService : Service() {
     /** A sentence that only looked like "who owes me"; waiting for which it meant. */
     private var pendingInvoiceChoice: String? = null
 
+    /** A misheard name to offer as a nickname at the end of the next reply ("enjoys" → Louisa and George). */
+    private var aliasOffer: Pair<String, String>? = null
+
+    /** The offer made and waiting for a yes. */
+    private var pendingAlias: Pair<String, String>? = null
+
     /** Misunderstandings in a row, so the third "sorry?" is not the same as the first. */
     private var missesInARow = 0
 
@@ -1162,9 +1168,15 @@ class AssistantService : Service() {
         if (!speech.fastPath) delay(180)
         val lead = correctionLead
         correctionLead = null
-        val clean = text.trim().let { if (lead != null) "$lead$it" else it }
+        // After a correction that fixed a client's name: offer to remember what was heard.
+        val offer = aliasOffer?.takeIf { !text.trim().endsWith("?") }
+        aliasOffer = null
+        if (offer != null) pendingAlias = offer
+        val clean = text.trim().let { if (lead != null) "$lead$it" else it }.let {
+            if (offer != null) "$it By the way, shall I remember that \"${offer.first}\" means ${offer.second}?" else it
+        }
         val human = humanise(clean)
-        val wantsCheckIn = ending == ReplyEnding.TaskComplete &&
+        val wantsCheckIn = offer == null && ending == ReplyEnding.TaskComplete &&
             askFollowUp &&
             !drivingMode &&
             personaLength == PersonaLength.Normal &&
@@ -1877,6 +1889,30 @@ class AssistantService : Service() {
             } else {
                 null
             }
+            // The answer to "shall I remember that … means …?"
+            pendingAlias?.let { (heardName, clientName) ->
+                pendingAlias = null
+                when (ConfirmationGate.interpret(normalised)) {
+                    ConfirmationGate.Answer.Yes -> {
+                        val saved = runCatching {
+                            val repo = ServiceLocator.crmRepository
+                            val client = repo.observeClients().first().firstOrNull { it.name.equals(clientName, ignoreCase = true) }
+                                ?: error("no client")
+                            val existing = repo.voiceAliasesFor(client.id)
+                            if (existing.none { it.equals(heardName, ignoreCase = true) }) {
+                                repo.saveVoiceAliases(client.id, existing + heardName)
+                            }
+                        }.isSuccess
+                        say(if (saved) "Got it. When I hear \"$heardName\", I'll know it's $clientName." else "Sorry, I couldn't save that.")
+                        return@collect
+                    }
+                    ConfirmationGate.Answer.No -> {
+                        say("Okay, I won't.")
+                        return@collect
+                    }
+                    ConfirmationGate.Answer.Other -> Unit
+                }
+            }
             // "No, I meant send it" / "that's not what I meant": undo what the
             // misread did, note it for Settings → Testing, and do what was meant.
             val correction = if (awaitingCorrection) {
@@ -1895,6 +1931,7 @@ class AssistantService : Service() {
             }
             val heard = if (correction is Corrections.Correction.Redo && misread != null) {
                 MisreadLog.add(this, misread, lastTurnUnderstood, correction.meant)
+                aliasOffer = runCatching { Corrections.misheardName(misread, correction.meant, knownClientNames()) }.getOrNull()
                 CrashLog.note(this, TAG, "misread: \"$misread\" as $lastTurnUnderstood; meant \"${correction.meant}\"")
                 val undone = lastTurnChanged && runCatching { actions.undoLast() }.isSuccess
                 lastTurnChanged = false
@@ -3422,7 +3459,7 @@ class AssistantService : Service() {
     private suspend fun priceAnswer(text: String): String? {
         // "Add 8 oak sleepers to the Smith quote": priced from the list plus the markup, confirmed first.
         if (uk.co.jwgardenservices.crm.domain.QuoteMaterials.parse(text) != null) {
-            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
+            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.usable(this)
             val markup = AssistantPreferences.materialsMarkupFlow(this).first().toDouble()
             actions.addMaterialsToQuote(text, list.items, markup) { item, lastSearch ->
                 if (lastSearch) {
@@ -3437,7 +3474,7 @@ class AssistantService : Service() {
         // "How much bark for 20 square metres at 7.5 cm?": quantities and cost from the price list.
         uk.co.jwgardenservices.crm.domain.Materials.parse(text)?.let { request ->
             val estimate = uk.co.jwgardenservices.crm.domain.Materials.estimate(request)
-            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
+            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.usable(this)
             val options = uk.co.jwgardenservices.crm.domain.Materials.options(estimate, list.items)
             val checked = if (list.items.isEmpty()) null else java.time.format.DateTimeFormatter.ofPattern("d MMMM", java.util.Locale.UK)
                 .format(java.time.Instant.ofEpochMilli(list.finishedAt).atZone(java.time.ZoneId.systemDefault()))
@@ -3445,7 +3482,7 @@ class AssistantService : Service() {
         }
         // "Find me the best price for laurel hedging": the supplier list and the web together.
         uk.co.jwgardenservices.crm.data.prices.PriceList.shoppingFor(text)?.let { item ->
-            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
+            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.usable(this)
             val local = if (list.items.isEmpty()) null else uk.co.jwgardenservices.crm.data.prices.PriceList.answer(list, item)
             val web = if (lowBattery) null else runCatching {
                 freeWeb.shopping(item, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
@@ -3454,7 +3491,7 @@ class AssistantService : Service() {
             return if (parts.isEmpty()) "I couldn't find prices for $item just now. Check the connection and try again." else parts.joinToString("\n\n")
         }
         val material = uk.co.jwgardenservices.crm.data.prices.PriceList.materialAsked(text) ?: return null
-        val list = uk.co.jwgardenservices.crm.data.prices.PriceList.load(this)
+        val list = uk.co.jwgardenservices.crm.data.prices.PriceList.usable(this)
         if (list.items.isEmpty()) {
             // Only claim it when the words look like a material, not a sum.
             if (material.none { it.isLetter() }) return null

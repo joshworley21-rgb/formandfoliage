@@ -108,6 +108,16 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
             PendingNavigation.openHome.value = false
         }
     }
+    val openBilling by PendingNavigation.openBilling.collectAsStateWithLifecycle()
+    LaunchedEffect(openBilling) {
+        if (openBilling && !isStaff) {
+            navController.navigate(AppDestination.Invoices.route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+            }
+            PendingNavigation.openBilling.value = false
+        }
+    }
     val pendingSend by PendingNavigation.sendInvoice.collectAsStateWithLifecycle()
     LaunchedEffect(pendingSend) {
         if (pendingSend != null && !isStaff) {
@@ -473,6 +483,7 @@ private fun PendingWritesBanner(count: Int, offline: Boolean, onClick: () -> Uni
 /** A request from outside the screens (a notification) to show a page. */
 object PendingNavigation {
     val openHome = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val openBilling = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     /** An invoice the secretary has ready: open its Send screen with this message. */
     data class SendInvoice(val invoiceId: String, val message: String?)

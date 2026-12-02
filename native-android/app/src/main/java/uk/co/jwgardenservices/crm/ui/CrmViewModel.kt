@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui
 
+import uk.co.jwgardenservices.crm.data.repository.createInvoiceOrHold
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.LocalDate
@@ -286,6 +287,10 @@ class CrmViewModel(
     suspend fun jobPhotos(jobId: String): List<JobPhotoWithUrl> =
         repository.jobPhotos(jobId)
 
+    suspend fun uploadReceipt(bytes: ByteArray): String = repository.uploadReceipt(bytes)
+
+    suspend fun receiptUrl(path: String): String = repository.receiptUrl(path)
+
     suspend fun uploadJobPhoto(
         jobId: String,
         bytes: ByteArray,
@@ -307,7 +312,7 @@ class CrmViewModel(
             // Flush anything waiting first: the refresh after creation must be
             // able to see the server's new invoice.
             runCatching { syncEngine.syncNow() }
-            repository.createInvoice(input)
+            repository.createInvoiceOrHold(input)
         }
 
     suspend fun sendInvoice(

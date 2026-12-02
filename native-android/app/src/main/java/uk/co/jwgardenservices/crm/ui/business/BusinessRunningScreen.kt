@@ -303,6 +303,12 @@ fun BusinessRunningScreen(
                     )
                 }
                 item {
+                    val quarters = remember(state.invoices, state.visits, costs) {
+                        uk.co.jwgardenservices.crm.domain.MtdQuarters.quarters(state.invoices, state.visits, costs, today)
+                    }
+                    MtdQuartersCard(quarters, today)
+                }
+                item {
                     InsightPreview(
                         insights = insights,
                         onAction = ::handleAction,
@@ -351,6 +357,8 @@ fun BusinessRunningScreen(
     if (editorOpen) {
         RunningCostDialog(
             existing = editing,
+            uploadReceipt = { bytes -> viewModel.uploadReceipt(bytes) },
+            receiptLink = { path -> viewModel.receiptUrl(path) },
             onDismiss = { editorOpen = false },
             onSave = { draft ->
                 editorOpen = false
@@ -1152,7 +1160,10 @@ private fun RunningCostDialog(
     existing: RunningCost?,
     onDismiss: () -> Unit,
     onSave: (RunningCostDraft) -> Unit,
+    uploadReceipt: (suspend (ByteArray) -> String)? = null,
+    receiptLink: (suspend (String) -> String)? = null,
 ) {
+    var receipt by remember(existing) { mutableStateOf(existing?.receiptPath) }
     var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
     var amount by remember(existing) {
         mutableStateOf(existing?.amount?.let { String.format(Locale.UK, "%.2f", it) } ?: "")
@@ -1245,6 +1256,14 @@ private fun RunningCostDialog(
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (uploadReceipt != null && receiptLink != null) {
+                    uk.co.jwgardenservices.crm.ui.common.ReceiptField(
+                        path = receipt,
+                        onPath = { receipt = it },
+                        upload = uploadReceipt,
+                        linkFor = receiptLink,
+                    )
+                }
                 if (parsed > 0.0 && frequency != CostFrequency.Monthly && !oneOff) {
                     Text(
                         text = "That is ${money(parsed * frequency.perYear / 12.0)} a month.",
@@ -1265,6 +1284,7 @@ private fun RunningCostDialog(
                             frequency = frequency.key,
                             notes = notes.ifBlank { null },
                             spentOn = if (oneOff) spentOn else null,
+                            receiptPath = receipt,
                         ),
                     )
                 },

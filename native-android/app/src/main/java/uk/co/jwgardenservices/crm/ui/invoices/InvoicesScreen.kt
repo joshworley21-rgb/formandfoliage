@@ -572,7 +572,13 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                     try {
                         val result = viewModel.createInvoice(input)
                         creatingOneOff = false
-                        toast("Draft ${result.number} created")
+                        toast(
+                            if (result.invoiceId.startsWith("local-")) {
+                                "No signal: saved as a draft on the phone. It gets its number when you're online."
+                            } else {
+                                "Draft ${result.number} created"
+                            },
+                        )
                     } catch (error: Exception) {
                         createError = error.message ?: "Could not create the invoice"
                     }

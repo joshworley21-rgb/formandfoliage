@@ -22,6 +22,7 @@ import uk.co.jwgardenservices.crm.data.prices.SupplierPrice
 import uk.co.jwgardenservices.crm.domain.QuoteMaterials
 import uk.co.jwgardenservices.crm.data.repository.deleteQuote
 import uk.co.jwgardenservices.crm.data.repository.createLocalInvoice
+import uk.co.jwgardenservices.crm.data.repository.createInvoiceOrHold
 import uk.co.jwgardenservices.crm.data.repository.deleteInvoice
 import uk.co.jwgardenservices.crm.data.repository.convertEnquiryToClient
 import uk.co.jwgardenservices.crm.data.repository.markInvoicePaid
@@ -2276,9 +2277,13 @@ class VoiceActionRunner(
                     uk.co.jwgardenservices.crm.data.model.OneOffLine(it.description, it.quantity, it.unitPrice, workDay.toString())
                 },
             )
-            val made = runCatching { repository.createInvoice(input) }.getOrElse { error ->
-                return@commit "I couldn't raise it just now (${error.message ?: "no signal"}). " +
-                    "Try again with signal, or use One-off on the Invoices screen."
+            val made = runCatching { repository.createInvoiceOrHold(input) }.getOrElse { error ->
+                return@commit "I couldn't raise it: ${error.message ?: "the server said no"}."
+            }
+            if (made.invoiceId.startsWith("local-")) {
+                pendingSend = null
+                return@commit "No signal, so it's saved on the phone as a draft for ${client.name}, ${money(made.total)}. " +
+                    "It gets its proper number when you're back online."
             }
             val totalValue = if (made.total > 0.0) made.total else total
             pendingSend = PendingSend(made.invoiceId, client.name, totalValue, draftInvoiceMessage(client, listOf(workDay)))

@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -81,6 +82,7 @@ import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    var bookingFor by remember { mutableStateOf<Client?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Client?>(null) }
@@ -212,9 +214,49 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         { saveError = null; editing = client }
                     },
                     onPhotos = { photoHistory = client },
+                    onBook = if (isStaff) null else ({ bookingFor = client }),
                 )
             }
         }
+    }
+
+    // "Add to rota" straight from the client: the Rota's booking window, with them picked.
+    bookingFor?.let { client ->
+        var bookError by remember(client.id) { mutableStateOf<String?>(null) }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val booked = { android.widget.Toast.makeText(context, "${client.name} added to the rota", android.widget.Toast.LENGTH_SHORT).show() }
+        uk.co.jwgardenservices.crm.ui.schedule.JobEditorDialog(
+            existing = null,
+            clients = state.clients,
+            jobs = state.jobs,
+            initialClientId = client.id,
+            saving = state.saving,
+            errorMessage = bookError,
+            onDismiss = { if (!state.saving) bookingFor = null },
+            onSave = { draft ->
+                scope.launch {
+                    try {
+                        viewModel.saveJob(draft)
+                        bookingFor = null
+                        booked()
+                    } catch (error: Exception) {
+                        bookError = error.message ?: "Could not book the job"
+                    }
+                }
+            },
+            onBookSeries = { draft ->
+                scope.launch {
+                    try {
+                        viewModel.bookSeries(draft)
+                        bookingFor = null
+                        booked()
+                    } catch (error: Exception) {
+                        bookError = error.message ?: "Could not book the run"
+                    }
+                }
+            },
+            onDelete = null,
+        )
     }
 
     photoHistory?.let { client ->
@@ -286,6 +328,8 @@ private fun ClientCard(
     onClick: (() -> Unit)?,
     onPhotos: (() -> Unit)?,
     status: uk.co.jwgardenservices.crm.domain.ClientStatus? = null,
+    /** Book them onto the rota; null for staff. */
+    onBook: (() -> Unit)? = null,
     today: java.time.LocalDate = java.time.LocalDate.now(),
 ) {
     JwCard(
@@ -380,6 +424,17 @@ private fun ClientCard(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp),
                 )
+            }
+            onBook?.let { book ->
+                androidx.compose.material3.TextButton(onClick = book) {
+                    Icon(
+                        Icons.Outlined.EventAvailable,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add to rota")
+                }
             }
         }
         }

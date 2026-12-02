@@ -54,6 +54,7 @@ import uk.co.jwgardenservices.crm.data.model.JobPhoto
 import uk.co.jwgardenservices.crm.data.model.JobPhotoWithUrl
 import uk.co.jwgardenservices.crm.data.model.JobTask
 import uk.co.jwgardenservices.crm.data.model.NewInvoiceInput
+import uk.co.jwgardenservices.crm.data.model.OneOffLine
 import uk.co.jwgardenservices.crm.data.model.RebuildInvoiceResult
 import uk.co.jwgardenservices.crm.data.model.Quote
 import uk.co.jwgardenservices.crm.data.model.QuoteDraft
@@ -105,9 +106,11 @@ suspend fun CrmRepository.createLocalInvoice(
     val user = userId()
     val rows = input.visitIds.mapNotNull { visits.findById(it) }
         .filter { !it.billed && it.invoiceId == null }
-    if (rows.isEmpty()) return null
+    // A one-off invoice's typed lines are held too, with no visit behind them.
+    val typed = input.lines
+    if (rows.isEmpty() && typed.isEmpty()) return null
     val id = "local-${UUID.randomUUID()}"
-    val subtotal = rows.sumOf { it.amount }
+    val subtotal = rows.sumOf { it.amount } + typed.sumOf { round2(it.quantity * it.unitPrice) } + input.retainerAmount
     val vatRate = settings?.vatRate ?: 0.0
     val vat = if (settings?.vatRegistered == true) subtotal * vatRate / 100.0 else 0.0
     val total = subtotal + vat
@@ -123,8 +126,8 @@ suspend fun CrmRepository.createLocalInvoice(
         number = number,
         issueDate = issued.toString(),
         dueDate = due.toString(),
-        periodStart = rows.minOfOrNull { it.visitDate },
-        periodEnd = rows.maxOfOrNull { it.visitDate },
+        periodStart = (rows.map { it.visitDate } + typed.mapNotNull { it.date }).minOrNull(),
+        periodEnd = (rows.map { it.visitDate } + typed.mapNotNull { it.date }).maxOrNull(),
         subtotal = round2(subtotal),
         vatAmount = round2(vat),
         total = round2(total),
@@ -147,7 +150,18 @@ suspend fun CrmRepository.createLocalInvoice(
             )
         },
     )
-    val items = lines.mapIndexed { index, line ->
+    val typedLines = typed.map { line ->
+        uk.co.jwgardenservices.crm.domain.InvoiceLines.Line(
+            visitId = null,
+            itemDate = line.date ?: issued.toString(),
+            description = line.description,
+            quantity = line.quantity,
+            unitPrice = line.unitPrice,
+            amount = round2(line.quantity * line.unitPrice),
+            grouped = false,
+        )
+    }
+    val items = (lines + typedLines).mapIndexed { index, line ->
         InvoiceItem(
             id = UUID.randomUUID().toString(),
             userId = user,
@@ -179,8 +193,13 @@ suspend fun CrmRepository.reconcileLocalInvoices(): Int {
     val pending = observeInvoices().first().filter { it.id.startsWith("local-") }
     var promoted = 0
     for (invoice in pending) {
-        val visitIds = invoiceLines.forInvoice(invoice.id).mapNotNull { it.visitId }
-        if (visitIds.isEmpty()) {
+        val held = invoiceLines.forInvoice(invoice.id)
+        val visitIds = held.mapNotNull { it.visitId }.distinct()
+        // Typed lines (a one-off invoice made with no signal) go up as they were written.
+        val typed = held.filter { it.visitId == null }.map {
+            OneOffLine(it.description, it.quantity, it.unitPrice, it.itemDate)
+        }
+        if (visitIds.isEmpty() && typed.isEmpty()) {
             database.withTransaction {
                 invoices.deleteById(invoice.id)
                 invoiceLines.deleteByInvoice(invoice.id)
@@ -188,7 +207,15 @@ suspend fun CrmRepository.reconcileLocalInvoices(): Int {
             continue
         }
         val created = runCatching {
-            createInvoice(NewInvoiceInput(clientId = invoice.clientId, visitIds = visitIds))
+            createInvoice(
+                NewInvoiceInput(
+                    clientId = invoice.clientId,
+                    visitIds = visitIds,
+                    lines = typed,
+                    notes = invoice.notes,
+                    dueDate = invoice.dueDate,
+                ),
+            )
         }.getOrNull() ?: continue
         database.withTransaction {
             invoices.deleteById(invoice.id)
@@ -406,6 +433,19 @@ suspend fun CrmRepository.deleteInvoice(id: String) {
         onQueued()
     }
 
+/**
+ * Create on the server; with no signal, a one-off invoice is held on the
+ * phone as a draft and created properly by [reconcileLocalInvoices] once
+ * there is signal. A refusal from the server is still an error.
+ */
+suspend fun CrmRepository.createInvoiceOrHold(input: NewInvoiceInput): CreateInvoiceResult =
+    try {
+        createInvoice(input)
+    } catch (error: Exception) {
+        if (input.lines.isEmpty() || !isNetworkFailure(error)) throw error
+        createLocalInvoice(input, settings.get()) ?: throw error
+    }
+
 internal suspend fun CrmRepository.invokeFunction(name: String, body: JsonObject): String {
         val response = try {
             client.functions.invoke(name, body)
@@ -430,7 +470,7 @@ internal suspend fun CrmRepository.invokeFunction(name: String, body: JsonObject
 suspend fun CrmRepository.quoteItems(quoteId: String): List<QuoteItem> = quoteLines.forQuote(quoteId)
 
 /** A failure that means "no signal", as opposed to the server saying no. */
-private fun isNetworkFailure(error: Throwable): Boolean =
+internal fun isNetworkFailure(error: Throwable): Boolean =
     generateSequence(error) { it.cause }.take(6).any { cause ->
         cause is IOException || cause::class.simpleName.orEmpty().let { "Timeout" in it || "HttpRequest" in it || "UnresolvedAddress" in it }
     }

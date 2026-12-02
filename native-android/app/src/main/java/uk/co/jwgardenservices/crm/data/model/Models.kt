@@ -56,6 +56,8 @@ data class Visit(
     val billed: Boolean = false,
     @SerialName("invoice_id") val invoiceId: String? = null,
     val missed: Boolean = false,
+    /** A photo of the receipt for the materials, in storage. */
+    @SerialName("receipt_path") val receiptPath: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
 )
@@ -125,6 +127,8 @@ data class RunningCost(
     val notes: String? = null,
     /** The day a one-off expense was paid; null for recurring costs. */
     @SerialName("spent_on") val spentOn: String? = null,
+    /** A photo of the receipt, in storage. */
+    @SerialName("receipt_path") val receiptPath: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
 )
@@ -137,6 +141,7 @@ data class RunningCostDraft(
     val frequency: String,
     val notes: String? = null,
     val spentOn: String? = null,
+    val receiptPath: String? = null,
 )
 
 @Serializable
@@ -220,6 +225,8 @@ data class VisitDraft(
     val completesJobId: String? = null,
     /** What that job becomes: a missed visit closes it as missed. */
     val jobOutcome: String = "done",
+    /** Null keeps any receipt already on the visit; blank removes it. */
+    val receiptPath: String? = null,
 )
 
 /** The writable part of one scheduled job. */

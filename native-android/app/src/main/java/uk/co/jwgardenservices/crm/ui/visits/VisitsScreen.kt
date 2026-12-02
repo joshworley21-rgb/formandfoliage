@@ -289,6 +289,8 @@ fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
             invoices = state.invoices,
             saving = state.saving,
             errorMessage = saveError,
+            uploadReceipt = { bytes -> viewModel.uploadReceipt(bytes) },
+            receiptLink = { path -> viewModel.receiptUrl(path) },
             onDismiss = { if (!state.saving) closeEditor() },
             onSave = { draft ->
                 scope.launch {
@@ -547,7 +549,10 @@ private fun VisitEditorDialog(
     onDismiss: () -> Unit,
     onSave: (VisitDraft) -> Unit,
     onDelete: (() -> Unit)?,
+    uploadReceipt: (suspend (ByteArray) -> String)? = null,
+    receiptLink: (suspend (String) -> String)? = null,
 ) {
+    var receipt by remember(existing?.id) { mutableStateOf(existing?.receiptPath) }
     val initialClient = existing?.clientId ?: clients.firstOrNull()?.id.orEmpty()
     val initialClientRecord = clients.find { it.id == initialClient }
     val initialMode = if (initialClientRecord?.billingMode == "fixed") PayMode.DAY else PayMode.HOURLY
@@ -679,6 +684,15 @@ private fun VisitEditorDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    // The receipt for the materials, kept for the tax return.
+                    if ((parsedMaterials > 0 || receipt != null) && uploadReceipt != null && receiptLink != null) {
+                        uk.co.jwgardenservices.crm.ui.common.ReceiptField(
+                            path = receipt,
+                            onPath = { receipt = it },
+                            upload = uploadReceipt,
+                            linkFor = receiptLink,
+                        )
+                    }
 
                     if (!locked) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -807,6 +821,8 @@ private fun VisitEditorDialog(
                                     missed = missed,
                                     completesJobId = matchedJob?.id,
                                     jobOutcome = if (missed) "missed" else "done",
+                                    // Blank removes a receipt that was there.
+                                    receiptPath = receipt ?: if (existing?.receiptPath != null) "" else null,
                                 ),
                             )
                         },

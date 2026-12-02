@@ -131,6 +131,14 @@ ALTER TABLE public.clients
 ALTER TABLE public.running_costs
   ADD COLUMN IF NOT EXISTS spent_on date;
 
+-- ---------- 20261202090000_receipt_photos.sql ----------
+
+-- A photo of the receipt for a running/one-off cost, or for a visit's
+-- materials. The file lives in the job-photos bucket under
+-- <owner>/receipts/, which the existing storage policy already covers.
+ALTER TABLE public.running_costs ADD COLUMN IF NOT EXISTS receipt_path text;
+ALTER TABLE public.visits ADD COLUMN IF NOT EXISTS receipt_path text;
+
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;
 CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
   version text PRIMARY KEY,
@@ -152,5 +160,7 @@ INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261130120000', 'client_greeting_name') ON CONFLICT (version) DO NOTHING;
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261201090000', 'one_off_costs') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261202090000', 'receipt_photos') ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

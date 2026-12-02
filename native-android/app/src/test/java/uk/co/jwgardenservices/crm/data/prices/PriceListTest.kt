@@ -109,4 +109,17 @@ class PriceListTest {
         assertNull(PriceList.shoppingFor("find me the best price to charge Mrs Smith"))
         assertNull(PriceList.shoppingFor("book Smith in for Tuesday"))
     }
+
+    @Test
+    fun partialPricesFillInWhileACheckRuns() {
+        val bark = SupplierPrice("", "Ornamental Bark", "60 Litre Bag", "Bark", 9.75, 8.13, "bark-p-1", 0L)
+        val newer = bark.copy(priceIncVat = 10.25)
+        val turf = SupplierPrice("", "Turf", "1 m2", "Turf", 4.0, 3.33, "turf-p-2", 0L)
+        val merged = PriceList.merge(PriceSnapshot(finishedAt = 100L, items = listOf(bark)), listOf(newer, turf), startedAt = 500L)
+        org.junit.Assert.assertEquals(2, merged.items.size)
+        org.junit.Assert.assertEquals(10.25, merged.items.first { it.name == "Ornamental Bark" }.priceIncVat, 0.0)
+        org.junit.Assert.assertEquals(100L, merged.finishedAt)
+        // With no finished list yet, it dates from when the check began.
+        org.junit.Assert.assertEquals(500L, PriceList.merge(PriceSnapshot(), listOf(turf), 500L).finishedAt)
+    }
 }

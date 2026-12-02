@@ -281,6 +281,11 @@ suspend fun CrmRepository.saveVisit(draft: VisitDraft) {
             billed = existing?.billed == true || existing?.invoiceId != null,
             invoiceId = existing?.invoiceId,
             missed = if (locked) existing!!.missed else draft.missed,
+            receiptPath = when {
+                draft.receiptPath == null -> existing?.receiptPath
+                draft.receiptPath.isBlank() -> null
+                else -> draft.receiptPath
+            },
             createdAt = existing?.createdAt,
             updatedAt = null,
         )

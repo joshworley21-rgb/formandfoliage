@@ -37,6 +37,49 @@ object Corrections {
         if (meant.split(' ').size < 2) return null
         return Correction.Redo(meant)
     }
+
+    private val EDGE_WORDS = setOf(
+        "a", "an", "the", "to", "for", "with", "and", "of", "is", "his", "her", "their", "which", "you",
+        "i", "can", "could", "me", "my", "on", "in", "it", "that", "this", "please", "send", "message",
+    )
+
+    /**
+     * "No, I meant … Louisa and George …" after it heard "… which enjoys his …":
+     * the words it got instead of a client's name, to offer as a nickname for
+     * that client. Null unless exactly one client is named in what was meant
+     * and not in what was heard, and the stand-in is one to three real words.
+     */
+    fun misheardName(heard: String, meant: String, clientNames: List<String>): Pair<String, String>? {
+        fun words(t: String) = t.lowercase(Locale.UK).replace("’", "'").replace(Regex("'s\\b"), "")
+            .replace(Regex("[^a-z0-9' ]"), " ").split(Regex("\\s+")).filter { it.isNotBlank() }
+        val heardWords = words(heard)
+        val meantWords = words(meant)
+        val meantText = " ${meantWords.joinToString(" ")} "
+        val heardText = " ${heardWords.joinToString(" ")} "
+        val named = clientNames.filter { name ->
+            val n = " ${words(name).joinToString(" ")} "
+            n.isNotBlank() && meantText.contains(n) && !heardText.contains(n)
+        }
+        val client = named.singleOrNull() ?: return null
+        val nameWords = words(client).toSet()
+        val meantSet = meantWords.toSet()
+        // The longest run of heard words that are not in what was meant…
+        var best = emptyList<String>()
+        var run = mutableListOf<String>()
+        for (w in heardWords + listOf("\u0000")) {
+            if (w != "\u0000" && w !in meantSet) {
+                run += w
+            } else {
+                if (run.size > best.size) best = run.toList()
+                run = mutableListOf()
+            }
+        }
+        // …less the small words either side of it.
+        val trimmed = best.dropWhile { it in EDGE_WORDS }.dropLastWhile { it in EDGE_WORDS }
+        if (trimmed.isEmpty() || trimmed.size > 3) return null
+        if (trimmed.any { it in nameWords } || trimmed.joinToString("").length < 3) return null
+        return trimmed.joinToString(" ") to client
+    }
 }
 
 /**

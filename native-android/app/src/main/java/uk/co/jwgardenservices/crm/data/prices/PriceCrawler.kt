@@ -63,6 +63,10 @@ object PriceCrawler {
 
     fun inProgress(context: Context): Boolean = stateFile(context).exists()
 
+    /** Prices found so far by a check still running, and when it started; null with none under way. */
+    fun partial(context: Context): Pair<Long, List<SupplierPrice>>? =
+        readState(stateFile(context))?.let { it.startedAt to it.items }
+
     /** Throws away a half-finished walk, so the next one starts from the top. */
     fun reset(context: Context) {
         stateFile(context).delete()
@@ -142,7 +146,7 @@ object PriceCrawler {
                 // Each size has its own page, all showing the same table: read it once.
                 found.forEach { seen += it.path }
             }
-            if (pagesRead % 10 == 0) save()
+            if (pagesRead % 10 == 0 || (!fromCategories && pagesRead % 3 == 0)) save()
             publish()
             delay(PAUSE_MS)
         }
