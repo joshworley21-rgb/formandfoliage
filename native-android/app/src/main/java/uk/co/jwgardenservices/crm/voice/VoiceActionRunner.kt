@@ -407,6 +407,8 @@ class VoiceActionRunner(
         if (uk.co.jwgardenservices.crm.data.repository.DraftExtras.wantsUndraft(text)) {
             undraft(text)?.let { return it }
         }
+        // "Invoice Peter £450 for fencing": a one-off invoice, not his visits.
+        OneOffInvoiceRequests.parse(text)?.let { items -> return oneOffInvoice(transcript, items) }
         // "Send / WhatsApp / draft a message for Louisa and George's invoice":
         // their invoice is already in drafts, so offer that one, whatever the
         // sentence was classified as.
@@ -2250,6 +2252,43 @@ class VoiceActionRunner(
         return note
             .replace(Regex("\\s+"), " ")
             .trim(' ', ',', '-', '\u2014')
+    }
+
+    /**
+     * A one-off invoice for work that was never a visit. The client must
+     * already be in Clients; nothing is made until the owner says yes, and it
+     * stays in drafts until sent.
+     */
+    private suspend fun oneOffInvoice(text: String, items: List<OneOffInvoiceRequests.Item>): String {
+        val clients = repository.observeClients().first()
+        val total = OneOffInvoiceRequests.total(items)
+        val client = clientFor(clients, text)
+            ?: return "Who's the ${money(total)} invoice for? They need to be in your clients first — " +
+                "if they're new, add them in Clients, then ask again."
+        lastMentionedClientId = client.id
+        val workDay = VoiceCalendar.dateIn(text, LocalDate.now(), preferPast = true) ?: LocalDate.now()
+        val what = OneOffInvoiceRequests.describe(items) { money(it) }
+        return commit("Raise a one-off invoice for ${client.name}: $what. ${money(total)} in all") {
+            val input = NewInvoiceInput(
+                clientId = client.id,
+                visitIds = emptyList(),
+                lines = items.map {
+                    uk.co.jwgardenservices.crm.data.model.OneOffLine(it.description, it.quantity, it.unitPrice, workDay.toString())
+                },
+            )
+            val made = runCatching { repository.createInvoice(input) }.getOrElse { error ->
+                return@commit "I couldn't raise it just now (${error.message ?: "no signal"}). " +
+                    "Try again with signal, or use One-off on the Invoices screen."
+            }
+            val totalValue = if (made.total > 0.0) made.total else total
+            pendingSend = PendingSend(made.invoiceId, client.name, totalValue, draftInvoiceMessage(client, listOf(workDay)))
+            CallLedger.record("One-off invoice for ${client.name}, ${money(totalValue)}") {
+                runCatching { repository.deleteInvoice(made.invoiceId) }
+                pendingSend = null
+                "That draft invoice is gone."
+            }
+            slow("Done — ${made.number} for ${client.name}, ${money(totalValue)}, is in drafts. Send it, or leave it in drafts?")
+        }
     }
 
     private suspend fun raiseInvoice(text: String): String {

@@ -59,7 +59,12 @@ object Materials {
     /** A materials question, or null when the sentence is something else. */
     fun parse(text: String): Request? {
         val lower = text.lowercase(Locale.UK).replace(",", "")
-        val asks = Regex("""\b(how much|how many|what do i need|quantity|enough)\b""").containsMatchIn(lower)
+        // "Price up bark for 72m2", "what would it cost", "work out compost for…"
+        // are the same question as "how much bark".
+        val asks = Regex(
+            """\b(how much|how many|what do i need|what would i need|quantity|enough|price|prices|pricing|priced|""" +
+                """cost|costs|costing|quote|work out|calculate|estimate)\b""",
+        ).containsMatchIn(lower)
         if (!asks) return null
         val kind = Kind.entries.firstOrNull { kind -> kind.words.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(lower) } }
             ?: return null

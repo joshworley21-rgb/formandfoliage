@@ -355,6 +355,9 @@ object IntentRules {
             // answer — not "who owes me", which the catch-all below gave.
             InvoiceRequests.wantsExistingInvoice(text) -> SpokenIntent.RaiseInvoice
 
+            // "Invoice Peter £450 for fencing": a one-off invoice with typed lines.
+            OneOffInvoiceRequests.parse(text) != null -> SpokenIntent.RaiseInvoice
+
             // Drafting money: explicit verbs only, and before the catch-all
             // "invoice" rule below. The draft is always read back for review;
             // nothing is emailed by voice.

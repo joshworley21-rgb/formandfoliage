@@ -56,4 +56,15 @@ class MaterialsTest {
         assertTrue(answer, answer.contains("28 × Melcourt Ornamental Bark"))
         assertTrue(answer, answer.contains("£280.00"))
     }
+
+    @Test
+    fun pricingWordsAskTheSameQuestion() {
+        // From the Secretary chat: this went to the web instead of the price list.
+        val bark = Materials.parse("cab you price up bark in bulk bags for an area 72m2")!!
+        assertEquals(Materials.Kind.Bark, bark.kind)
+        assertEquals(72.0, bark.areaM2, 0.0)
+        assertEquals(Materials.Kind.Gravel, Materials.parse("what would gravel cost for 5m x 4m")!!.kind)
+        assertEquals(Materials.Kind.Topsoil, Materials.parse("work out topsoil for 20 square metres at 10cm")!!.kind)
+        assertNull(Materials.parse("price up the Smith quote"))
+    }
 }
