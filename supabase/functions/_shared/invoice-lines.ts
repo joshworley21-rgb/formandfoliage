@@ -40,6 +40,18 @@ export type InvoiceLine = {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
+ * Notes older versions of the phone app saved as a visit's description to say
+ * how it was logged. They are not the work, so a customer never sees them.
+ */
+const LOGGING_NOTES = new Set(["completed by voice", "filled in by voice", "logged by voice"]);
+
+/** The visit's description as work to print, or "" for none or a logging note. */
+export function workDescription(description: string | null): string {
+  const text = description?.trim() ?? "";
+  return LOGGING_NOTES.has(text.toLowerCase()) ? "" : text;
+}
+
+/**
  * The lines one visit becomes: labour, and materials when there were any.
  *
  * `fixedPrice` clients are billed a price for the day rather than by the hour,
@@ -72,7 +84,7 @@ export function linesForVisit(
       visit_id: visit.id,
       item_date: visit.visit_date,
       description:
-        visit.description?.trim() ||
+        workDescription(visit.description) ||
         (opts.fixedPrice ? "Garden maintenance visit" : "Garden maintenance"),
       quantity: rateExplainsIt ? hours : 1,
       unit_price: rateExplainsIt ? rate : labour,
@@ -147,18 +159,30 @@ export function datesLabel(dates: string[], maxListed = 6): string {
   return sorted.map(dayMonth).join(", ");
 }
 
+/** A materials line, as [linesForVisit] names them. */
+export function isMaterials(line: InvoiceLine): boolean {
+  return /^materials\b/i.test(line.description);
+}
+
+const fmtHours = (h: number) => {
+  const n = round2(h);
+  return `${Number.isInteger(n) ? n : n.toString()} ${n === 1 ? "hr" : "hrs"}`;
+};
+
 /**
- * Collapses repeat visits that cost the same into one line with a quantity.
+ * Collapses repeat visits into one line, and puts the work before the
+ * materials, which is how anybody would write a month out by hand:
  *
- * A fortnightly round produced a line per visit, all saying the same thing for
- * the same money: six rows to say "six mows". They become "4 visits" at the
- * price of one, which is how anybody would write it out by hand.
+ *   Garden maintenance — 4 visits, 11 hrs: 5, 12, 19, 26 Nov   11 x £30 = £330
+ *   Materials — compost: 5, 12 Nov                               2 x £12 = £24
  *
- * Two lines merge only when their wording and their figures both match. Same
- * money is not enough on its own — a full day and a normal visit that happen
- * to come to the same total are different work, and so are two visits
- * described differently. Anything that does not match is left exactly as it
- * was, which is what keeps the odd one out visible.
+ * Two lines merge when they read the same and are charged at the same unit
+ * price. Their quantities add, so a fortnightly round of different lengths
+ * at the hourly rate becomes one line of hours that still multiplies out,
+ * and day-rate visits become "4 x £270". Same money is not enough on its own
+ * — a full day and a normal visit that happen to come to the same total are
+ * different work, and so are two visits described differently. Anything that
+ * does not match is left exactly as it was, which keeps the odd one out visible.
  *
  * The grouped line keeps one of its visits' ids. It has to keep a real one: a
  * null visit_id is how a typed retainer line is told apart from a computed
@@ -168,7 +192,7 @@ export function datesLabel(dates: string[], maxListed = 6): string {
 export function groupLines(lines: InvoiceLine[]): InvoiceLine[] {
   const groups = new Map<string, InvoiceLine[]>();
   for (const line of lines) {
-    const key = `${line.description}|${line.amount}|${line.unit_price}|${line.quantity}`;
+    const key = `${line.description}|${line.unit_price}`;
     const existing = groups.get(key);
     if (existing) existing.push(line);
     else groups.set(key, [line]);
@@ -184,32 +208,83 @@ export function groupLines(lines: InvoiceLine[]): InvoiceLine[] {
       .filter((d): d is string => Boolean(d))
       .sort();
     const label = datesLabel(dates);
+    const quantity = round2(group.reduce((sum, l) => sum + l.quantity, 0));
+    const amount = round2(group.reduce((sum, l) => sum + l.amount, 0));
+    // The quantity column says how many; the words say what of. Visits
+    // charged by the hour add up hours, so say both.
+    const what = isMaterials(first)
+      ? ""
+      : quantity === group.length
+        ? ` — ${group.length} visits`
+        : ` — ${group.length} visits, ${fmtHours(quantity)}`;
+    const description = isMaterials(first)
+      ? `${first.description}${label ? `: ${label}` : ""}`
+      : `${first.description}${what}${label ? `: ${label}` : ""}`;
     return {
       visit_id: first.visit_id,
-      // The earliest of the days it covers, rather than nothing. A grouped
-      // line has no single date, but item_date is the only thing an invoice's
-      // lines are ordered by — and Postgres sorts nulls last, so a null here
-      // would drop the whole round to the bottom of the invoice, underneath
-      // work that happened after it.
-      //
-      // It is sorted on and not printed: the description below already names
-      // every date, so printing this one too would say the fifth of August
-      // twice in one line. `grouped` is what tells the invoice that.
+      // The earliest of the days it covers, rather than nothing: item_date is
+      // what an invoice's lines are ordered by, and Postgres sorts nulls last.
+      // It is not printed: the description already names every date.
       item_date: dates[0] ?? first.item_date,
-      description: `${first.description} — ${group.length} visits${label ? `: ${label}` : ""}`,
-      quantity: group.length,
-      unit_price: first.amount,
-      amount: round2(first.amount * group.length),
+      description,
+      quantity,
+      unit_price: first.unit_price,
+      amount,
       grouped: true,
     };
   });
 
-  // Still in date order, so the invoice reads down the month as it did before.
+  // Work first and materials after, each in date order, so the invoice reads
+  // down the month and the materials are together where they can be checked.
   const sortKeys = [...groups.values()].map(
     (group) => group.map((l) => l.item_date ?? "").sort()[0] ?? "",
   );
   return merged
-    .map((line, i) => ({ line, at: sortKeys[i] ?? "" }))
+    .map((line, i) => ({ line, at: `${isMaterials(line) ? 1 : 0}|${sortKeys[i] ?? ""}` }))
     .sort((a, b) => a.at.localeCompare(b.at))
     .map((entry) => entry.line);
 }
+
+export type RawTypedLine = {
+  description?: string;
+  quantity?: number;
+  unitPrice?: number;
+  date?: string | null;
+};
+
+export type TypedLine = {
+  description: string;
+  quantity: number;
+  unitPrice: number;
+  date: string | null;
+};
+
+/** Typed lines as given, checked: a name, a quantity above nothing, a real price. */
+export function typedLines(raw: RawTypedLine[] | undefined | null): TypedLine[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((line, i) => {
+    const description = String(line?.description ?? "").trim();
+    const quantity = Number(line?.quantity ?? 1);
+    const unitPrice = Number(line?.unitPrice ?? 0);
+    const date = line?.date?.trim() ? line.date.trim() : null;
+    if (!description) throw new Error(`Line ${i + 1} needs a description`);
+    if (!Number.isFinite(quantity) || quantity <= 0)
+      throw new Error(`Line ${i + 1} needs a quantity`);
+    if (!Number.isFinite(unitPrice)) throw new Error(`Line ${i + 1} needs a price`);
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date))
+      throw new Error(`Line ${i + 1} has an invalid date`);
+    return { description, quantity: round2(quantity), unitPrice: round2(unitPrice), date };
+  });
+}
+
+type VisitRow = {
+  id: string;
+  visit_date: string;
+  hours: number;
+  description: string | null;
+  materials_cost: number;
+  materials_note: string | null;
+  amount: number;
+  billed: boolean;
+  missed: boolean;
+};

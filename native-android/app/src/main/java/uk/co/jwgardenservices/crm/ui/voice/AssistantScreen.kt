@@ -25,7 +25,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -35,13 +38,20 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -73,11 +84,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.widget.Toast
+import uk.co.jwgardenservices.crm.ui.common.glass
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.voice.AssistantService
 import uk.co.jwgardenservices.crm.voice.AssistantTurn
 import uk.co.jwgardenservices.crm.voice.CallLedger
+import uk.co.jwgardenservices.crm.voice.ChatHints
 import uk.co.jwgardenservices.crm.voice.SherpaSpeechService
 
 /**
@@ -93,12 +106,13 @@ import uk.co.jwgardenservices.crm.voice.SherpaSpeechService
  * the next call is quick.
  */
 @Composable
-fun AssistantScreen() {
+fun AssistantScreen(onOpenSettings: (() -> Unit)? = null) {
     val context = LocalContext.current
     var service by remember { mutableStateOf<AssistantService?>(null) }
     var state by remember { mutableStateOf(SherpaSpeechService.UiState()) }
     var speaking by remember { mutableStateOf(false) }
     var thinking by remember { mutableStateOf(false) }
+    var thinkingStatus by remember { mutableStateOf("Thinking…") }
     val scope = rememberCoroutineScope()
     var callActive by remember { mutableStateOf(false) }
     var dialling by remember { mutableStateOf(false) }
@@ -107,6 +121,25 @@ fun AssistantScreen() {
     var connectedAt by remember { mutableLongStateOf(0L) }
     var turns by remember { mutableStateOf<List<AssistantTurn>>(emptyList()) }
     var granted by remember { mutableStateOf(micGranted(context)) }
+    var draft by remember { mutableStateOf("") }
+    var speakReplies by remember { mutableStateOf(false) }
+    // Live connection state, from the system's own network callbacks (no polling).
+    var online by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+        online = uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.online(context)
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                online = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }
+            override fun onLost(network: android.net.Network) {
+                online = false
+            }
+        }
+        runCatching { manager?.registerDefaultNetworkCallback(callback) }
+        onDispose { runCatching { manager?.unregisterNetworkCallback(callback) } }
+    }
+    LaunchedEffect(service, speakReplies) { service?.setChatSpeak(speakReplies) }
 
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -138,6 +171,8 @@ fun AssistantScreen() {
             // Unbind, but leave the service running: the model stays loaded
             // for the next visit. The microphone closes while we are away.
             service?.pauseListening()
+            // Free the big chat model shortly after leaving, unless we're back.
+            service?.scheduleChatRelease()
             service = null
             runCatching { context.unbindService(connection) }
         }
@@ -163,6 +198,7 @@ fun AssistantScreen() {
         launch { bound.speechState.collect { state = it } }
         launch { bound.speaking.collect { speaking = it } }
         launch { bound.thinking.collect { thinking = it } }
+        launch { bound.thinkingStatus.collect { thinkingStatus = it } }
         launch { bound.callActive.collect { callActive = it } }
         launch { bound.dialling.collect { dialling = it } }
         launch { bound.muted.collect { muted = it } }
@@ -179,7 +215,7 @@ fun AssistantScreen() {
         !granted -> "Microphone permission needed"
         !callActive -> "Ready to call"
         dialling -> "Dialling…"
-        thinking -> "Thinking…"
+        thinking -> thinkingStatus
         speaking -> "Speaking…"
         state.phase == SherpaSpeechService.Phase.Listening -> "Connected"
         state.phase == SherpaSpeechService.Phase.Error -> "Unavailable"
@@ -189,9 +225,8 @@ fun AssistantScreen() {
     val busy = speaking || thinking
 
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+        // The wash behind this page comes from the main scaffold, like every other page.
+        modifier = Modifier.fillMaxSize(),
     ) {
         // Short screens (small phones, split screen) get a smaller orb and
         // tighter spacing so the controls and transcript always fit.
@@ -201,6 +236,7 @@ fun AssistantScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .padding(
                 horizontal = if (compact) 16.dp else 24.dp,
                 vertical = if (compact) 8.dp else 14.dp,
@@ -225,17 +261,31 @@ fun AssistantScreen() {
             )
             return@Column
         }
+        // Chat first: type here, or tap the phone to talk. Both feed the same
+        // assistant, so the conversation is one thread either way.
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Form & Foliage",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.weight(1f))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Secretary",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            IconButton(onClick = { speakReplies = !speakReplies }) {
+                Icon(
+                    imageVector = if (speakReplies) {
+                        Icons.AutoMirrored.Filled.VolumeUp
+                    } else {
+                        Icons.AutoMirrored.Filled.VolumeOff
+                    },
+                    contentDescription = if (speakReplies) "Replies are read aloud" else "Replies are silent",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (turns.isNotEmpty()) {
                 IconButton(onClick = { service?.clearTranscript() }) {
                     Icon(
@@ -245,96 +295,59 @@ fun AssistantScreen() {
                     )
                 }
             }
+            if (onOpenSettings != null) {
+                IconButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "Secretary settings",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = JwTheme.colors.callGreen,
+                contentColor = JwTheme.colors.onCall,
+                modifier = Modifier.size(44.dp),
+            ) {
+                IconButton(
+                    onClick = {
+                        if (granted) startCall(context) else permission.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                ) {
+                    Icon(
+                        Icons.Filled.Call,
+                        contentDescription = "Call Secretary",
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
         }
 
-        Spacer(Modifier.weight(if (compact) 0.45f else 1.1f))
+        Spacer(Modifier.height(8.dp))
 
-        CallOrb(
-            active = callActive,
-            speaking = busy,
-            loading = dialling,
-            size = orbSize,
-        )
-
-        Spacer(Modifier.height(if (compact) 10.dp else 18.dp))
-
-        Text(
-            text = "Secretary",
-            style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-
-        // The familiar ticking call timer; runs while the call is connected.
-        CallTimer(startedAt = connectedAt, running = callActive && connectedAt > 0L)
-
-        Spacer(Modifier.weight(if (compact) 0.3f else 0.7f))
-
-        SpeakingBars(
-            active = callActive,
-            speaking = busy,
-            level = if (connected) state.level else 0f,
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        Surface(
-            shape = RoundedCornerShape(JwTokens.chipRadius),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-        ) {
-            Text(
-                text = status,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (state.phase == SherpaSpeechService.Phase.Error) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        if (!granted) {
-            Text(
-                text = "Secretary needs the microphone to hear you. Nothing is uploaded.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
+        if (onOpenSettings != null) {
+            SetupBanner(onOpen = onOpenSettings)
             Spacer(Modifier.height(8.dp))
         }
 
+        // Where the Secretary is at a glance: on a call (and what it is doing), and
+        // whether it can reach the internet or is answering from the phone alone.
+        SecretaryStatus(callActive = callActive, muted = muted, speaking = speaking, thinking = thinking, online = online)
+        Spacer(Modifier.height(6.dp))
+
         Transcript(
             turns = turns,
-            partial = state.partial,
-            listening = connected,
+            partial = "",
+            listening = false,
+            thinkingText = if (thinking) thinkingStatus else null,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(2.4f),
+                .weight(1f),
         )
 
-        Spacer(Modifier.height(14.dp))
-
-        CallButton(
-            label = if (granted) "Call" else "Allow microphone",
-            container = JwTheme.colors.callGreen,
-            content = JwTheme.colors.onCall,
-            onClick = {
-                if (granted) startCall(context) else permission.launch(Manifest.permission.RECORD_AUDIO)
-            },
-        ) {
-            Icon(
-                Icons.Filled.Call,
-                contentDescription = "Call Secretary",
-                modifier = Modifier.size(28.dp),
-            )
-        }
-
         if (!callActive && ledger.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             PostCallSummary(
                 entries = ledger,
                 onUndo = { entry ->
@@ -347,6 +360,94 @@ fun AssistantScreen() {
                 },
                 onDismiss = { CallLedger.clear() },
             )
+        }
+
+        val quickReplies = ChatHints.quickReplies(turns.lastOrNull()?.takeIf { !it.fromUser }?.text)
+        if (quickReplies.isNotEmpty() && !thinking) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                quickReplies.forEach { reply ->
+                    OutlinedButton(onClick = { service?.sendText(reply) }) { Text(reply) }
+                }
+            }
+        }
+
+        // Ideas for what to ask, when nothing else is offered: whole questions are sent,
+        // ones that need a detail fill the box for you to finish.
+        if (quickReplies.isEmpty() && !thinking && draft.isBlank() && service != null) {
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(ChatHints.suggestions(java.time.LocalTime.now().hour)) { suggestion ->
+                    androidx.compose.material3.AssistChip(
+                        onClick = {
+                            if (suggestion.endsWith("…")) {
+                                draft = suggestion.removeSuffix("…") + " "
+                            } else {
+                                service?.sendText(suggestion)
+                            }
+                        },
+                        label = { Text(suggestion) },
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        val send = {
+            val typed = draft.trim()
+            if (typed.isNotEmpty() && service != null) {
+                service?.sendText(typed)
+                draft = ""
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glass(RoundedCornerShape(28.dp), strength = 0.78f)
+                .padding(start = 6.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextField(
+                value = draft,
+                onValueChange = {
+                    // Load the clever model once typing starts, not every time the page
+                    // is glanced at: typing a question covers most of the load.
+                    if (draft.isEmpty() && it.isNotEmpty()) service?.warmChat()
+                    draft = it
+                },
+                placeholder = { Text("Message Secretary…") },
+                maxLines = 4,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send() }),
+                modifier = Modifier.weight(1f),
+            )
+            val canSend = draft.isNotBlank() && service != null
+            Surface(
+                shape = CircleShape,
+                color = if (canSend) JwTheme.colors.forest else Color.Transparent,
+                contentColor = if (canSend) JwTheme.colors.brass else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(42.dp),
+            ) {
+                IconButton(onClick = { send() }, enabled = canSend) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(6.dp))
@@ -477,17 +578,21 @@ private fun Transcript(
     partial: String,
     listening: Boolean,
     modifier: Modifier = Modifier,
+    thinkingText: String? = null,
 ) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(JwTokens.cardRadius),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+    Box(
+        modifier = modifier.glass(RoundedCornerShape(JwTokens.sheetRadius), strength = 0.46f),
     ) {
         val listState = rememberLazyListState()
-        val itemCount = turns.size + if (partial.isNotBlank()) 1 else 0
+        val itemCount = turns.size + (if (partial.isNotBlank()) 1 else 0) + (if (thinkingText != null) 1 else 0)
+        val viewport = listState.layoutInfo.viewportSize.height
 
-        LaunchedEffect(itemCount) {
-            if (itemCount > 0) listState.scrollToItem(itemCount - 1)
+        // Follow the conversation to its newest line: a reply replacing the
+        // "thinking" line keeps the count the same, a long reply grows, and
+        // the keyboard shrinks the space, so all of them count. Scrolled to
+        // the very end of the last item, not just its top.
+        LaunchedEffect(itemCount, turns.lastOrNull()?.text, thinkingText, partial, viewport) {
+            if (itemCount > 0) listState.animateScrollToItem(itemCount - 1, Int.MAX_VALUE / 2)
         }
 
         if (itemCount == 0) {
@@ -496,7 +601,8 @@ private fun Transcript(
                     text = if (listening) {
                         "Say “what’s next”, “who owes me” or “log two hours for Smiths”."
                     } else {
-                        "Everything stays on this phone."
+                        "Ask “what’s next”, “who owes me” or “log two hours for Smiths”. " +
+                            "Everything stays on this phone."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -517,6 +623,11 @@ private fun Transcript(
                 if (partial.isNotBlank()) {
                     item {
                         Bubble(text = partial, fromUser = true, pending = true)
+                    }
+                }
+                if (thinkingText != null) {
+                    item {
+                        Bubble(text = thinkingText, fromUser = false, pending = true)
                     }
                 }
             }
@@ -540,14 +651,22 @@ private fun PostCallSummary(
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(
-                text = "This call",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(6.dp))
-            entries.forEach { entry ->
+        Column(modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)) {
+            // One line of header with Dismiss on it, then a row per change:
+            // compact, so the conversation keeps the space.
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (entries.size == 1) "Changed just now" else "Changed just now (${entries.size})",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text("Dismiss", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            val shown = entries.takeLast(2)
+            shown.forEach { entry ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -563,6 +682,8 @@ private fun PostCallSummary(
                     Text(
                         text = entry.label,
                         style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     if (entry.undo != null) {
@@ -573,8 +694,13 @@ private fun PostCallSummary(
                     }
                 }
             }
-            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
-                Text("Dismiss", style = MaterialTheme.typography.labelSmall)
+            if (entries.size > shown.size) {
+                Text(
+                    text = "…and ${entries.size - shown.size} earlier",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 22.dp, bottom = 6.dp),
+                )
             }
         }
     }
@@ -583,24 +709,31 @@ private fun PostCallSummary(
 @Composable
 private fun Bubble(text: String, fromUser: Boolean, pending: Boolean = false) {
     val container = if (fromUser) {
-        MaterialTheme.colorScheme.primaryContainer
+        JwTheme.colors.forest
     } else {
-        MaterialTheme.colorScheme.surfaceVariant
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
     }
     // A streaming partial is a rumour, not a fact: dimmed grey and italic
     // until the turn finalises, so live Nemotron feedback reads as provisional.
     val content = when {
-        fromUser && pending -> MaterialTheme.colorScheme.onSurfaceVariant
-        fromUser -> MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        fromUser && pending -> JwTheme.colors.onForestMuted.copy(alpha = 0.7f)
+        fromUser -> JwTheme.colors.onForestMuted
+        pending -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onSurface
     }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (fromUser) Arrangement.End else Arrangement.Start,
     ) {
         Surface(
-            shape = RoundedCornerShape(JwTokens.cardRadius),
-            color = container,
+            // A chat bubble: rounded, with the corner nearest its speaker squared off.
+            shape = RoundedCornerShape(
+                topStart = 20.dp,
+                topEnd = 20.dp,
+                bottomStart = if (fromUser) 20.dp else 6.dp,
+                bottomEnd = if (fromUser) 6.dp else 20.dp,
+            ),
+            color = if (fromUser && pending) container.copy(alpha = 0.55f) else container,
             contentColor = content,
             modifier = Modifier.widthIn(max = 300.dp),
         ) {
@@ -683,3 +816,28 @@ private fun micGranted(context: Context): Boolean = ContextCompat.checkSelfPermi
     context,
     Manifest.permission.RECORD_AUDIO,
 ) == PackageManager.PERMISSION_GRANTED
+
+
+@Composable
+private fun SecretaryStatus(callActive: Boolean, muted: Boolean, speaking: Boolean, thinking: Boolean, online: Boolean) {
+    val (dot, text) = when {
+        callActive && muted -> JwTheme.colors.attention to "On call · muted"
+        callActive && speaking -> MaterialTheme.colorScheme.primary to "On call · speaking"
+        callActive && thinking -> MaterialTheme.colorScheme.primary to "On call · thinking"
+        callActive -> MaterialTheme.colorScheme.primary to "On call · listening"
+        else -> MaterialTheme.colorScheme.outline to "Type below, or tap the phone to talk"
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+        Box(Modifier.size(8.dp).background(dot, CircleShape))
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!online) {
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "Offline: answers from the phone only",
+                style = MaterialTheme.typography.labelMedium,
+                color = JwTheme.colors.attention,
+            )
+        }
+    }
+}

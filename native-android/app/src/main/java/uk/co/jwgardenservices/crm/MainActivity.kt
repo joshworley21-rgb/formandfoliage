@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
+import uk.co.jwgardenservices.crm.data.repository.markInvoiceSent
 import uk.co.jwgardenservices.crm.voice.AssistantService
 import uk.co.jwgardenservices.crm.voice.KokoroEngine
 import uk.co.jwgardenservices.crm.voice.SpeechEngine
@@ -31,11 +32,13 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         releaseJob?.cancel()
         AppLock.onForeground()
+        uk.co.jwgardenservices.crm.voice.OpenFromCall.appVisible = true
     }
 
     override fun onStop() {
         super.onStop()
         AppLock.onBackground()
+        uk.co.jwgardenservices.crm.voice.OpenFromCall.appVisible = false
         // A long background stay with the 190-660 MB recogniser resident makes
         // this the first process Android reclaims, which cold-starts the app
         // and shows the splash again. After half a minute away, and only when
@@ -46,6 +49,9 @@ class MainActivity : FragmentActivity() {
             if (AssistantService.callActiveNow) return@launch
             runCatching { SpeechEngine.get(this@MainActivity).releaseIdle() }
             runCatching { KokoroEngine.get(this@MainActivity).releaseIdle() }
+            // The chat model is the biggest of all (a 1.2B model on the GPU):
+            // the main cause of the low-memory kills in the logs.
+            runCatching { uk.co.jwgardenservices.crm.voice.LocalLlm.release() }
         }
     }
 
@@ -53,40 +59,10 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleDeepLink(intent)
-        showCrashReportThenStart()
-    }
-
-    /**
-     * If a crash was recorded, show it first and only start the app once it is
-     * copied or dismissed — the report must not be swept away by another crash.
-     */
-    private fun showCrashReportThenStart() {
-        val report = CrashLog.read(this)
-        if (report == null) {
-            startApp()
-            return
-        }
-        val text = TextView(this).apply {
-            text = report.take(6000)
-            textSize = 11f
-            setPadding(48, 24, 48, 24)
-        }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Last crash report")
-            .setView(android.widget.ScrollView(this).apply { addView(text) })
-            .setCancelable(false)
-            .setPositiveButton("Copy") { _, _ ->
-                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
-                    ClipData.newPlainText("crash", report),
-                )
-                Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Close and open app") { dialog, _ ->
-                CrashLog.clear(this)
-                dialog.dismiss()
-                startApp()
-            }
-            .show()
+        handleOpenHome(intent)
+        handleSendInvoice(intent)
+        handleForward(intent)
+        startApp()
     }
 
     private fun startApp() {
@@ -101,6 +77,9 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDeepLink(intent)
+        handleOpenHome(intent)
+        handleSendInvoice(intent)
+        handleForward(intent)
     }
 
     /**
@@ -115,4 +94,61 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+
+    /** The evening reminder opens on Home, wherever the app was left. */
+    private fun handleOpenHome(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_HOME, false) == true) {
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openHome.value = true
+            intent.removeExtra(EXTRA_OPEN_HOME)
+        }
+        // The month-end nudge opens on the invoices, where Bill all is.
+        if (intent?.getBooleanExtra(EXTRA_OPEN_BILLING, false) == true) {
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openBilling.value = true
+            intent.removeExtra(EXTRA_OPEN_BILLING)
+        }
+    }
+
+    /**
+     * A notification from a call that opens WhatsApp through the app: mark the
+     * invoice sent (it is going out now), then hand over to WhatsApp.
+     */
+    private fun handleForward(intent: Intent?) {
+        val forward = intent?.let {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                it.getParcelableExtra(EXTRA_FORWARD, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                it.getParcelableExtra(EXTRA_FORWARD)
+            }
+        } ?: return
+        val invoiceId = intent.getStringExtra(EXTRA_MARK_SENT)
+        intent.removeExtra(EXTRA_FORWARD)
+        intent.removeExtra(EXTRA_MARK_SENT)
+        if (invoiceId != null) {
+            lifecycleScope.launch {
+                runCatching {
+                    uk.co.jwgardenservices.crm.data.repository.ServiceLocator.crmRepository.markInvoiceSent(invoiceId)
+                }
+            }
+        }
+        runCatching { startActivity(forward) }
+    }
+
+    /** From the secretary: open an invoice's Send screen to check the message first. */
+    private fun handleSendInvoice(intent: Intent?) {
+        val id = intent?.getStringExtra(EXTRA_SEND_INVOICE) ?: return
+        uk.co.jwgardenservices.crm.ui.main.PendingNavigation.sendInvoice.value =
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.SendInvoice(id, intent.getStringExtra(EXTRA_SEND_MESSAGE))
+        intent.removeExtra(EXTRA_SEND_INVOICE)
+        intent.removeExtra(EXTRA_SEND_MESSAGE)
+    }
+
+    companion object {
+        const val EXTRA_OPEN_HOME = "open_home"
+        const val EXTRA_OPEN_BILLING = "open_billing"
+        const val EXTRA_SEND_INVOICE = "send_invoice_id"
+        const val EXTRA_FORWARD = "forward_intent"
+        const val EXTRA_MARK_SENT = "mark_sent_invoice_id"
+        const val EXTRA_SEND_MESSAGE = "send_invoice_message"
+    }
 }

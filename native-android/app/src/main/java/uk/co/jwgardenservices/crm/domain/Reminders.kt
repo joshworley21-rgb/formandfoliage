@@ -34,7 +34,7 @@ fun buildReminderSummary(
             .sortedBy { it.startsAt },
         overdue = overdueInvoices(invoices, today),
         unbilledVisits = visits
-            .filter { !it.billed && !it.missed }
+            .filter { !it.billed && it.invoiceId == null && !it.missed }
             .groupBy { it.clientId }
             .filterValues { it.size >= INVOICE_VISIT_THRESHOLD }
             .values

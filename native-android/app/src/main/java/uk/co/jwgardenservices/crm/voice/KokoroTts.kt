@@ -124,10 +124,11 @@ class KokoroTts(private val context: Context) : AutoCloseable {
     suspend fun speakFiller(
         speakerId: Int = KokoroVoice.DEFAULT.speakerId,
         speed: Float = AssistantPreferences.DEFAULT_SPEED,
+        /** What to say; the old fixed rotation when none is given. */
+        text: String? = null,
     ) {
         if (closed) return
-        val filler = FILLER_TEXTS[fillerIndex % FILLER_TEXTS.size]
-        fillerIndex++
+        val filler = text ?: FILLER_TEXTS[fillerIndex % FILLER_TEXTS.size].also { fillerIndex++ }
         val spoken = try {
             phononSpeech().speak(filler)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -215,9 +216,12 @@ class KokoroTts(private val context: Context) : AutoCloseable {
         val base = speed * ClauseProsody.BASE_SPEED
         stopRequested = false
         var spokenAny = false
+        val steady = runCatching { AssistantPreferences.steadyVoiceFlow(context).first() }
+            .getOrDefault(true)
         chunks.forEachIndexed { index, chunk ->
             if (closed || stopRequested) return
-            val clauseSpeed = (base * ClauseProsody.speedMultiplier(chunk))
+            val pace = ClauseProsody.speedMultiplier(chunk)
+            val clauseSpeed = (base * (if (steady) ClauseProsody.steady(pace) else pace))
                 .coerceIn(0.5f, 1.6f)
             val spoken = runCatching { phononSpeech().speak(chunk, clauseSpeed) }
                 .getOrDefault(false)

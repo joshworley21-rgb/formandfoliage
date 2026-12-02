@@ -123,4 +123,14 @@ class TtsProsodyTest {
         assertTrue(TtsProsody.forPhonon("14 November").contains("November"))
         assertTrue(!TtsProsody.forPhonon("14 November").contains("Novemberber"))
     }
+
+    @org.junit.Test
+    fun thousandsAndOnePoundReadProperly() {
+        val big = TtsProsody.forPhonon("Week's on £1,234 now.")
+        org.junit.Assert.assertTrue(big, big.contains("1234 pounds"))
+        val one = TtsProsody.forPhonon("That's £1.")
+        org.junit.Assert.assertTrue(one, one.contains("1 pound") && !one.contains("1 pounds"))
+        val tidy = TtsProsody.forPhonon("Invoice for £240.00.")
+        org.junit.Assert.assertTrue(tidy, tidy.contains("240 pounds") && !tidy.contains("zero"))
+    }
 }

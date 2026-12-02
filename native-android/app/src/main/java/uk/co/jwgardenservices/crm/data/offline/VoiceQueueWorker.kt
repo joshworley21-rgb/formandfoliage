@@ -87,6 +87,7 @@ class VoiceQueueWorker(
                 hourlyRate = client.hourlyRate,
                 fixedPrice = client.fixedPrice,
                 paymentReminders = client.paymentReminders,
+                greetingName = client.greetingName,
             ),
         )
     }
@@ -123,6 +124,7 @@ object VoiceQueueScheduler {
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true)
                     .build(),
             )
             .build()

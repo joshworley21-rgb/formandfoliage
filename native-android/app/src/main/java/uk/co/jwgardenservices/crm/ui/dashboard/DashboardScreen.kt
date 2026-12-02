@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.dashboard
 
+import uk.co.jwgardenservices.crm.ui.common.PullToSync
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import uk.co.jwgardenservices.crm.domain.annualRunningCosts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +68,7 @@ import uk.co.jwgardenservices.crm.domain.hoursLabel
 import uk.co.jwgardenservices.crm.domain.localDate
 import uk.co.jwgardenservices.crm.domain.money
 import uk.co.jwgardenservices.crm.domain.moneyCompact
+import uk.co.jwgardenservices.crm.domain.rotaWeekTotals
 import uk.co.jwgardenservices.crm.domain.monthlyRunningCosts
 import uk.co.jwgardenservices.crm.domain.overdueInvoices
 import uk.co.jwgardenservices.crm.domain.parseDate
@@ -110,6 +113,10 @@ fun DashboardScreen(
     val lastWeekEnd = weekStart.minusDays(1)
     val month = YearMonth.from(today)
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
+    val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
+    val expectedProfit by TaxReservePrefs.expectedProfit.collectAsStateWithLifecycle()
+    val taxOnFullInvoice by TaxReservePrefs.fullInvoice.collectAsStateWithLifecycle()
+    val paymentsOnAccount by TaxReservePrefs.paymentsOnAccount.collectAsStateWithLifecycle()
     val labourRate = state.settings?.labourRate ?: 0.0
     var tab by remember { mutableStateOf(HomeTab.Week) }
     var projected by remember { mutableStateOf(false) }
@@ -131,14 +138,23 @@ fun DashboardScreen(
     val weekMaterials = weekVisits.sumOf { it.materialsCost }
     val weekLabour = weekVisits.sumOf { it.hours } * labourRate
     val weekOverheads = state.runningCosts.monthlyRunningCosts() * 12.0 / 52.0
-    val lastWeekNet = lastWeekVisits.sumOf { it.amount } -
-        lastWeekVisits.sumOf { it.materialsCost } -
-        lastWeekVisits.sumOf { it.hours } * labourRate - weekOverheads
-    val weekNet = weekIncome - weekMaterials - weekLabour - weekOverheads
+    // Like for like: last week up to the same weekday, not all of it against a part week.
+    val sameDayLastWeek = today.minusDays(7)
+    val lastWeekSoFar = lastWeekVisits.filter { parseDate(it.visitDate)?.isAfter(sameDayLastWeek) != true }
+    val elapsedShare = today.dayOfWeek.value / 7.0
+    val lastWeekNet = lastWeekSoFar.sumOf { it.amount } -
+        lastWeekSoFar.sumOf { it.materialsCost } -
+        lastWeekSoFar.sumOf { it.hours } * labourRate - weekOverheads * elapsedShare
+    val weekNet = weekIncome - weekMaterials - weekLabour - weekOverheads * (today.dayOfWeek.value / 7.0)
     val monthIncome = monthVisits.sumOf { it.amount }
-    val weekProjected = weekIncome / today.dayOfWeek.value.coerceAtLeast(1) * 7
-    val monthProjected = monthIncome / today.dayOfMonth.coerceAtLeast(1) *
-        month.lengthOfMonth()
+    // "Done + booked" is the Rota's own sum (logged visits plus booked jobs not yet
+    // logged), so Home and the Rota's Week totals always show the same figure.
+    val weekTotals = rotaWeekTotals(weekStart, weekEnd, state.visits, state.jobs, state.clients, labourRate, weekOverheads)
+    val monthTotals = rotaWeekTotals(
+        month.atDay(1), month.atEndOfMonth(), state.visits, state.jobs, state.clients, labourRate, 0.0,
+    )
+    val weekProjected = weekTotals.income
+    val monthProjected = monthTotals.income
 
     val scheduled = state.jobs.filter { it.status == "scheduled" }
     val weekJobs = scheduled.filter { job ->
@@ -148,12 +164,11 @@ fun DashboardScreen(
     }
     val todayJobs = scheduled.onDay(today)
     val weekHours = weekJobs.sumOf { it.durationMinutes / 60.0 }
-    val capacity = ((weekHours / 40.0) * 100).toInt()
 
     val outstanding = state.invoices.filter { it.status == "sent" }
         .sumOf { it.total }
     val overdue = remember(state.invoices, today) { overdueInvoices(state.invoices, today) }
-    val unbilled = state.visits.filter { !it.billed && !it.missed }
+    val unbilled = state.visits.filter { !it.billed && it.invoiceId == null && !it.missed }
     val unbilledTotal = unbilled.sumOf { it.amount }
     val reminders = remember(state.jobs, state.invoices, state.visits, today) {
         buildReminderSummary(state.jobs, state.invoices, state.visits, today)
@@ -196,16 +211,7 @@ fun DashboardScreen(
                     contentDescription = "Reminders",
                     onClick = onOpenInvoices,
                 )
-                HeaderIconAction(
-                    icon = Icons.Outlined.Mic,
-                    contentDescription = "Call Secretary",
-                    onClick = onOpenSecretary,
-                )
-                HeaderIconAction(
-                    icon = Icons.Outlined.Refresh,
-                    contentDescription = "Refresh",
-                    onClick = viewModel::refresh,
-                )
+
             },
             footer = {
                 Row(
@@ -229,7 +235,7 @@ fun DashboardScreen(
                         projectedValue = moneyCompact(weekProjected),
                         projected = projected,
                         detail = "${weekVisits.size} ${if (weekVisits.size == 1) "visit" else "visits"} · so far",
-                        hint = if (projected) "Projected to Sunday" else "Swipe to see projected →",
+                        hint = if (projected) "Done + booked, as on the Rota" else "Swipe for done + booked →",
                         modifier = Modifier.weight(1f),
                     )
                     HomeStat(
@@ -238,16 +244,20 @@ fun DashboardScreen(
                         projectedValue = moneyCompact(monthProjected),
                         projected = projected,
                         detail = "${monthVisits.size} ${if (monthVisits.size == 1) "visit" else "visits"} · so far",
-                        hint = if (projected) "Projected month end" else "Swipe to see projected →",
+                        hint = if (projected) "Done + booked this month" else "Swipe for done + booked →",
                         modifier = Modifier.weight(1f),
                     )
                 }
             },
         )
 
+        PullToSync(
+            onRefresh = { viewModel.refreshNow() },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         LazyColumn(
             modifier = Modifier
-                .weight(1f)
+                .fillMaxSize()
                 .fillMaxWidth(),
             contentPadding = PaddingValues(
                 start = JwTokens.screenPadding,
@@ -257,12 +267,25 @@ fun DashboardScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
         ) {
+        // The working day first: the next job, with call and navigate to hand.
+        item {
+            TodayCard(jobs = todayJobs, clients = state.clients, onOpenSchedule = onOpenSchedule)
+        }
+
         item {
             ReminderBanner(
                 reminders = reminders,
                 unbilledTotal = unbilledTotal,
                 onClick = onOpenInvoices,
             )
+        }
+
+        item {
+            NeedsMarkingCard(state = state, viewModel = viewModel)
+        }
+
+        item {
+            DueAgainCard(state = state, viewModel = viewModel)
         }
 
         if (state.error != null) {
@@ -293,7 +316,8 @@ fun DashboardScreen(
                             busiest = busiest,
                             topClientName = topClient?.key?.let { clientNames[it] ?: "Client" },
                             topClientValue = topClient?.value ?: 0.0,
-                            capacity = capacity,
+                            hoursDone = weekVisits.sumOf { it.hours },
+                            totals = weekTotals,
                             weekHours = weekHours,
                         )
                         HomeTab.Today -> TodayPanel(
@@ -317,12 +341,25 @@ fun DashboardScreen(
         }
 
         item {
-            TaxPotBand(
-                ratePercent = taxRate,
-                invoices = state.invoices,
-                visits = state.visits,
-                today = today,
-            )
+            if (taxFromProfit) {
+                ProfitTaxPotBand(
+                    invoices = state.invoices,
+                    visits = state.visits,
+                    annualRunningCosts = state.runningCosts.annualRunningCosts(),
+                    today = today,
+                    expectedProfit = expectedProfit.takeIf { it > 0 },
+                    oneOffs = state.runningCosts,
+                )
+            } else {
+                FlatTaxPotBand(
+                    ratePercent = taxRate,
+                    fullInvoice = taxOnFullInvoice,
+                    paymentsOnAccount = paymentsOnAccount,
+                    invoices = state.invoices,
+                    visits = state.visits,
+                    today = today,
+                )
+            }
         }
 
         item {
@@ -331,6 +368,7 @@ fun DashboardScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
         }
         }
     }
@@ -363,7 +401,7 @@ private fun HomeStat(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = if (projected) "projected" else detail,
+            text = if (projected) "done + booked" else detail,
             style = MaterialTheme.typography.bodySmall,
             color = palette.onForestMuted.copy(alpha = 0.8f),
             maxLines = 1,
@@ -468,7 +506,8 @@ private fun WeekPanel(
     busiest: DaySeries?,
     topClientName: String?,
     topClientValue: Double,
-    capacity: Int,
+    hoursDone: Double,
+    totals: uk.co.jwgardenservices.crm.domain.RotaWeekTotals,
     weekHours: Double,
 ) {
     val delta = weekNet - lastWeekNet
@@ -487,7 +526,7 @@ private fun WeekPanel(
                 color = if (delta < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = " vs last week",
+                text = " vs last week by this day",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -504,15 +543,16 @@ private fun WeekPanel(
             "—"
         })
         SummaryRow("Top client", if (topClientName != null) "$topClientName · ${money(topClientValue)}" else "—")
-        SummaryRow("Capacity", "$capacity% · ${hoursLabel(weekHours)} of 40h")
+        SummaryRow("Hours", "${hoursLabel(hoursDone)} done · ${hoursLabel(weekHours)} still booked")
         HorizontalDivider()
         Spacer(Modifier.height(12.dp))
-        SectionLabel("Profit & loss")
-        SummaryRow("Income", money(weekIncome))
-        SummaryRow("Labour", money(weekLabour))
-        SummaryRow("Materials", money(weekMaterials))
-        SummaryRow("Overheads", money(weekOverheads))
-        SummaryRow("Net profit", money(weekNet), emphasis = true)
+        // The same figures as the Rota's Week totals: logged visits plus booked jobs.
+        SectionLabel("Profit & loss · done + booked")
+        SummaryRow("Income", money(totals.income))
+        if (totals.labour > 0.0) SummaryRow("Labour", money(totals.labour))
+        if (totals.materials > 0.0) SummaryRow("Materials", money(totals.materials))
+        if (weekOverheads > 0.0) SummaryRow("Running costs", money(weekOverheads))
+        SummaryRow("Net profit", money(totals.net), emphasis = true)
     }
 }
 
@@ -778,6 +818,144 @@ private fun CashPanel(
             style = PillStyle.Quiet,
             fill = true,
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * The tax pot from this year's profit and the real bands: what to have put
+ * aside so far, what the year is on course for, and the January payment on
+ * account that catches people out.
+ */
+@Composable
+internal fun ProfitTaxPotBand(
+    invoices: List<Invoice>,
+    visits: List<Visit>,
+    annualRunningCosts: Double,
+    today: LocalDate,
+    expectedProfit: Double? = null,
+    oneOffs: List<uk.co.jwgardenservices.crm.data.model.RunningCost> = emptyList(),
+) {
+    val pot = remember(invoices, visits, annualRunningCosts, today, expectedProfit, oneOffs) {
+        uk.co.jwgardenservices.crm.domain.TaxPot.work(invoices, visits, annualRunningCosts, today, expectedProfit, oneOffs)
+    }
+    val year = remember(today) { ukTaxYearContaining(today) }
+    val estimate = pot.estimateToDate
+    JwCard(modifier = Modifier.fillMaxWidth()) {
+        SectionLabel("Tax pot · ${ukTaxYearLabel(year)}")
+        Spacer(Modifier.height(4.dp))
+        Text(text = money(estimate.total), style = MaterialTheme.typography.headlineMedium)
+        Text(
+            text = "To have put aside so far, from ${money(pot.profitToDate.coerceAtLeast(0.0))} profit " +
+                "(invoiced, less materials and running costs).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider()
+        pot.ratePercent?.let { rate ->
+            SummaryRow(
+                if (expectedProfit != null) "Your year" else "On course for",
+                "£${String.format(java.util.Locale.UK, "%,.0f", pot.projectedProfit ?: 0.0)} profit · ~£${String.format(java.util.Locale.UK, "%,.0f", pot.projectedTax ?: 0.0)} tax",
+            )
+            Text(
+                text = "Put aside about ${rate.toInt()}% of each invoice's profit — the year's tax spread evenly, " +
+                    "so the £12,570 allowance is shared across the year." +
+                    if (expectedProfit == null) " Set your expected profit in Settings → Tax if much of this year's work isn't in the app." else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (pot.ratePercent != null) {
+            // Already said above.
+        } else if (estimate.profit <= SelfAssessment.PERSONAL_ALLOWANCE) {
+            Text(
+                text = "Under the £12,570 tax-free allowance so far — nothing to put aside yet. " +
+                    "After that, about 26p of each £1 of profit.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            SummaryRow("Income tax", money(estimate.incomeTax))
+            SummaryRow("Class 4 National Insurance", money(estimate.class4))
+        }
+
+        pot.paymentOnAccount?.let { poa ->
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "January: on top of this year's bill, HMRC usually asks for half of next " +
+                    "year's in advance — about £${String.format(java.util.Locale.UK, "%,.0f", poa)} — then the same again in July. " +
+                    "Keep the pot until 31 January.",
+                style = MaterialTheme.typography.bodySmall,
+                color = JwTheme.colors.attention,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "England rates, no other income. A guide, not tax advice.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * The flat tax pot, reconciled: what paid invoices put in, less what has
+ * already gone to HMRC on account, equals what the pot should hold; unpaid
+ * invoices shown separately as what is still to come.
+ */
+@Composable
+internal fun FlatTaxPotBand(
+    ratePercent: Double,
+    fullInvoice: Boolean,
+    paymentsOnAccount: Double,
+    invoices: List<Invoice>,
+    visits: List<Visit>,
+    today: LocalDate,
+) {
+    val pot = remember(invoices, visits, ratePercent, fullInvoice, paymentsOnAccount, today) {
+        uk.co.jwgardenservices.crm.domain.FlatTaxPot.work(
+            invoices,
+            visits,
+            ratePercent,
+            if (fullInvoice) uk.co.jwgardenservices.crm.domain.FlatTaxPot.Basis.FullInvoice
+            else uk.co.jwgardenservices.crm.domain.FlatTaxPot.Basis.AfterExpenses,
+            paymentsOnAccount,
+            today,
+        )
+    }
+    val year = remember(today) { ukTaxYearContaining(today) }
+    val pct = if (ratePercent % 1.0 == 0.0) ratePercent.toInt().toString() else ratePercent.toString()
+    fun invoicesWord(n: Int) = if (n == 1) "1 paid invoice" else "$n paid invoices"
+    JwCard(modifier = Modifier.fillMaxWidth()) {
+        SectionLabel("Tax pot · ${ukTaxYearLabel(year)}")
+        Spacer(Modifier.height(4.dp))
+        Text(text = money(pot.shouldHoldNow.coerceAtLeast(0.0)), style = MaterialTheme.typography.headlineMedium)
+        Text(
+            text = "Should be in your tax pot now",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider()
+        SummaryRow("Set aside from ${invoicesWord(pot.paidCount)}", money(pot.savedFromPaid))
+        if (pot.paymentsOnAccount > 0) {
+            SummaryRow("Payments on account already paid", "−" + money(pot.paymentsOnAccount))
+        }
+        SummaryRow("Should be in the pot", money(pot.shouldHoldNow.coerceAtLeast(0.0)), emphasis = true)
+        if (pot.unpaidCount > 0) {
+            Spacer(Modifier.height(6.dp))
+            SummaryRow(
+                if (pot.unpaidCount == 1) "To add when 1 unpaid invoice is paid" else "To add when ${pot.unpaidCount} unpaid invoices are paid",
+                money(pot.waitingOnUnpaid),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "$pct% of each paid invoice" + (if (fullInvoice) "" else "'s profit after job expenses") +
+                ", kept as a buffer for your tax bill and payments on account. Change it in Settings → Tax.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

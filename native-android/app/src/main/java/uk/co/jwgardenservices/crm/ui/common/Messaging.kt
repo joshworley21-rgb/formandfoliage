@@ -25,6 +25,13 @@ object Messaging {
         return launch(context, intent, "No messaging app found")
     }
 
+    /** The wa.me intent for [phone] with [message] filled in; null with no usable number. */
+    fun whatsappIntent(phone: String, message: String): Intent? {
+        val number = whatsappNumber(phone) ?: return null
+        return Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$number?text=${Uri.encode(message)}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
     fun whatsapp(context: Context, phone: String, message: String): Boolean {
         val number = whatsappNumber(phone) ?: return false
         val intent = Intent(
@@ -39,7 +46,7 @@ object Messaging {
      * UK way ("07700 900123"), so a leading 0 becomes 44; already-international
      * numbers are left alone.
      */
-    private fun whatsappNumber(phone: String): String? {
+    internal fun whatsappNumber(phone: String): String? {
         val digits = normalize(phone)?.filter { it.isDigit() } ?: return null
         return when {
             digits.startsWith("44") -> digits

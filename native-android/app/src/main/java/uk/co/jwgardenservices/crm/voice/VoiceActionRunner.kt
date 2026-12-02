@@ -3,18 +3,34 @@ package uk.co.jwgardenservices.crm.voice
 import kotlinx.coroutines.flow.first
 import uk.co.jwgardenservices.crm.data.model.Client
 import uk.co.jwgardenservices.crm.data.model.ClientDraft
+import uk.co.jwgardenservices.crm.data.model.JobDraft
+import uk.co.jwgardenservices.crm.data.model.Visit
 import uk.co.jwgardenservices.crm.data.model.NewInvoiceInput
 import uk.co.jwgardenservices.crm.data.model.RunningCost
 import uk.co.jwgardenservices.crm.data.model.ScheduledJob
 import uk.co.jwgardenservices.crm.data.model.VisitDraft
+import uk.co.jwgardenservices.crm.data.model.QuoteDraft
+import uk.co.jwgardenservices.crm.data.model.QuoteItemDraft
 import uk.co.jwgardenservices.crm.data.repository.CrmRepository
 import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
 import uk.co.jwgardenservices.crm.data.repository.createInvoice
+import uk.co.jwgardenservices.crm.data.repository.createQuote
+import uk.co.jwgardenservices.crm.data.repository.quoteItems
+import uk.co.jwgardenservices.crm.data.repository.updateQuote
+import uk.co.jwgardenservices.crm.data.prices.PriceList
+import uk.co.jwgardenservices.crm.data.prices.SupplierPrice
+import uk.co.jwgardenservices.crm.domain.QuoteMaterials
+import uk.co.jwgardenservices.crm.data.repository.deleteQuote
 import uk.co.jwgardenservices.crm.data.repository.createLocalInvoice
+import uk.co.jwgardenservices.crm.data.repository.createInvoiceOrHold
 import uk.co.jwgardenservices.crm.data.repository.deleteInvoice
+import uk.co.jwgardenservices.crm.data.repository.convertEnquiryToClient
 import uk.co.jwgardenservices.crm.data.repository.markInvoicePaid
+import uk.co.jwgardenservices.crm.data.repository.setQuoteStatus
+import uk.co.jwgardenservices.crm.data.repository.updateEnquiryStatus
 import uk.co.jwgardenservices.crm.data.repository.updateInvoiceDraft
 import uk.co.jwgardenservices.crm.domain.BillingSource
+import uk.co.jwgardenservices.crm.domain.atTime
 import uk.co.jwgardenservices.crm.domain.BusinessSnapshot
 import uk.co.jwgardenservices.crm.domain.buildBusinessSnapshot
 import uk.co.jwgardenservices.crm.domain.coachInsights
@@ -102,9 +118,25 @@ class VoiceActionRunner(
         ) : Undo
 
         data class Note(val clientId: String, val previous: String?, val clientName: String) : Undo
+
+        data class AddedClient(val clientId: String, val name: String) : Undo
+
+        data class BookedJob(val jobId: String?, val clientName: String) : Undo
+
+        data class MovedJob(val before: JobDraft, val clientName: String) : Undo
+
+        data class CancelledJob(val before: JobDraft, val clientName: String) : Undo
     }
 
     private var lastUndo: Undo? = null
+        set(value) {
+            field = value
+            if (value != null) undoStamp++
+        }
+
+    /** Goes up whenever something undoable is done, so a turn can tell if it changed anything. */
+    var undoStamp = 0
+        private set
 
     /** A debt follow-up waiting for "flag it" or "leave it". */
     private data class PendingChase(
@@ -114,6 +146,33 @@ class VoiceActionRunner(
     )
 
     private var pendingChase: PendingChase? = null
+
+    /** Holds every change until the owner says yes (see [ChangeGate]). */
+    private val gate = ChangeGate()
+
+    /** Ask before saving a change. On by default; a setting turns it off. */
+    var confirmChanges: Boolean
+        get() = gate.enabled
+        set(value) {
+            gate.enabled = value
+        }
+
+    fun confirmPending(): Boolean = gate.isPending
+
+    private suspend fun commit(summary: String, block: suspend () -> String): String =
+        gate.commit(summary) {
+            block().also {
+                AssistantMemory.lastChange = summary
+                AssistantMemory.lastChangeAt = System.currentTimeMillis()
+            }
+        }
+
+    /** The change waiting for a yes, if any (for "have you done it?"). */
+    fun pendingChange(): String? = gate.pendingSummary()
+
+    /** The answer to "shall I go ahead?"; null when the sentence is something else. */
+    suspend fun continueConfirm(transcript: String): String? =
+        pivot(gate.answer(transcript) { SpeechNormalizer.isNoise(it) })
 
     /** Two clients matched too closely: the next sentence picks one. */
     private data class PendingClarification(
@@ -129,6 +188,10 @@ class VoiceActionRunner(
 
     /** The last client named or resolved in this call, for "it/that/them". */
     private var lastMentionedClientId: String? = null
+
+    /** The client the conversation is about, for follow-ups like "what about Simon?". */
+    suspend fun lastClientName(): String? =
+        lastMentionedClientId?.let { id -> repository.observeClients().first().firstOrNull { it.id == id }?.name }
 
     /** The visit voice most recently wrote, for follow-up corrections. */
     private data class VoiceVisit(
@@ -183,6 +246,40 @@ class VoiceActionRunner(
     )
 
     private var pendingSend: PendingSend? = null
+        set(value) {
+            field = value
+            if (value != null) {
+                invoiceTopic = value
+                invoiceTopicAt = System.currentTimeMillis()
+            }
+        }
+
+    /** The invoice the conversation is about, kept after the yes/no question passes. */
+    private var invoiceTopic: PendingSend? = null
+    private var invoiceTopicAt = 0L
+
+    /**
+     * "Send it", "WhatsApp it", "leave it" a few turns after an invoice came
+     * up: still means that invoice, for five minutes, while it is a draft.
+     */
+    suspend fun continueInvoiceTopic(transcript: String): String? {
+        val topic = invoiceTopic ?: return null
+        if (System.currentTimeMillis() - invoiceTopicAt > INVOICE_TOPIC_MS) return null
+        val action = InvoiceRequests.topicAction(transcript) ?: return null
+        val invoice = repository.observeInvoices().first().firstOrNull { it.id == topic.invoiceId }
+        if (invoice == null || invoice.status != "draft") return null
+        // A different client named: not about this invoice.
+        val named = clientFor(repository.observeClients().first(), transcript)
+        if (named != null && named.id != invoice.clientId) return null
+        invoiceTopic = null
+        return when (action) {
+            InvoiceRequests.TopicAction.WhatsApp -> shareWhatsApp?.invoke(topic.invoiceId, topic.message)
+                ?: "Open the invoice to share it on WhatsApp."
+            InvoiceRequests.TopicAction.Email -> sendInvoice?.invoke(topic.invoiceId, topic.message)
+                ?: "Open the invoice to send it."
+            InvoiceRequests.TopicAction.Leave -> slow("Left it in drafts — ${topic.clientName}, ${money(topic.total)}.")
+        }
+    }
 
     /**
      * If the last reply was talked over, open this one with a small pivot so
@@ -202,10 +299,12 @@ class VoiceActionRunner(
             "Okay ${VoiceLines.OWNER_NAME}, ",
             "Right then, ",
         )
+        // "Yep Josh, it's ready", not "Yep Josh, It's ready".
+        fun join(body: String) = opening + VoiceLines.continueSentence(body)
         return when (reply.firstOrNull()) {
-            TtsProsody.FAST -> "${TtsProsody.FAST}$opening${reply.substring(1)}"
-            TtsProsody.SLOW -> "${TtsProsody.SLOW}$opening${reply.substring(1)}"
-            else -> opening + reply
+            TtsProsody.FAST -> "${TtsProsody.FAST}${join(reply.substring(1))}"
+            TtsProsody.SLOW -> "${TtsProsody.SLOW}${join(reply.substring(1))}"
+            else -> join(reply)
         }
     }
 
@@ -256,7 +355,7 @@ class VoiceActionRunner(
 
     private fun slow(text: String): String = "${TtsProsody.SLOW}$text"
 
-    fun hasPending(): Boolean = pending != null
+    fun hasPending(): Boolean = pending != null || pendingSlot != null
 
     /**
      * True while the assistant has asked "Which client was that for?" or
@@ -268,6 +367,8 @@ class VoiceActionRunner(
 
     fun clearPending() {
         pending = null
+        pendingSlot = null
+        gate.clear()
     }
 
     /**
@@ -295,6 +396,26 @@ class VoiceActionRunner(
     /** Dispatch only; [run] wraps this with the ambiguity check. */
     private suspend fun execute(transcript: String, intent: IntentResult): String? {
         val text = transcript.lowercase()
+        // "Change the extras to plants for trough": relabel a line on a draft.
+        uk.co.jwgardenservices.crm.data.repository.DraftExtras.parseRename(text)?.let { rename ->
+            renameOnDraft(text, rename)?.let { return it }
+        }
+        // "Add £62 for plants to Hazel's invoice": onto their draft. An
+        // "un-draft" in the same breath just means "change it", so the add wins.
+        uk.co.jwgardenservices.crm.data.repository.DraftExtras.parse(text)?.let { request ->
+            return addToDraft(text, request)
+        }
+        if (uk.co.jwgardenservices.crm.data.repository.DraftExtras.wantsUndraft(text)) {
+            undraft(text)?.let { return it }
+        }
+        // "Invoice Peter £450 for fencing": a one-off invoice, not his visits.
+        OneOffInvoiceRequests.parse(text)?.let { items -> return oneOffInvoice(transcript, items) }
+        // "Send / WhatsApp / draft a message for Louisa and George's invoice":
+        // their invoice is already in drafts, so offer that one, whatever the
+        // sentence was classified as.
+        if (InvoiceRequests.wantsExistingInvoice(text)) {
+            existingDraftReply(text)?.let { return it }
+        }
         return when (intent.intent) {
             SpokenIntent.LogHours -> logHours(text)
             SpokenIntent.CheckSchedule -> scheduleFor(text)
@@ -328,6 +449,21 @@ class VoiceActionRunner(
             SpokenIntent.AdjustCharge -> adjustCharge(text)
             SpokenIntent.AddExpense -> addExpense(text)
             SpokenIntent.NextVisitNote -> nextVisitNote(text)
+            SpokenIntent.AddClient -> addClient(text)
+            SpokenIntent.BookJob -> bookJob(text)
+            SpokenIntent.MoveJob -> moveJob(text)
+            SpokenIntent.CancelJob -> cancelJob(text)
+            SpokenIntent.AddJobTask -> addJobTask(text)
+            SpokenIntent.DeleteVisit -> deleteVisit(text)
+            SpokenIntent.CreateQuote -> createQuote(text)
+            SpokenIntent.BackfillVisits -> backfillVisits(text)
+            SpokenIntent.MarkPaid -> markPaid(text)
+            SpokenIntent.UpdateClient -> changeClientDetails(text)
+            SpokenIntent.QuoteStatus -> quoteStatus(text)
+            SpokenIntent.EnquiryStatus -> enquiryStatus(text)
+            SpokenIntent.Enquiries -> enquiriesRead()
+            SpokenIntent.QuotesWaiting -> quotesWaiting()
+            SpokenIntent.UnloggedJobs -> unloggedJobs(text)
             else -> null
         }
     }
@@ -341,6 +477,7 @@ class VoiceActionRunner(
         pivot(continuePendingImpl(transcript))
 
     private suspend fun continuePendingImpl(transcript: String): String? {
+        pendingSlot?.let { return continueSlot(it, transcript) }
         val pending = pending ?: return null
         val text = transcript.lowercase()
         if (
@@ -758,9 +895,12 @@ class VoiceActionRunner(
         source: String = "",
     ): String {
         if (clients.size == 1) return saveHours(clients.first(), hours, date, source)
-        clients.forEach { saveHours(it, hours, date, source) }
         val names = clients.joinToString(" and ") { it.name }
-        return fast("${tradeAck()} ${hoursLabel(hours)} for $names.")
+        val onDay = VoiceCalendar.describeDate(date, LocalDate.now())
+        return commit("Log ${hoursLabel(hours)} for each of $names $onDay") {
+            clients.forEach { saveHours(it, hours, date, source) }
+            fast("${tradeAck()} ${hoursLabel(hours)} for $names.")
+        }
     }
 
     private suspend fun saveHours(
@@ -777,7 +917,7 @@ class VoiceActionRunner(
             // The shorthand the owner said ("maintenance", "hedge") becomes
             // the website's own line-item wording for the visit, the invoice
             // PDF and the client email; the spoken reply stays short.
-            description = TradeTerms.lineItemFor(source) ?: "Logged by voice",
+            description = TradeTerms.lineItemFor(source),
             amount = round2(
                 priceVisit(
                     BillingSource(client.billingMode, client.hourlyRate, client.fixedPrice),
@@ -786,28 +926,31 @@ class VoiceActionRunner(
                 ),
             ),
         )
-        val visitId = repository.saveVisit(draft)
-        lastUndo = Undo.Visit(visitId, client.name, Undo.Kind.TimeLog)
-        lastVoiceVisit = VoiceVisit(visitId, client.id, client.name, materials = 0.0)
-        val debt = debtFollowUp(client.id, client.name, visitId)
-        CallLedger.record("Logged ${hoursLabel(hours)} for ${client.name}") {
-            runCatching { repository.deleteVoiceVisit(visitId) }
-            if (visitId == lastVoiceVisit?.id) lastVoiceVisit = null
-            "Removed that visit."
+        val onDay = VoiceCalendar.describeDate(date, LocalDate.now())
+        return commit("Log ${hoursLabel(hours)} for ${client.name} $onDay, ${money(draft.amount)}") {
+            val visitId = repository.saveVisit(draft)
+            lastUndo = Undo.Visit(visitId, client.name, Undo.Kind.TimeLog)
+            lastVoiceVisit = VoiceVisit(visitId, client.id, client.name, materials = 0.0)
+            val debt = debtFollowUp(client.id, client.name, visitId)
+            CallLedger.record("Logged ${hoursLabel(hours)} for ${client.name}") {
+                runCatching { repository.deleteVoiceVisit(visitId) }
+                if (visitId == lastVoiceVisit?.id) lastVoiceVisit = null
+                "Removed that visit."
+            }
+            val whenText = if (date == LocalDate.now()) "" else " for ${date.dayOfMonth}/${date.monthValue}"
+            // Time-of-day empathy, checked with two LocalDateTime reads — no
+            // model, no I/O. A question ending also suppresses "anything else?".
+            val detail = "${hoursLabel(hours)} for ${client.name}$whenText, ${money(draft.amount)}"
+            val now = LocalDateTime.now()
+            val reply = when {
+                now.dayOfWeek == DayOfWeek.FRIDAY && now.toLocalTime() >= LocalTime.of(15, 0) ->
+                    "${tradeAck()} $detail. Last one of the week, or keeping going?"
+                now.toLocalTime() < LocalTime.of(9, 30) ->
+                    "Morning! $detail."
+                else -> "${tradeAck()} $detail."
+            }
+            fast(reply + (debt ?: ""))
         }
-        val whenText = if (date == LocalDate.now()) "" else " for ${date.dayOfMonth}/${date.monthValue}"
-        // Time-of-day empathy, checked with two LocalDateTime reads — no
-        // model, no I/O. A question ending also suppresses "anything else?".
-        val detail = "${hoursLabel(hours)} for ${client.name}$whenText, ${money(draft.amount)}"
-        val now = LocalDateTime.now()
-        val reply = when {
-            now.dayOfWeek == DayOfWeek.FRIDAY && now.toLocalTime() >= LocalTime.of(15, 0) ->
-                "${tradeAck()} $detail. Last one of the week, or keeping going?"
-            now.toLocalTime() < LocalTime.of(9, 30) ->
-                "Morning! $detail."
-            else -> "${tradeAck()} $detail."
-        }
-        return fast(reply + (debt ?: ""))
     }
 
     /** Answer "what have I got on" for today, tomorrow, a weekday or next week. */
@@ -980,13 +1123,14 @@ class VoiceActionRunner(
         val upcoming = scheduledJobs().filter { (_, starts) -> !starts.isBefore(now) }
         val next = upcoming.firstOrNull() ?: return "Nothing else is booked."
         val name = clients.firstOrNull { it.id == next.first.clientId }?.name ?: "a client"
-        val starts = next.second
-        val whenText = if (starts.localDate() == LocalDate.now()) {
-            "today at ${starts.formatTime()}"
+        // The answer first, as a person gives it: "Simon, in about twenty
+        // minutes", "Half past two — Mrs Jones", "Tomorrow at nine — Simon".
+        val whenText = NaturalTime.whenPhrase(next.second, now)
+        return if (whenText.startsWith("in ") || whenText == "any minute now") {
+            "$name, $whenText."
         } else {
-            "${starts.formatWeekday()} at ${starts.formatTime()}"
+            "${whenText.removePrefix("at ").replaceFirstChar { it.uppercase() }} — $name."
         }
-        return "Next is $name, $whenText."
     }
 
     private suspend fun markJobDone(text: String): String {
@@ -1017,10 +1161,16 @@ class VoiceActionRunner(
             ?.takeIf { it.clientName == name }
             ?.let { undo -> todaysVisits.firstOrNull { it.id == undo.id } }
         val todaysVisit = justLogged ?: todaysVisits.maxByOrNull { it.createdAt ?: "" }
-        // Committed straight away — no "say yes to confirm". Corrections ride
-        // on "undo that" and the post-call summary, which are faster than a
-        // confirmation round-trip with greased gloves on.
-        return if (todaysVisit != null) {
+        // Changes are confirmed first (a setting); "undo that" and the post-call
+        // summary stay as the safety net afterwards.
+        val plannedHours = round2((job.durationMinutes / 60.0).coerceAtLeast(0.5))
+        val summary = if (todaysVisit != null) {
+            "Mark $name's job done"
+        } else {
+            "Mark $name's job done and log ${hoursLabel(plannedHours)}"
+        }
+        return commit(summary) {
+        if (todaysVisit != null) {
             repository.completeJobWithVisit(job.id, todaysVisit.id)
             // Hours logged earlier stay put; undo only reopens the job.
             lastUndo = Undo.Visit(todaysVisit.id, name, Undo.Kind.CompletedJob, deleteVisit = false)
@@ -1043,7 +1193,7 @@ class VoiceActionRunner(
                     visitDate = today.toString(),
                     hours = hours,
                     materialsCost = 0.0,
-                    description = "Completed by voice",
+                    description = null, // how it was logged is not the customer's business
                     amount = amount,
                     completesJobId = job.id,
                     jobOutcome = "done",
@@ -1063,6 +1213,732 @@ class VoiceActionRunner(
                     (debt ?: ""),
             )
         }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Changes to the client list, the diary and the books. Each is read back in
+    // full and waits for a yes (see commit). The day, time and length come from
+    // the words actually spoken, through the tested parsers in VoiceCalendar and
+    // VoiceSlots, never from a model's guess.
+    // ---------------------------------------------------------------------
+
+    /** A change that needs one more detail: the next sentence supplies it. */
+    private data class PendingSlot(val intent: SpokenIntent, val text: String, val join: String)
+
+    private var pendingSlot: PendingSlot? = null
+
+    /** True while a sentence is being tried as the answer to a pending question. */
+    private var answeringSlot = false
+
+    /** Set when that sentence did not supply the detail, so it is a new command instead. */
+    private var slotMissed = false
+
+    private val localZone: ZoneId get() = ZoneId.systemDefault()
+
+    private fun askFor(intent: SpokenIntent, text: String, join: String, question: String): String {
+        if (answeringSlot) {
+            slotMissed = true
+            return question
+        }
+        pendingSlot = PendingSlot(intent, text, join)
+        return question
+    }
+
+    private suspend fun continueSlot(slot: PendingSlot, transcript: String): String? {
+        pendingSlot = null
+        val lower = transcript.lowercase()
+        if (
+            lower.contains("cancel") || lower.contains("forget it") ||
+            lower.contains("never mind") || lower.trim() == "stop"
+        ) {
+            return "Right, dropped that one."
+        }
+        answeringSlot = true
+        slotMissed = false
+        val reply = try {
+            execute(slot.text + slot.join + transcript, IntentResult(slot.intent, "", false))
+        } finally {
+            answeringSlot = false
+        }
+        if (slotMissed) {
+            slotMissed = false
+            return null
+        }
+        return reply
+    }
+
+    private fun hhmm(time: LocalTime): String = "%02d:%02d".format(time.hour, time.minute)
+
+    private fun done(): String = VoiceLines.pick("Done —", "Sorted —", "Right —", "Lovely —")
+
+    private fun plural(count: Int, word: String): String = if (count == 1) "1 $word" else "$count ${word}s"
+
+    private suspend fun bookedJob(clientId: String, date: LocalDate, time: LocalTime): ScheduledJob? {
+        val startsAt = atTime(date, hhmm(time)).toString()
+        return repository.observeJobs().first().firstOrNull { it.clientId == clientId && it.startsAt == startsAt }
+    }
+
+    private fun slotDescription(date: LocalDate, time: LocalTime, today: LocalDate): String =
+        "${VoiceCalendar.describeDate(date, today)} at ${VoiceCalendar.describeTime(time)}"
+
+    /** "Add a new client for Tuesday morning called Larry": the client, and the booking if a day was named. */
+    private suspend fun addClient(text: String): String {
+        val name = VoiceSlots.newClientName(text)
+            ?: return askFor(SpokenIntent.AddClient, text, " called ", "What's the new client called?")
+        val clients = repository.observeClients().first()
+        clients.firstOrNull { normalizeMatchText(it.name) == normalizeMatchText(name) }?.let {
+            return "You already have a client called ${it.name}."
+        }
+        val today = LocalDate.now()
+        val date = VoiceCalendar.dateIn(text, today)
+        // A run may start in the past (it's been going a while); a one-off may not.
+        if (date != null && date.isBefore(today) && VoiceSlots.repeatIn(text) == null) return "That day has already gone. When should I book them?"
+        val time = VoiceCalendar.timeIn(text) ?: LocalTime.of(9, 0)
+        val minutes = (VoiceCalendar.durationMinutesIn(text) ?: 60).coerceIn(15, 24 * 60)
+        val phone = VoiceSlots.phone(text)
+        val place = VoiceSlots.placeIn(text)
+        // "Tuesdays weekly for 4 hours": a run of bookings from the next Tuesday.
+        val repeat = VoiceSlots.repeatIn(text)
+        // From the date said ("starting on the 13th November"), else the next of the day named.
+        val runStart = repeat?.let { r ->
+            date ?: r.day?.let { today.with(java.time.temporal.TemporalAdjusters.next(it)) } ?: today.plusDays(1)
+        }
+        val rate = VoiceSlots.rateIn(text)?.takeIf { Regex("""\b(an hour|per hour|a hour|/hr|p/h|ph|hourly)\b""").containsMatchIn(text.lowercase()) }
+        val booking = date?.takeIf { repeat == null }?.let {
+            "${slotDescription(it, time, today)} for ${VoiceCalendar.describeDuration(minutes)}"
+        }
+        val dayName = (repeat?.day ?: runStart?.dayOfWeek)?.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)
+        val every = when (repeat?.frequency) {
+            uk.co.jwgardenservices.crm.domain.Frequency.FORTNIGHTLY -> "every other $dayName"
+            uk.co.jwgardenservices.crm.domain.Frequency.FOUR_WEEKLY -> "every four weeks on a $dayName"
+            uk.co.jwgardenservices.crm.domain.Frequency.MONTHLY -> "monthly on a $dayName"
+            null -> null
+            else -> "every $dayName"
+        }
+        val summary = buildString {
+            append("Add a new client called $name")
+            if (place != null) append(" in $place")
+            if (rate != null) append(" at ${money(rate)} an hour")
+            if (phone != null) append(", number ${VoiceSlots.spokenDigits(phone)}")
+            if (booking != null) append(", and book them in for $booking")
+            if (every != null) {
+                append(", and book them $every at ${NaturalTime.clock(time)} for ${VoiceCalendar.describeDuration(minutes)}")
+                append(", starting ${runStart!!.format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale.UK))}, $RUN_VISITS visits")
+            }
+        }
+        return commit(summary) {
+            repository.createClient(
+                ClientDraft(
+                    name = name,
+                    phone = phone,
+                    address = place,
+                    billingMode = "hourly",
+                    hourlyRate = rate ?: 0.0,
+                ),
+            )
+            val created = repository.observeClients().first()
+                .firstOrNull { it.name.equals(name, ignoreCase = true) }
+                ?: return@commit "I couldn't save $name. Try again from the Clients tab?"
+            lastMentionedClientId = created.id
+            if (repeat != null && runStart != null) {
+                repository.bookSeries(
+                    uk.co.jwgardenservices.crm.data.model.SeriesDraft(
+                        clientId = created.id,
+                        date = runStart.toString(),
+                        time = hhmm(time),
+                        durationMinutes = minutes,
+                        frequency = repeat.frequency,
+                        occurrences = RUN_VISITS,
+                    ),
+                )
+            } else if (date != null) {
+                repository.saveJob(
+                    JobDraft(
+                        clientId = created.id,
+                        date = date.toString(),
+                        time = hhmm(time),
+                        durationMinutes = minutes,
+                    ),
+                )
+            }
+            lastUndo = Undo.AddedClient(created.id, name)
+            CallLedger.record("Added client $name") {
+                runCatching { repository.deleteClient(created.id) }
+                "Removed $name."
+            }
+            fast(
+                "${done()} $name is added" + (place?.let { " in $it" } ?: "") + when {
+                    every != null -> ", booked $every at ${NaturalTime.clock(time)} for ${VoiceCalendar.describeDuration(minutes)} — $RUN_VISITS visits on the Rota."
+                    booking != null -> " and booked for $booking."
+                    else -> "."
+                },
+            )
+        }
+    }
+
+    private suspend fun bookJob(text: String): String {
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, text)
+            ?: return askFor(SpokenIntent.BookJob, text, " for ", "Which client shall I book?")
+        val today = LocalDate.now()
+        val date = VoiceCalendar.dateIn(text, today)
+            ?: return askFor(SpokenIntent.BookJob, text, " on ", "Which day for ${client.name}?")
+        if (date.isBefore(today)) return "That day has already gone. Which day should I book ${client.name} for?"
+        val time = VoiceCalendar.timeIn(text) ?: LocalTime.of(9, 0)
+        val minutes = (VoiceCalendar.durationMinutesIn(text) ?: 60).coerceIn(15, 24 * 60)
+        val clash = VoicePlans.clashes(repository.observeJobs().first(), date, time, minutes, zone = localZone)
+            .firstOrNull()
+            ?.let { job -> clients.firstOrNull { it.id == job.clientId }?.name }
+        val whenText = "${slotDescription(date, time, today)} for ${VoiceCalendar.describeDuration(minutes)}"
+        val summary = "Book ${client.name} for $whenText" + (clash?.let { ", though you already have $it then" } ?: "")
+        return commit(summary) {
+            repository.saveJob(
+                JobDraft(clientId = client.id, date = date.toString(), time = hhmm(time), durationMinutes = minutes),
+            )
+            val job = bookedJob(client.id, date, time)
+            lastUndo = Undo.BookedJob(job?.id, client.name)
+            CallLedger.record("Booked ${client.name} for ${VoiceCalendar.describeDate(date, today)}") {
+                job?.let { runCatching { repository.deleteJob(it.id) } }
+                "Took that booking back out."
+            }
+            fast("${done()} ${client.name} is booked for $whenText.")
+        }
+    }
+
+    private suspend fun moveJob(text: String): String {
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, text)
+            ?: return askFor(SpokenIntent.MoveJob, text, " for ", "Whose booking shall I move?")
+        val today = LocalDate.now()
+        val move = VoiceSlots.moveTargets(text, today)
+        val jobs = repository.observeJobs().first()
+        val job = VoicePlans.findJob(jobs, client.id, move.from, today, localZone)
+            ?: return "I can't see a booking for ${client.name}" +
+                (move.from?.let { " on ${VoiceCalendar.describeDate(it, today)}" } ?: "") + "."
+        val start = VoicePlans.startOf(job, localZone) ?: return "I couldn't read that booking's time."
+        val toDate = move.to
+            ?: if (move.time != null) {
+                start.toLocalDate()
+            } else {
+                return askFor(SpokenIntent.MoveJob, text, " to ", "Move ${client.name} to when?")
+            }
+        if (toDate.isBefore(today)) return "That day has already gone. Move ${client.name} to when?"
+        val toTime = move.time ?: start.toLocalTime()
+        val clash = VoicePlans.clashes(jobs, toDate, toTime, job.durationMinutes, job.id, localZone)
+            .firstOrNull()
+            ?.let { other -> clients.firstOrNull { it.id == other.clientId }?.name }
+        val from = slotDescription(start.toLocalDate(), start.toLocalTime(), today)
+        val to = slotDescription(toDate, toTime, today)
+        val summary = "Move ${client.name} from $from to $to" + (clash?.let { ", though you already have $it then" } ?: "")
+        return commit(summary) {
+            val before = JobDraft(
+                id = job.id,
+                clientId = job.clientId,
+                date = start.toLocalDate().toString(),
+                time = hhmm(start.toLocalTime()),
+                durationMinutes = job.durationMinutes,
+                notes = job.notes,
+            )
+            repository.saveJob(before.copy(date = toDate.toString(), time = hhmm(toTime)))
+            lastUndo = Undo.MovedJob(before, client.name)
+            CallLedger.record("Moved ${client.name} to ${VoiceCalendar.describeDate(toDate, today)}") {
+                repository.saveJob(before)
+                "Put that booking back."
+            }
+            fast("${done()} ${client.name} is now $to.")
+        }
+    }
+
+    private suspend fun cancelJob(text: String): String {
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, text)
+            ?: return askFor(SpokenIntent.CancelJob, text, " for ", "Whose booking shall I cancel?")
+        val today = LocalDate.now()
+        val on = VoiceCalendar.dateIn(text, today)
+        val job = VoicePlans.findJob(repository.observeJobs().first(), client.id, on, today, localZone)
+            ?: return "I can't see a booking for ${client.name}" +
+                (on?.let { " on ${VoiceCalendar.describeDate(it, today)}" } ?: "") + "."
+        val start = VoicePlans.startOf(job, localZone) ?: return "I couldn't read that booking's time."
+        val repeats = if (job.seriesId != null) ", just that one visit and not the whole run" else ""
+        val whenText = slotDescription(start.toLocalDate(), start.toLocalTime(), today)
+        return commit("Cancel ${client.name}'s booking on $whenText$repeats") {
+            val before = JobDraft(
+                id = job.id,
+                clientId = job.clientId,
+                date = start.toLocalDate().toString(),
+                time = hhmm(start.toLocalTime()),
+                durationMinutes = job.durationMinutes,
+                notes = job.notes,
+            )
+            repository.deleteJob(job.id)
+            lastUndo = Undo.CancelledJob(before, client.name)
+            CallLedger.record("Cancelled ${client.name} on ${VoiceCalendar.describeDate(start.toLocalDate(), today)}") {
+                repository.saveJob(before.copy(id = null))
+                "Put that booking back."
+            }
+            fast("${VoiceLines.pick("No bother —", "Ah well —", "Right —")} ${client.name}'s booking on $whenText is cancelled.")
+        }
+    }
+
+    /** "Add a task to Simon's job: buy bark": a checklist item on the client's next booking. */
+    private suspend fun addJobTask(text: String): String {
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, text)
+            ?: return askFor(SpokenIntent.AddJobTask, text, " for ", "Which client's job is that for?")
+        val today = LocalDate.now()
+        val on = VoiceCalendar.dateIn(text, today)
+        val job = VoicePlans.findJob(repository.observeJobs().first(), client.id, on, today, localZone)
+            ?: return "I can't see an upcoming job for ${client.name}" +
+                (on?.let { " on ${VoiceCalendar.describeDate(it, today)}" } ?: "") + " to put that on."
+        val title = VoiceSlots.taskTitle(text, client.name)
+            ?: return "What's the task for ${client.name}'s job?"
+        val start = VoicePlans.startOf(job, localZone)
+        val whenText = start?.let { slotDescription(it.toLocalDate(), it.toLocalTime(), today) } ?: "the next job"
+        return commit("Add the task \"$title\" to ${client.name}'s job on $whenText") {
+            val position = repository.observeJobTasks(job.id).first().size
+            repository.addJobTask(job.id, title, position)
+            CallLedger.record("Task added for ${client.name}: $title") {
+                val added = repository.observeJobTasks(job.id).first().lastOrNull { it.title == title }
+                if (added != null) {
+                    repository.deleteJobTask(added.id)
+                    "Taken that task off."
+                } else {
+                    "That task is already gone."
+                }
+            }
+            fast("${done()} I've added \"$title\" to ${client.name}'s job on $whenText.")
+        }
+    }
+
+    /** "Quote the Smiths £300 for cutting the hedge": a draft quote, read back first, never sent from here. */
+    private suspend fun createQuote(text: String): String {
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, text)
+            ?: return askFor(SpokenIntent.CreateQuote, text, " for ", "Which client is the quote for?")
+        val (price, work) = VoiceSlots.quoteParts(text, client.name)
+        if (price == null || price <= 0) return "How much is the quote for ${client.name}?"
+        if (work == null) return "What's the work on that quote for ${client.name}?"
+        val vat = runCatching { repository.getSettings() }.getOrNull()?.takeIf { it.vatRegistered }
+        val vatNote = if (vat != null) " plus VAT" else ""
+        return commit("Draft a quote for ${client.name}: $work, ${money(price)}$vatNote") {
+            val id = try {
+                repository.createQuote(
+                    QuoteDraft(
+                        clientId = client.id,
+                        contactName = client.name,
+                        contactEmail = client.email,
+                        contactPhone = client.phone,
+                        contactAddress = client.address,
+                        items = listOf(QuoteItemDraft(description = work, quantity = 1.0, unitPrice = price)),
+                    ),
+                )
+            } catch (error: Exception) {
+                return@commit "I couldn't make that quote. A new quote needs signal to get its number, " +
+                    "so try again when you're connected."
+            }
+            CallLedger.record("Quote drafted for ${client.name}: $work") {
+                repository.deleteQuote(id)
+                "Removed that draft quote."
+            }
+            fast("${done()} Draft quote for ${client.name}: $work, ${money(price)}$vatNote. It's in Quotes to check and send.")
+        }
+    }
+
+    /**
+     * "Add 8 oak sleepers to the Smith quote": the best match on the supplier price
+     * list, plus [markupPercent], added to the client's latest draft quote (or a new
+     * draft), read back first. Null when the sentence is not this.
+     */
+    suspend fun addMaterialsToQuote(
+        text: String,
+        items: List<SupplierPrice>,
+        markupPercent: Double,
+        /** The cheapest shop online for an item (or the last search's, for "the cheapest"). */
+        webOffer: (suspend (item: String, lastSearch: Boolean) -> WebOffer?)? = null,
+    ): String? {
+        val request = QuoteMaterials.parse(text) ?: return null
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, request.quoteOf) ?: clientFor(clients, text)
+            ?: return "Which client's quote should the ${request.item} go on?"
+        // The supplier list first; a shop online when it has nothing, or for "the cheapest".
+        val supplier = if (request.meansLastSearch) null else PriceList.search(items, request.item, limit = 1).firstOrNull()
+        val item = supplier?.let(QuoteMaterials::fromSupplier)
+            ?: webOffer?.invoke(request.item, request.meansLastSearch)?.let { QuoteMaterials.fromWeb(it.product, it.price, it.site) }
+            ?: return if (request.meansLastSearch) {
+                "I haven't got a price search to use. Ask me to find the best price for something first."
+            } else {
+                "I couldn't find a price for ${request.item} on the Country Supplies list or online."
+            }
+        val vatRegistered = runCatching { repository.getSettings() }.getOrNull()?.vatRegistered == true
+        val unit = QuoteMaterials.unitPrice(item, markupPercent, vatRegistered)
+        val quantity = request.quantity
+        val qtyText = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else quantity.toString()
+        val line = QuoteItemDraft(description = item.label, quantity = quantity, unitPrice = unit)
+        val draft = repository.observeQuotes().first()
+            .filter { it.clientId == client.id && it.status == "draft" }
+            .maxByOrNull { it.updatedAt ?: it.createdAt ?: it.issueDate }
+        val basis = "${money(if (vatRegistered) item.priceExVat else item.priceIncVat)}" +
+            (if (vatRegistered) " ex VAT" else "") + " from ${item.source} plus ${markupPercent.toInt()}%"
+        val where = if (draft != null) "${client.name}'s draft quote ${draft.number}" else "a new draft quote for ${client.name}"
+        return commit("Add $qtyText × ${item.label} at ${money(unit)} each ($basis) = ${money(unit * quantity)} to $where") {
+            try {
+                if (draft != null) {
+                    val existing = repository.quoteItems(draft.id).sortedBy { it.sortOrder }
+                        .map { QuoteItemDraft(it.description, it.quantity, it.unitPrice) }
+                    repository.updateQuote(
+                        draft.id,
+                        QuoteDraft(
+                            id = draft.id,
+                            clientId = draft.clientId,
+                            enquiryId = draft.enquiryId,
+                            contactName = draft.contactName,
+                            contactEmail = draft.contactEmail,
+                            contactPhone = draft.contactPhone,
+                            contactAddress = draft.contactAddress,
+                            validUntil = draft.validUntil,
+                            notes = draft.notes,
+                            terms = draft.terms,
+                            items = existing + line,
+                        ),
+                    )
+                } else {
+                    val id = repository.createQuote(
+                        QuoteDraft(
+                            clientId = client.id,
+                            contactName = client.name,
+                            contactEmail = client.email,
+                            contactPhone = client.phone,
+                            contactAddress = client.address,
+                            items = listOf(line),
+                        ),
+                    )
+                    CallLedger.record("Quote drafted for ${client.name}: ${item.label}") {
+                        repository.deleteQuote(id)
+                        "Removed that draft quote."
+                    }
+                }
+            } catch (error: Exception) {
+                return@commit "I couldn't update that quote. Quotes need signal to save, so try again when you're connected."
+            }
+            fast("${done()} $qtyText × ${item.label} at ${money(unit)} each is on $where. It's in Quotes to check and send.")
+        }
+    }
+
+    /** "Delete the last visit for the Parkers": removes a logged visit that is not on an invoice yet. */
+    private suspend fun deleteVisit(text: String): String {
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, text)
+            ?: return askFor(SpokenIntent.DeleteVisit, text, " for ", "Whose visit shall I delete?")
+        val today = LocalDate.now()
+        val on = VoiceCalendar.dateIn(text, today)
+        val mine = repository.observeVisits().first().filter { it.clientId == client.id }
+        val visit = (if (on != null) mine.filter { parseDate(it.visitDate) == on } else mine)
+            .maxByOrNull { it.visitDate + (it.createdAt ?: "") }
+            ?: return "I can't see a visit for ${client.name}" +
+                (on?.let { " on ${VoiceCalendar.describeDate(it, today)}" } ?: "") + "."
+        if (visit.billed) return "That visit is already on an invoice, so I can't delete it from here."
+        val day = parseDate(visit.visitDate)?.let { VoiceCalendar.describeDate(it, today) } ?: visit.visitDate
+        return commit(
+            "Delete ${client.name}'s visit on $day (${hoursLabel(visit.hours)}, ${money(visit.amount)})",
+        ) {
+            val draft = VisitDraft(
+                clientId = visit.clientId,
+                visitDate = visit.visitDate,
+                hours = visit.hours,
+                materialsCost = visit.materialsCost,
+                materialsNote = visit.materialsNote,
+                description = visit.description,
+                amount = visit.amount,
+                missed = visit.missed,
+            )
+            repository.deleteVisit(visit.id)
+            CallLedger.record("Deleted ${client.name}'s visit on $day") {
+                repository.saveVisit(draft)
+                "Put that visit back."
+            }
+            fast("${done()} ${client.name}'s visit on $day is deleted.")
+        }
+    }
+
+    /** "Backdate Louisa and George's visits this month, eight hours each": log, link and correct in one go. */
+    private suspend fun backfillVisits(text: String): String {
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, text)
+            ?: return askFor(SpokenIntent.BackfillVisits, text, " for ", "Whose visits shall I fill in?")
+        val today = LocalDate.now()
+        val period = VoiceCalendar.periodIn(text, today)
+            ?: VoiceCalendar.periodIn("so far this month", today)!!
+        val hours = VoiceCalendar.durationMinutesIn(text)?.let { it / 60.0 }
+        val plan = VoicePlans.backfill(
+            repository.observeJobs().first(),
+            repository.observeVisits().first(),
+            client.id,
+            period,
+            Instant.now(),
+            hours,
+            localZone,
+        )
+        if (plan.isEmpty) return "There's nothing to fill in for ${client.name} ${period.label}."
+        val count = plan.toLog.size + plan.toLink.size + plan.toFix.size
+        if (count > 60) return "That's $count visits, so let's do it a month at a time."
+        val source = BillingSource(client.billingMode, client.hourlyRate, client.fixedPrice)
+        fun hoursFor(job: ScheduledJob) = round2(hours ?: (job.durationMinutes / 60.0).coerceAtLeast(0.5))
+        val parts = mutableListOf<String>()
+        if (plan.toLog.isNotEmpty()) {
+            val total = plan.toLog.sumOf { round2(priceVisit(source, hoursFor(it), 0.0)) }
+            val each = hours?.let { " at ${hoursLabel(it)} each" } ?: ""
+            parts += "log ${plural(plan.toLog.size, "job")} that never got a visit$each, ${money(total)} in all"
+        }
+        if (plan.toLink.isNotEmpty()) {
+            parts += "mark ${plural(plan.toLink.size, "job")} done against visits you already have"
+        }
+        if (plan.toFix.isNotEmpty() && hours != null) {
+            parts += "change ${plural(plan.toFix.size, "visit")} to ${hoursLabel(hours)}"
+        }
+        return commit("For ${client.name} ${period.label}: ${spokenJoin(parts)}") {
+            val created = mutableListOf<String>()
+            val relinked = mutableListOf<ScheduledJob>()
+            val originals = mutableListOf<Visit>()
+            for (job in plan.toLog) {
+                val day = VoicePlans.startOf(job, localZone)?.toLocalDate() ?: continue
+                val logged = hoursFor(job)
+                created += repository.saveVisit(
+                    VisitDraft(
+                        clientId = client.id,
+                        visitDate = day.toString(),
+                        hours = logged,
+                        materialsCost = 0.0,
+                        description = null, // how it was logged is not the customer's business
+                        amount = round2(priceVisit(source, logged, 0.0)),
+                        completesJobId = job.id,
+                        jobOutcome = "done",
+                    ),
+                )
+            }
+            for ((job, visit) in plan.toLink) {
+                repository.completeJobWithVisit(job.id, visit.id)
+                relinked += job
+            }
+            if (hours != null) {
+                for (visit in plan.toFix) {
+                    originals += visit
+                    repository.saveVisit(
+                        VisitDraft(
+                            id = visit.id,
+                            clientId = visit.clientId,
+                            visitDate = visit.visitDate,
+                            hours = round2(hours),
+                            materialsCost = visit.materialsCost,
+                            materialsNote = visit.materialsNote,
+                            description = visit.description,
+                            amount = round2(priceVisit(source, hours, visit.materialsCost)),
+                            missed = visit.missed,
+                        ),
+                    )
+                }
+            }
+            CallLedger.record("Filled in ${client.name}'s visits ${period.label}") {
+                created.forEach { runCatching { repository.deleteVoiceVisit(it) } }
+                relinked.forEach { runCatching { repository.reopenJob(it.id) } }
+                originals.forEach { visit ->
+                    runCatching {
+                        repository.saveVisit(
+                            VisitDraft(
+                                id = visit.id,
+                                clientId = visit.clientId,
+                                visitDate = visit.visitDate,
+                                hours = visit.hours,
+                                materialsCost = visit.materialsCost,
+                                materialsNote = visit.materialsNote,
+                                description = visit.description,
+                                amount = visit.amount,
+                                missed = visit.missed,
+                            ),
+                        )
+                    }
+                }
+                "Put ${client.name}'s visits back as they were."
+            }
+            val did = mutableListOf<String>()
+            if (created.isNotEmpty()) did += "${plural(created.size, "visit")} logged"
+            if (relinked.isNotEmpty()) did += "${plural(relinked.size, "job")} closed off"
+            if (originals.isNotEmpty()) did += "${plural(originals.size, "visit")} corrected"
+            fast("${done()} ${client.name} ${period.label}: ${spokenJoin(did)}.")
+        }
+    }
+
+    private suspend fun markPaid(text: String): String {
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, text)
+            ?: return askFor(SpokenIntent.MarkPaid, text, " for ", "Whose invoice has been paid?")
+        val unpaid = VoicePlans.unpaid(repository.observeInvoices().first(), client.id)
+        if (unpaid.isEmpty()) return "${client.name} has nothing outstanding."
+        val summary = if (unpaid.size == 1) {
+            "Mark ${client.name}'s invoice ${unpaid[0].number} for ${money(unpaid[0].total)} as paid"
+        } else {
+            "Mark all ${unpaid.size} of ${client.name}'s unpaid invoices, ${money(unpaid.sumOf { it.total })} in all, as paid"
+        }
+        return commit(summary) {
+            unpaid.forEach { repository.markInvoicePaid(it.id) }
+            CallLedger.record("${client.name}'s ${if (unpaid.size == 1) "invoice" else "invoices"} marked paid")
+            fast("${VoiceLines.pick("Lovely —", "Nice —", "Good stuff —")} ${client.name} is paid up." +
+                if (VoiceLines.chance(2)) " Always nice to see that one in." else "")
+        }
+    }
+
+    private suspend fun changeClientDetails(text: String): String {
+        val clients = repository.observeClients().first()
+        val client = clientFor(clients, text)
+            ?: return askFor(SpokenIntent.UpdateClient, text, " for ", "Which client's details?")
+        val phone = VoiceSlots.phone(text)
+        val rate = VoiceSlots.rateIn(text)?.takeIf { it > 0.0 && it <= 1000.0 }
+        val hourly = client.billingMode == "hourly"
+        if (phone == null && rate == null) {
+            return "What should I change for ${client.name}, the phone number or the hourly rate?"
+        }
+        if (phone == null && !hourly) {
+            return "${client.name} is billed at a fixed price, so there's no hourly rate to change."
+        }
+        val changes = mutableListOf<String>()
+        if (phone != null) changes += "number to ${VoiceSlots.spokenDigits(phone)}"
+        if (rate != null && hourly) changes += "hourly rate from ${money(client.hourlyRate)} to ${money(rate)}"
+        return commit("Change ${client.name}'s ${spokenJoin(changes)}") {
+            val before = ClientDraft(
+                name = client.name,
+                address = client.address,
+                phone = client.phone,
+                email = client.email,
+                notes = client.notes,
+                billingMode = client.billingMode,
+                hourlyRate = client.hourlyRate,
+                fixedPrice = client.fixedPrice,
+                paymentReminders = client.paymentReminders,
+                greetingName = client.greetingName,
+            )
+            repository.updateClient(
+                client,
+                before.copy(
+                    phone = phone ?: client.phone,
+                    hourlyRate = if (rate != null && hourly) rate else client.hourlyRate,
+                ),
+            )
+            CallLedger.record("Changed ${client.name}'s details") {
+                val current = repository.client(client.id)
+                if (current != null) {
+                    repository.updateClient(current, before)
+                    "Put ${client.name}'s details back."
+                } else {
+                    "That client is already gone."
+                }
+            }
+            fast("${done()} ${client.name}'s details are updated.")
+        }
+    }
+
+    private suspend fun quoteStatus(text: String): String {
+        val lower = text.lowercase()
+        val status = when {
+            listOf("declined", "turned down", "said no", "not going ahead", "rejected", "doesn't want", "doesnt want")
+                .any { it in lower } -> "declined"
+            listOf("accepted", "approved", "said yes", "agreed", "gone ahead", "going ahead")
+                .any { it in lower } -> "accepted"
+            else -> return "Was the quote accepted or declined?"
+        }
+        val clients = repository.observeClients().first().associateBy { it.id }
+        val open = repository.observeQuotes().first().filter { it.status == "sent" || it.status == "draft" }
+        val scored = open.map { quote ->
+            val linked = quote.clientId?.let { clients[it]?.name }?.let { matchScore(it, lower) } ?: 0.0
+            quote to maxOf(matchScore(quote.contactName, lower), linked)
+        }.filter { (_, score) -> score > 0.0 }
+        val best = scored.maxOfOrNull { (_, score) -> score }
+        // Of the quotes that match best, the most recent is the one meant; its
+        // total is read back, so a wrong guess is caught before anything saves.
+        val quote = scored.filter { (_, score) -> score == best }
+            .map { (quote, _) -> quote }
+            .maxByOrNull { it.issueDate }
+            ?: return "I can't find an open quote for that."
+        val before = quote.status
+        return commit("Mark the quote for ${quote.contactName}, ${money(quote.total)}, as $status") {
+            repository.setQuoteStatus(quote.id, status)
+            CallLedger.record("Quote for ${quote.contactName} marked $status") {
+                repository.setQuoteStatus(quote.id, before)
+                "Put that quote back."
+            }
+            fast("${done()} the ${quote.contactName} quote is $status.")
+        }
+    }
+
+    private suspend fun enquiryStatus(text: String): String {
+        val lower = text.lowercase()
+        val open = repository.observeEnquiries().first().filter { it.status == "new" || it.status == "contacted" }
+        val enquiry = open
+            .map { it to matchScore(it.name, lower) }
+            .filter { (_, score) -> score > 0.0 }
+            .maxByOrNull { (_, score) -> score }
+            ?.first
+            ?: return "I can't find an open enquiry for that."
+        val action = when {
+            lower.contains("client") && listOf("make", "add", "convert", "turn").any { it in lower } -> "convert"
+            listOf("not interested", "close", "dismiss", "no longer", "spam").any { it in lower } -> "closed"
+            listOf("called", "rang", "spoke", "contacted", "texted", "emailed", "replied", "got back")
+                .any { it in lower } -> "contacted"
+            else -> return "What's happened with ${enquiry.name}'s enquiry: contacted, closed, or make them a client?"
+        }
+        val summary = when (action) {
+            "convert" -> "Turn ${enquiry.name}'s enquiry into a client"
+            "closed" -> "Close ${enquiry.name}'s enquiry"
+            else -> "Mark ${enquiry.name}'s enquiry as contacted"
+        }
+        val before = enquiry.status
+        return commit(summary) {
+            if (action == "convert") {
+                repository.convertEnquiryToClient(enquiry)
+                CallLedger.record("${enquiry.name} made a client")
+                fast("${done()} ${enquiry.name} is now a client.")
+            } else {
+                repository.updateEnquiryStatus(enquiry.id, action)
+                CallLedger.record("${enquiry.name}'s enquiry marked $action") {
+                    repository.updateEnquiryStatus(enquiry.id, before)
+                    "Put that enquiry back."
+                }
+                fast("${done()} ${enquiry.name}'s enquiry is $action.")
+            }
+        }
+    }
+
+    private suspend fun enquiriesRead(): String {
+        val open = repository.observeEnquiries().first()
+            .filter { it.status == "new" }
+            .sortedByDescending { it.createdAt ?: "" }
+        if (open.isEmpty()) return "No new enquiries."
+        val names = spokenJoin(open.take(3).map { it.name })
+        val more = if (open.size > 3) " and ${open.size - 3} more" else ""
+        return "You've got ${plural(open.size, "new enquiry").replace("enquirys", "enquiries")}: $names$more."
+    }
+
+    private suspend fun quotesWaiting(): String {
+        val sent = repository.observeQuotes().first().filter { it.status == "sent" }
+            .sortedBy { it.sentAt ?: it.issueDate }
+        if (sent.isEmpty()) return "No quotes waiting on a reply."
+        val total = money(sent.sumOf { it.total })
+        val oldest = sent.take(3).joinToString(", ") { "${it.contactName} ${money(it.total)}" }
+        return "${plural(sent.size, "quote")} waiting on a reply, $total in all. Oldest first: $oldest."
+    }
+
+    private suspend fun unloggedJobs(text: String): String {
+        val today = LocalDate.now()
+        val period = VoiceCalendar.periodIn(text, today)
+        val jobs = VoicePlans.unlogged(repository.observeJobs().first(), Instant.now(), period, localZone)
+        if (jobs.isEmpty()) return "Everything's logged ${period?.label ?: "so far"}."
+        val names = repository.observeClients().first().associate { it.id to it.name }
+        val byClient = jobs.groupBy { it.clientId }
+            .map { (id, list) -> (names[id] ?: "someone") to list.size }
+            .sortedByDescending { it.second }
+        val spoken = spokenJoin(byClient.take(4).map { (name, n) -> "$n for $name" })
+        val more = if (byClient.size > 4) " and ${byClient.size - 4} more clients" else ""
+        return "${plural(jobs.size, "job")} not logged yet: $spoken$more. " +
+            "Say fill in, with a client's name, and I'll do them."
     }
 
     /** Reverse the last reversible action: a logged visit or a client note. */
@@ -1109,6 +1985,29 @@ class VoiceActionRunner(
                 repository.updateClient(client, clientDraft(client, action.previous))
                 "${undoBanter()} That note on ${action.clientName} is gone."
             }
+
+            is Undo.AddedClient -> {
+                runCatching { repository.deleteClient(action.clientId) }
+                    .getOrElse { return "I couldn't remove ${action.name}." }
+                "${undoBanter()} ${action.name} is gone again."
+            }
+
+            is Undo.BookedJob -> {
+                action.jobId?.let { runCatching { repository.deleteJob(it) } }
+                "${undoBanter()} That booking for ${action.clientName} is gone."
+            }
+
+            is Undo.MovedJob -> {
+                runCatching { repository.saveJob(action.before) }
+                    .getOrElse { return "I couldn't move that back." }
+                "${undoBanter()} ${action.clientName}'s booking is back where it was."
+            }
+
+            is Undo.CancelledJob -> {
+                runCatching { repository.saveJob(action.before.copy(id = null)) }
+                    .getOrElse { return "I couldn't put that booking back." }
+                "${undoBanter()} ${action.clientName}'s booking is back on."
+            }
         }
     }
 
@@ -1138,29 +2037,31 @@ class VoiceActionRunner(
         if (note.isBlank() || note.equals(client.name, ignoreCase = true)) {
             return "What should I note for ${client.name}?"
         }
-        val previous = client.notes
-        val combined = buildString {
-            previous?.trim()?.takeIf { it.isNotEmpty() }?.let { append(it).append('\n') }
-            append(LocalDate.now()).append(": ").append(note)
-        }
-        repository.updateClient(client, clientDraft(client, combined))
-        lastUndo = Undo.Note(client.id, previous, client.name)
-        CallLedger.record("Note added for ${client.name}") {
-            val current = repository.observeClients().first().firstOrNull { it.id == client.id }
-            if (current != null) {
-                repository.updateClient(current, clientDraft(current, previous))
-                "Taken that note back off."
-            } else {
-                "That client is already gone."
+        return commit("Add a note to ${client.name}: $note") {
+            val previous = client.notes
+            val combined = buildString {
+                previous?.trim()?.takeIf { it.isNotEmpty() }?.let { append(it).append('\n') }
+                append(LocalDate.now()).append(": ").append(note)
             }
+            repository.updateClient(client, clientDraft(client, combined))
+            lastUndo = Undo.Note(client.id, previous, client.name)
+            CallLedger.record("Note added for ${client.name}") {
+                val current = repository.observeClients().first().firstOrNull { it.id == client.id }
+                if (current != null) {
+                    repository.updateClient(current, clientDraft(current, previous))
+                    "Taken that note back off."
+                } else {
+                    "That client is already gone."
+                }
+            }
+            VoiceLines.pick(
+                "Noted for ${client.name}.",
+                "Got it — that's on ${client.name}'s notes.",
+                "Written down for ${client.name}.",
+                "That's saved to ${client.name}.",
+                "Right, added to ${client.name}'s file.",
+            )
         }
-        return VoiceLines.pick(
-            "Noted for ${client.name}.",
-            "Got it — that's on ${client.name}'s notes.",
-            "Written down for ${client.name}.",
-            "That's saved to ${client.name}.",
-            "Right, added to ${client.name}'s file.",
-        )
     }
 
     private fun clientDraft(client: Client, notes: String?) = ClientDraft(
@@ -1173,6 +2074,7 @@ class VoiceActionRunner(
         hourlyRate = client.hourlyRate,
         fixedPrice = client.fixedPrice,
         paymentReminders = client.paymentReminders,
+                greetingName = client.greetingName,
     )
 
     /**
@@ -1239,32 +2141,34 @@ class VoiceActionRunner(
             return repriced(last, existing.materialsCost + amount, note)
         }
 
-        val draft = VisitDraft(
-            clientId = client.id,
-            visitDate = LocalDate.now().toString(),
-            hours = 0.0,
-            materialsCost = round2(amount),
-            description = lineItem,
-            amount = round2(amount),
-        )
-        val visitId = repository.saveVisit(draft)
-        lastUndo = Undo.Visit(visitId, client.name, Undo.Kind.Expense)
-        lastVoiceVisit = VoiceVisit(visitId, client.id, client.name, materials = round2(amount))
-        CallLedger.record("£${format(amount)} materials for ${client.name}") {
-            runCatching { repository.deleteVoiceVisit(visitId) }
-            if (visitId == lastVoiceVisit?.id) lastVoiceVisit = null
-            "Removed the materials."
+        return commit("Add £${format(amount)} of $note for ${client.name}, as materials on today's visit") {
+            val draft = VisitDraft(
+                clientId = client.id,
+                visitDate = LocalDate.now().toString(),
+                hours = 0.0,
+                materialsCost = round2(amount),
+                description = lineItem,
+                amount = round2(amount),
+            )
+            val visitId = repository.saveVisit(draft)
+            lastUndo = Undo.Visit(visitId, client.name, Undo.Kind.Expense)
+            lastVoiceVisit = VoiceVisit(visitId, client.id, client.name, materials = round2(amount))
+            CallLedger.record("£${format(amount)} materials for ${client.name}") {
+                runCatching { repository.deleteVoiceVisit(visitId) }
+                if (visitId == lastVoiceVisit?.id) lastVoiceVisit = null
+                "Removed the materials."
+            }
+            fast(
+                VoiceLines.pick(
+                    "£${format(amount)} of $note down for ${client.name} — " +
+                        "it'll be on their next invoice.",
+                    "Sorted, £${format(amount)} of $note on ${client.name}'s account. " +
+                        "Next invoice picks it up.",
+                    "Right, ${money(amount)} for $note added to ${client.name}.",
+                    "That's ${money(amount)} of $note against ${client.name}. On the next bill.",
+                ),
+            )
         }
-        return fast(
-            VoiceLines.pick(
-                "£${format(amount)} of $note down for ${client.name} — " +
-                    "it'll be on their next invoice.",
-                "Sorted, £${format(amount)} of $note on ${client.name}'s account. " +
-                    "Next invoice picks it up.",
-                "Right, ${money(amount)} for $note added to ${client.name}.",
-                "That's ${money(amount)} of $note against ${client.name}. On the next bill.",
-            ),
-        )
     }
 
     /**
@@ -1293,24 +2197,28 @@ class VoiceActionRunner(
                 lower.contains("cancel the") -> {
                 val target = client ?: inferredClient(clients)
                     ?: return "Whose next-visit note shall I clear?"
-                repository.saveNextVisitNote(target.id, "")
-                "Cleared the next-visit note for ${target.name}."
+                commit("Clear the next-visit note for ${target.name}") {
+                    repository.saveNextVisitNote(target.id, "")
+                    "Cleared the next-visit note for ${target.name}."
+                }
             }
             else -> {
                 val target = client ?: return "Which client is that for?"
                 val note = extractVisitNote(text, target)
                 if (note.isBlank()) return "What should I remind you about?"
-                repository.saveNextVisitNote(target.id, note)
-                CallLedger.record("Next-visit note for ${target.name}") {
-                    repository.saveNextVisitNote(target.id, "")
-                    "Taken that reminder off."
+                commit("Remind you to $note on ${target.name}'s next visit") {
+                    repository.saveNextVisitNote(target.id, note)
+                    CallLedger.record("Next-visit note for ${target.name}") {
+                        repository.saveNextVisitNote(target.id, "")
+                        "Taken that reminder off."
+                    }
+                    fast(
+                        VoiceLines.pick(
+                            "Right — $note for ${target.name}'s next visit.",
+                            "Noted. $note, next time you're at ${target.name}.",
+                        ),
+                    )
                 }
-                fast(
-                    VoiceLines.pick(
-                        "Right — $note for ${target.name}'s next visit.",
-                        "Noted. $note, next time you're at ${target.name}.",
-                    ),
-                )
             }
         }
     }
@@ -1347,6 +2255,47 @@ class VoiceActionRunner(
             .trim(' ', ',', '-', '\u2014')
     }
 
+    /**
+     * A one-off invoice for work that was never a visit. The client must
+     * already be in Clients; nothing is made until the owner says yes, and it
+     * stays in drafts until sent.
+     */
+    private suspend fun oneOffInvoice(text: String, items: List<OneOffInvoiceRequests.Item>): String {
+        val clients = repository.observeClients().first()
+        val total = OneOffInvoiceRequests.total(items)
+        val client = clientFor(clients, text)
+            ?: return "Who's the ${money(total)} invoice for? They need to be in your clients first — " +
+                "if they're new, add them in Clients, then ask again."
+        lastMentionedClientId = client.id
+        val workDay = VoiceCalendar.dateIn(text, LocalDate.now(), preferPast = true) ?: LocalDate.now()
+        val what = OneOffInvoiceRequests.describe(items) { money(it) }
+        return commit("Raise a one-off invoice for ${client.name}: $what. ${money(total)} in all") {
+            val input = NewInvoiceInput(
+                clientId = client.id,
+                visitIds = emptyList(),
+                lines = items.map {
+                    uk.co.jwgardenservices.crm.data.model.OneOffLine(it.description, it.quantity, it.unitPrice, workDay.toString())
+                },
+            )
+            val made = runCatching { repository.createInvoiceOrHold(input) }.getOrElse { error ->
+                return@commit "I couldn't raise it: ${error.message ?: "the server said no"}."
+            }
+            if (made.invoiceId.startsWith("local-")) {
+                pendingSend = null
+                return@commit "No signal, so it's saved on the phone as a draft for ${client.name}, ${money(made.total)}. " +
+                    "It gets its proper number when you're back online."
+            }
+            val totalValue = if (made.total > 0.0) made.total else total
+            pendingSend = PendingSend(made.invoiceId, client.name, totalValue, draftInvoiceMessage(client, listOf(workDay)))
+            CallLedger.record("One-off invoice for ${client.name}, ${money(totalValue)}") {
+                runCatching { repository.deleteInvoice(made.invoiceId) }
+                pendingSend = null
+                "That draft invoice is gone."
+            }
+            slow("Done — ${made.number} for ${client.name}, ${money(totalValue)}, is in drafts. Send it, or leave it in drafts?")
+        }
+    }
+
     private suspend fun raiseInvoice(text: String): String {
         val clients = repository.observeClients().first()
         val lower = text.lowercase()
@@ -1368,6 +2317,7 @@ class VoiceActionRunner(
                     it.hours > 0.0
             }
         if (visits.isEmpty()) {
+            latestDraft(client.id)?.let { draft -> return offerDraft(client, draft, text, alreadyThere = true) }
             return "There's nothing unbilled for ${client.name}."
         }
         val expected = round2(visits.sumOf { it.amount })
@@ -1378,25 +2328,14 @@ class VoiceActionRunner(
 
         val visitsText = if (visits.size == 1) "one visit" else "${visits.size} visits"
         val totalValue = if (made.total > 0.0) made.total else expected
-        val lowerText = text.lowercase()
-        val wantsMessage = lowerText.contains("message") || lowerText.contains("email") ||
-            lowerText.contains("drop them a line") || lowerText.contains("write to them")
-        val drafted = if (wantsMessage) {
-            draftInvoiceMessage(client, visits.size, totalValue)
-        } else {
-            null
-        }
+        // The usual message ("Hi … my invoice for November …") goes with it
+        // whichever way it is sent; it is not read out, it is the one in the app.
+        val drafted = draftInvoiceMessage(client, visits.mapNotNull { parseDate(it.visitDate) })
         pendingSend = PendingSend(made.invoiceId, client.name, totalValue, drafted)
         CallLedger.record("Draft invoice for ${client.name}, ${money(totalValue)}") {
             runCatching { repository.deleteInvoice(made.invoiceId) }
             pendingSend = null
             "That draft invoice is gone."
-        }
-        if (drafted != null) {
-            return slow(
-                "Draft invoice for ${client.name} — $visitsText, ${money(totalValue)}. " +
-                    "Message: \"$drafted\". Send it, or leave it in drafts?",
-            )
         }
         return slow(
             VoiceLines.pick(
@@ -1415,18 +2354,174 @@ class VoiceActionRunner(
     }
 
     /** A short, human email body for the invoice read-back. */
-    private suspend fun draftInvoiceMessage(
-        client: Client,
-        visits: Int,
-        total: Double,
-    ): String {
-        // Personal sign-off from Josh, not the app/business branding. The
-        // formal invoice PDF still carries the business name.
-        val firstName = client.name.substringBefore(' ').ifBlank { client.name }
-        val work = if (visits == 1) "last week's visit" else "the last $visits visits"
-        return "Hi $firstName, here's the invoice for $work — ${money(total)} in total. " +
-            "Give me a shout if anything needs checking. Thanks, ${VoiceLines.OWNER_NAME}."
+    /** "Louisa and George", "the Smiths": takes "owe", not "owes". */
+    private fun isPlural(name: String): Boolean =
+        Regex("""\b(and|&)\b|&""").containsMatchIn(name.lowercase()) || name.lowercase().startsWith("the ")
+
+    /** The client's newest invoice still in drafts. */
+    private suspend fun latestDraft(clientId: String): uk.co.jwgardenservices.crm.data.model.Invoice? =
+        repository.observeInvoices().first()
+            .filter { it.clientId == clientId && it.status == "draft" && it.total > 0 }
+            .maxByOrNull { it.issueDate }
+
+    suspend fun hasDraftFor(clientId: String): Boolean = latestDraft(clientId) != null
+
+    /** The client a draft request is about: named, "their", or the invoice just discussed. */
+    private suspend fun draftClient(text: String): Client? {
+        val clients = repository.observeClients().first()
+        clientFor(clients, text)?.let { return it }
+        val topicInvoice = invoiceTopic?.invoiceId ?: return null
+        val clientId = repository.observeInvoices().first().firstOrNull { it.id == topicInvoice }?.clientId ?: return null
+        return clients.firstOrNull { it.id == clientId }
     }
+
+    private suspend fun addToDraft(
+        text: String,
+        request: uk.co.jwgardenservices.crm.data.repository.DraftExtras.Request,
+    ): String {
+        val client = draftClient(text) ?: return "Whose invoice shall I add ${money(request.amount)} for ${request.note} to?"
+        val draft = latestDraft(client.id)
+            ?: return "${client.name} has no invoice in drafts to add it to. Log it as a visit, or raise an invoice first."
+        lastMentionedClientId = client.id
+        return commit("Add ${money(request.amount)} for ${request.note} to ${client.name}'s invoice ${draft.number}") {
+            val outcome = uk.co.jwgardenservices.crm.data.repository.DraftExtras.addToDraft(repository, draft.id, request) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uk.co.jwgardenservices.crm.data.repository.ServiceLocator.syncEngine.syncNow()
+                }
+            }
+            pendingSend = PendingSend(draft.id, client.name, outcome.newTotal ?: draft.total, null)
+            if (outcome.rebuilt && outcome.newTotal != null) {
+                slow("Done — ${money(request.amount)} for ${request.note} is on ${draft.number}. It's now ${money(outcome.newTotal)}. Send it, or leave it in drafts?")
+            } else {
+                "Added ${money(request.amount)} for ${request.note} to ${client.name}'s visit. The invoice catches up when there's signal — or tap Rebuild on it."
+            }
+        }
+    }
+
+    private suspend fun renameOnDraft(
+        text: String,
+        rename: uk.co.jwgardenservices.crm.data.repository.DraftExtras.Rename,
+    ): String? {
+        val named = clientFor(repository.observeClients().first(), text)
+        val draftId = named?.let { latestDraft(it.id)?.id }
+        // Only when a draft really has a line by that name; else it means something else.
+        val exists = repository.observeVisits().first().any { v ->
+            v.invoiceId != null && (draftId == null || v.invoiceId == draftId) &&
+                v.materialsNote?.lowercase()?.contains(rename.from) == true &&
+                repository.observeInvoices().first().any { it.id == v.invoiceId && it.status == "draft" }
+        }
+        if (!exists) return null
+        return commit("Change \"${rename.from}\" to \"${rename.to}\" on the draft") {
+            val done = uk.co.jwgardenservices.crm.data.repository.DraftExtras.renameOnDraft(repository, rename, draftId) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uk.co.jwgardenservices.crm.data.repository.ServiceLocator.syncEngine.syncNow()
+                }
+            } ?: return@commit "I couldn't find one line called ${rename.from} — say which client's invoice."
+            if (done.second) {
+                "Done — it now says \"${rename.to.replaceFirstChar { it.uppercase() }}\" on ${done.first}."
+            } else {
+                "Changed it on the visit — ${done.first} catches up when there's signal, or tap Rebuild."
+            }
+        }
+    }
+
+    /** "Un-draft Hazel's invoice": the draft goes, its visits are back in ready to bill. */
+    private suspend fun undraft(text: String): String? {
+        val client = draftClient(text) ?: return null
+        val draft = latestDraft(client.id) ?: return "${client.name} has no invoice in drafts."
+        val visits = repository.observeVisits().first().count { it.invoiceId == draft.id }
+        return commit("Take ${client.name}'s draft ${draft.number} apart, ${plural(visits, "visit")} back to unbilled") {
+            repository.deleteInvoice(draft.id)
+            if (invoiceTopic?.invoiceId == draft.id) invoiceTopic = null
+            "Done — ${draft.number} is gone, and ${plural(visits, "visit")} ${if (visits == 1) "is" else "are"} back in ready to bill. Change what you need, then raise it again."
+        }
+    }
+
+    /**
+     * "What's happening with Louisa and George?", "how are the Smiths
+     * doing?": a client named in a question is about the client, so answer
+     * from the books — last visit, next booking, money — never the web.
+     * Null when no client is named or it is about something else entirely.
+     */
+    suspend fun clientSummary(text: String): String? {
+        val lower = text.lowercase()
+        if (!ClientQuestions.asksAboutClient(lower)) return null
+        val clients = repository.observeClients().first()
+        val client = clientsFor(clients, text).singleOrNull() ?: return null
+        lastMentionedClientId = client.id
+        val now = Instant.now()
+        val today = LocalDate.now()
+        val visits = repository.observeVisits().first().filter { it.clientId == client.id && !it.missed }
+        val lastVisit = visits.mapNotNull { parseDate(it.visitDate) }.filter { !it.isAfter(today) }.maxOrNull()
+        val next = scheduledJobs().firstOrNull { (job, starts) -> job.clientId == client.id && !starts.isBefore(now) }
+        val invoices = repository.observeInvoices().first().filter { it.clientId == client.id && it.total > 0 }
+        val unpaid = invoices.filter { it.status != "paid" && it.status != "draft" }
+        val draft = latestDraft(client.id)
+        val unbilled = round2(visits.filter { !it.billed && it.invoiceId == null }.sumOf { it.amount })
+
+        val parts = mutableListOf<String>()
+        parts += when {
+            lastVisit == null -> "No visits logged yet"
+            lastVisit == today -> "You were there today"
+            lastVisit == today.minusDays(1) -> "Last there yesterday"
+            lastVisit.isAfter(today.minusDays(7)) ->
+                "Last there ${lastVisit.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)}"
+            else -> "Last there on the ${lastVisit.dayOfMonth} ${lastVisit.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)}"
+        }
+        parts += next?.let { "next booked ${NaturalTime.whenPhrase(it.second, now).removePrefix("at ")}" } ?: "nothing booked"
+        val money = mutableListOf<String>()
+        if (unpaid.isNotEmpty()) money += "${money(round2(unpaid.sumOf { it.total }))} unpaid"
+        if (unbilled > 0) money += "${money(unbilled)} of work not invoiced yet"
+        val head = "${client.name}: ${parts.joinToString(", ")}." +
+            (if (money.isNotEmpty()) " ${money.joinToString(", and ").replaceFirstChar { it.uppercase() }}." else "")
+        if (draft != null) {
+            pendingSend = PendingSend(draft.id, client.name, draft.total, null)
+            return slow("$head Invoice ${draft.number} for ${money(draft.total)} is in drafts, not sent yet — send it by email, on WhatsApp, or leave it?")
+        }
+        if (money.isEmpty() && lastVisit != null) return slow("$head All paid up.")
+        return slow(head)
+    }
+
+    /** A named client with a draft waiting, for "send their invoice" however it was heard. */
+    private suspend fun existingDraftReply(text: String): String? {
+        val client = clientFor(repository.observeClients().first(), text) ?: return null
+        val draft = latestDraft(client.id) ?: return null
+        return offerDraft(client, draft, text, alreadyThere = false)
+    }
+
+    /**
+     * Their invoice is already drafted: say so, and send it the way asked.
+     * "WhatsApp" opens WhatsApp with the message; otherwise it asks, and
+     * "send it" / "WhatsApp" / "leave it" are answered by [continueSend].
+     */
+    private suspend fun offerDraft(
+        client: Client,
+        draft: uk.co.jwgardenservices.crm.data.model.Invoice,
+        text: String,
+        alreadyThere: Boolean,
+    ): String {
+        lastMentionedClientId = client.id
+        val dates = repository.observeVisits().first().filter { it.invoiceId == draft.id }
+            .mapNotNull { parseDate(it.visitDate) }
+            .ifEmpty { listOfNotNull(parseDate(draft.periodStart), parseDate(draft.periodEnd)) }
+        val lower = text.lowercase()
+        val drafted = draftInvoiceMessage(client, dates)
+        if (lower.contains("whatsapp") || lower.contains("whats app") || lower.contains("what's app")) {
+            val share = shareWhatsApp ?: return "Open ${client.name}'s draft invoice to share it on WhatsApp."
+            return share(draft.id, drafted)
+        }
+        pendingSend = PendingSend(draft.id, client.name, draft.total, drafted)
+        val lead = if (alreadyThere) {
+            "It's already done — ${client.name}'s invoice ${draft.number} is in drafts, ${money(draft.total)}."
+        } else {
+            "${client.name}'s invoice ${draft.number} is in drafts, not sent yet — ${money(draft.total)}."
+        }
+        return slow("$lead Send it with your usual message by email, on WhatsApp, or leave it?")
+    }
+
+    /** The same message the app's Send screen starts with, for the months the work was in. */
+    private fun draftInvoiceMessage(client: Client, visitDates: List<LocalDate>): String =
+        uk.co.jwgardenservices.crm.domain.InvoiceMessage.forClient(client, visitDates, VoiceLines.OWNER_NAME)
 
     /**
      * "Raise invoices for all the unbilled work" — one draft per client. A
@@ -1543,22 +2638,25 @@ class VoiceActionRunner(
         if (rate <= 0.0 || rate > 1000.0) return "That rate doesn't look right."
         val client = repository.observeClients().first().firstOrNull { it.id == last.clientId }
             ?: return "That visit's client is missing."
-        repository.updateClient(
-            client,
-            ClientDraft(
-                name = client.name,
-                address = client.address,
-                phone = client.phone,
-                email = client.email,
-                notes = client.notes,
-                billingMode = "hourly",
-                hourlyRate = rate,
-                fixedPrice = client.fixedPrice,
-                paymentReminders = client.paymentReminders,
-            ),
-        )
-        val line = repriced(last, last.materials, null)
-        return "$line ${client.name}'s rate is £${format(rate)} an hour from now on."
+        return commit("Set ${client.name}'s rate to £${format(rate)} an hour") {
+            repository.updateClient(
+                client,
+                ClientDraft(
+                    name = client.name,
+                    address = client.address,
+                    phone = client.phone,
+                    email = client.email,
+                    notes = client.notes,
+                    billingMode = "hourly",
+                    hourlyRate = rate,
+                    fixedPrice = client.fixedPrice,
+                    paymentReminders = client.paymentReminders,
+                greetingName = client.greetingName,
+                ),
+            )
+            val line = repriced(last, last.materials, null)
+            "$line ${client.name}'s rate is £${format(rate)} an hour from now on."
+        }
     }
 
     /** Apply a materials change to the visit, then re-price and read it back. */
@@ -1582,47 +2680,49 @@ class VoiceActionRunner(
                 safeMaterials,
             ),
         )
-        repository.saveVisit(
-            VisitDraft(
-                id = current.id,
-                clientId = current.clientId,
-                visitDate = current.visitDate,
-                hours = current.hours,
-                materialsCost = safeMaterials,
-                materialsNote = note ?: current.materialsNote,
-                description = current.description,
-                amount = amount,
-                missed = current.missed,
-            ),
-        )
-        val before = current
-        lastVoiceVisit = last.copy(materials = safeMaterials)
-        CallLedger.record(
-            "Visit for ${last.clientName} adjusted to ${money(amount)}",
-        ) {
+        return commit("Change ${last.clientName}'s visit to ${money(amount)}") {
             repository.saveVisit(
                 VisitDraft(
-                    id = before.id,
-                    clientId = before.clientId,
-                    visitDate = before.visitDate,
-                    hours = before.hours,
-                    materialsCost = before.materialsCost,
-                    materialsNote = before.materialsNote,
-                    description = before.description,
-                    amount = before.amount,
-                    missed = before.missed,
+                    id = current.id,
+                    clientId = current.clientId,
+                    visitDate = current.visitDate,
+                    hours = current.hours,
+                    materialsCost = safeMaterials,
+                    materialsNote = note ?: current.materialsNote,
+                    description = current.description,
+                    amount = amount,
+                    missed = current.missed,
                 ),
             )
-            lastVoiceVisit = last.copy(materials = before.materialsCost)
-            "Put that visit back to ${money(before.amount)}."
+            val before = current
+            lastVoiceVisit = last.copy(materials = safeMaterials)
+            CallLedger.record(
+                "Visit for ${last.clientName} adjusted to ${money(amount)}",
+            ) {
+                repository.saveVisit(
+                    VisitDraft(
+                        id = before.id,
+                        clientId = before.clientId,
+                        visitDate = before.visitDate,
+                        hours = before.hours,
+                        materialsCost = before.materialsCost,
+                        materialsNote = before.materialsNote,
+                        description = before.description,
+                        amount = before.amount,
+                        missed = before.missed,
+                    ),
+                )
+                lastVoiceVisit = last.copy(materials = before.materialsCost)
+                "Put that visit back to ${money(before.amount)}."
+            }
+            val extra = note?.takeIf { it.isNotBlank() }?.let { " with $it" }.orEmpty()
+            VoiceLines.pick(
+                "Sorted — that visit is ${money(amount)} now$extra.",
+                "Added. It comes to ${money(amount)}$extra.",
+                "Right, that one's ${money(amount)}$extra.",
+                "Updated — ${money(amount)}$extra.",
+            )
         }
-        val extra = note?.takeIf { it.isNotBlank() }?.let { " with $it" }.orEmpty()
-        return VoiceLines.pick(
-            "Sorted — that visit is ${money(amount)} now$extra.",
-            "Added. It comes to ${money(amount)}$extra.",
-            "Right, that one's ${money(amount)}$extra.",
-            "Updated — ${money(amount)}$extra.",
-        )
     }
 
     /** "a, b and c": the way a person reads a short list aloud. */
@@ -1653,7 +2753,7 @@ class VoiceActionRunner(
     private suspend fun unbilled(): String {
         val clients = repository.observeClients().first()
         val groups = repository.observeVisits().first()
-            .filter { !it.billed && !it.missed }
+            .filter { !it.billed && it.invoiceId == null && !it.missed }
             .groupBy { it.clientId }
             .map { (id, rows) -> Triple(id, rows.size, rows.sumOf { it.amount }) }
             .sortedByDescending { it.third }
@@ -1685,23 +2785,30 @@ class VoiceActionRunner(
         val lower = text.lowercase()
         if (lower.contains("paid")) {
             if (invoice.status == "paid") return "${client.name}'s invoice is already paid."
-            repository.markInvoicePaid(invoice.id)
-            CallLedger.record("Invoice ${invoice.number} for ${client.name} marked paid")
-            return fast("Marked ${client.name}'s invoice ${invoice.number} paid.")
+            return commit("Mark ${client.name}'s invoice ${invoice.number} for ${money(invoice.total)} as paid") {
+                repository.markInvoicePaid(invoice.id)
+                CallLedger.record("Invoice ${invoice.number} for ${client.name} marked paid")
+                fast("Marked ${client.name}'s invoice ${invoice.number} paid.")
+            }
         }
         if (lower.contains("due")) {
             val date = SpeechNormalizer.relativeDate(text, LocalDate.now())
                 ?: return "What date should ${client.name}'s invoice be due?"
-            repository.updateInvoiceDraft(invoice.id, date.toString(), invoice.notes)
-            val before = invoice.dueDate
-            CallLedger.record("Invoice ${invoice.number} due date changed") {
-                repository.updateInvoiceDraft(invoice.id, before, invoice.notes)
-                "Put the due date back."
+            return commit(
+                "Make ${client.name}'s invoice ${invoice.number} due on " +
+                    VoiceCalendar.describeDate(date, LocalDate.now()),
+            ) {
+                repository.updateInvoiceDraft(invoice.id, date.toString(), invoice.notes)
+                val before = invoice.dueDate
+                CallLedger.record("Invoice ${invoice.number} due date changed") {
+                    repository.updateInvoiceDraft(invoice.id, before, invoice.notes)
+                    "Put the due date back."
+                }
+                fast(
+                    "${client.name}'s invoice ${invoice.number} is now due " +
+                        "${date.dayOfMonth} ${date.month.name.lowercase().replaceFirstChar { it.uppercase() }}.",
+                )
             }
-            return fast(
-                "${client.name}'s invoice ${invoice.number} is now due " +
-                    "${date.dayOfMonth} ${date.month.name.lowercase().replaceFirstChar { it.uppercase() }}.",
-            )
         }
         val note = text
             .substringAfter("note", "")
@@ -1711,13 +2818,15 @@ class VoiceActionRunner(
             .trim()
             .trimEnd('.', '!', '?')
             .ifBlank { return "What note should go on ${client.name}'s invoice?" }
-        repository.updateInvoiceDraft(invoice.id, invoice.dueDate, note)
-        val before = invoice.notes
-        CallLedger.record("Invoice ${invoice.number} note changed") {
-            repository.updateInvoiceDraft(invoice.id, invoice.dueDate, before)
-            "Put the invoice note back."
+        return commit("Put this note on ${client.name}'s invoice ${invoice.number}: $note") {
+            repository.updateInvoiceDraft(invoice.id, invoice.dueDate, note)
+            val before = invoice.notes
+            CallLedger.record("Invoice ${invoice.number} note changed") {
+                repository.updateInvoiceDraft(invoice.id, invoice.dueDate, before)
+                "Put the invoice note back."
+            }
+            fast("Noted on ${client.name}'s invoice: $note.")
         }
-        return fast("Noted on ${client.name}'s invoice: $note.")
     }
 
     private suspend fun invoiceStatus(text: String): String {
@@ -1748,13 +2857,10 @@ class VoiceActionRunner(
         val next = scheduledJobs()
             .firstOrNull { (job, starts) -> job.clientId == client.id && !starts.isBefore(now) }
             ?: return "Nothing else is booked for ${client.name}."
-        val starts = next.second
-        val whenText = if (starts.localDate() == LocalDate.now()) {
-            "today at ${starts.formatTime()}"
-        } else {
-            "${starts.formatWeekday()} at ${starts.formatTime()}"
-        }
-        return "${client.name} is next booked $whenText."
+        // They asked when: say when first. "Thursday at nine."
+        val whenText = NaturalTime.whenPhrase(next.second, now)
+        val lead = if (whenText.startsWith("at ")) "Today $whenText" else whenText.replaceFirstChar { it.uppercase() }
+        return "$lead — that's ${client.name}."
     }
 
     private suspend fun todayEarnings(): String {
@@ -1763,7 +2869,7 @@ class VoiceActionRunner(
             !visit.missed && parseDate(visit.visitDate) == today
         }
         if (visits.isEmpty()) return "Nothing logged today."
-        return "Today: ${money(visits.sumOf { it.amount })} from ${visits.size} visits."
+        return "${money(visits.sumOf { it.amount })} so far today, from ${plural(visits.size, "visit")}."
     }
 
     /**
@@ -1777,7 +2883,7 @@ class VoiceActionRunner(
         val invoices = repository.observeInvoices().first()
             .filter { it.status != "paid" && it.status != "draft" && it.total > 0 }
         val unbilled = repository.observeVisits().first()
-            .filter { !it.billed && !it.missed && it.amount > 0 }
+            .filter { !it.billed && it.invoiceId == null && !it.missed && it.amount > 0 }
 
         val owed = HashMap<String, Double>()
         invoices.forEach { owed.merge(it.clientId, it.total, Double::plus) }
@@ -1785,10 +2891,14 @@ class VoiceActionRunner(
 
         if (named != null) {
             val amount = round2(owed[named.id] ?: 0.0)
+            val owe = if (isPlural(named.name)) "owe" else "owes"
+            if (amount <= 0.0) {
+                latestDraft(named.id)?.let { draft -> return offerDraft(named, draft, text, alreadyThere = false) }
+            }
             return if (amount <= 0.0) {
-                "${named.name} owes you nothing, and nothing of theirs is waiting."
+                "${named.name} $owe you nothing, and nothing of theirs is waiting."
             } else {
-                slow("${named.name} owes you ${money(amount)}.")
+                slow("${named.name} $owe you ${money(amount)}.")
             }
         }
 
@@ -1810,16 +2920,12 @@ class VoiceActionRunner(
         val client = clients.firstOrNull { it.id == next.first.clientId }
         val name = client?.name ?: "a client"
         val address = client?.address?.trim().orEmpty()
-        val starts = next.second
-        val whenText = if (starts.localDate() == LocalDate.now()) {
-            "today at ${starts.formatTime()}"
-        } else {
-            "${starts.formatWeekday()} at ${starts.formatTime()}"
-        }
+        val whenText = NaturalTime.whenPhrase(next.second, now)
+        // The address is what was asked for, so it comes first.
         return if (address.isBlank()) {
-            "Next is $name, $whenText. I have no address for them."
+            "I've no address for $name, sorry — they're next, $whenText."
         } else {
-            "Next is $name at $address, $whenText."
+            "$address — that's $name, $whenText."
         }
     }
 
@@ -2044,7 +3150,7 @@ class VoiceActionRunner(
             return "Chase $name first: ${money(first.total)}, $days " +
                 "${if (days == 1L) "day" else "days"} over.$rest"
         }
-        val unbilled = repository.observeVisits().first().filter { !it.billed && !it.missed }
+        val unbilled = repository.observeVisits().first().filter { !it.billed && it.invoiceId == null && !it.missed }
         if (unbilled.isNotEmpty()) {
             val total = unbilled.sumOf { it.amount }
             return "Nothing is overdue. The next move is billing ${money(total)} across " +
@@ -2491,6 +3597,15 @@ class VoiceActionRunner(
             SpokenIntent.LastVisit,
             SpokenIntent.NextJobForClient,
             SpokenIntent.InvoiceStatus,
+            SpokenIntent.BookJob,
+            SpokenIntent.MoveJob,
+            SpokenIntent.CancelJob,
+            SpokenIntent.AddJobTask,
+            SpokenIntent.DeleteVisit,
+            SpokenIntent.CreateQuote,
+            SpokenIntent.BackfillVisits,
+            SpokenIntent.MarkPaid,
+            SpokenIntent.UpdateClient,
         )
 
         /** Natural ways to accept a pending confirmation. */
@@ -2524,6 +3639,11 @@ class VoiceActionRunner(
         val WRAP_UP_STOP = setOf("stop", "cancel", "exit", "quit", "enough")
 
         /** "say send it" answers for a draft invoice. */
+        const val INVOICE_TOPIC_MS = 5 * 60_000L
+
+        /** A spoken repeating run books this many visits, as the Rota does by default. */
+        const val RUN_VISITS = 12
+
         val SEND_YES = setOf(
             "send", "sent", "email", "post", "yes", "yeah", "yep", "yup",
             "go", "ahead", "do", "it", "please", "now",
@@ -2541,4 +3661,55 @@ class VoiceActionRunner(
         )
 
     }
+}
+
+/** Reading invoice requests. Pure, so it is tested. */
+internal object InvoiceRequests {
+    enum class TopicAction { Email, WhatsApp, Leave }
+
+    /** "Send it", "WhatsApp it to them", "email it", "leave it in drafts": short, about "it". */
+    fun topicAction(text: String): TopicAction? {
+        val plain = text.lowercase().replace("’", "'").replace(Regex("[^a-z' ]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (plain.isEmpty() || plain.split(' ').size > 7) return null
+        if (!Regex("""\b(it|that|that one|the invoice|their invoice|the draft)\b""").containsMatchIn(plain)) return null
+        return when {
+            Regex("""\b(whatsapp|whats app|what's app)\b""").containsMatchIn(plain) -> TopicAction.WhatsApp
+            Regex("""\b(leave|hold|keep)\b""").containsMatchIn(plain) -> TopicAction.Leave
+            Regex("""\b(send|email|e mail|post)\b""").containsMatchIn(plain) -> TopicAction.Email
+            else -> null
+        }
+    }
+
+    private val SEND_EXISTING = Regex("""\b(send|share|whatsapp|whats app|what's app|email|e-mail|message|text)\b""")
+    private val NEW_ONE = Regex("""\b(raise|create|make|new|another)\b""")
+
+    /**
+     * Talk about an invoice that may already be drafted: "WhatsApp their
+     * invoice", "it's in draft invoices", "I haven't sent them an invoice
+     * yet", "there's an invoice for Louisa". Not "raise / draft an invoice
+     * for", which asks for a new one.
+     */
+    private val ABOUT_EXISTING = Regex(
+        """\b(in drafts?|in draft invoices|drafts|haven't sent|havent sent|not sent|not been sent|""" +
+            """there is an invoice|there's an invoice|theres an invoice|already)\b""",
+    )
+    private val DRAFT_A_NEW_ONE = Regex("""\bdraft (?:an|a|the|another)? ?invoice for\b""")
+
+    fun wantsExistingInvoice(text: String): Boolean {
+        val lower = text.lowercase().replace("’", "'").replace(Regex("[,.!?]"), " ")
+        if (!lower.contains("invoice") || NEW_ONE.containsMatchIn(lower) || DRAFT_A_NEW_ONE.containsMatchIn(lower)) return false
+        return SEND_EXISTING.containsMatchIn(lower) || ABOUT_EXISTING.containsMatchIn(lower)
+    }
+}
+
+/** Questions about a client rather than the world. Pure, so it is tested. */
+internal object ClientQuestions {
+    private val ABOUT = Regex(
+        """\b(what's happening with|whats happening with|what is happening with|what's going on with|whats going on with|""" +
+            """what is going on with|how's|hows|how are|how is|tell me about|what about|what's the story with|""" +
+            """whats the story with|where are we with|where am i with|update on|catch me up on|fill me in on|""" +
+            """what do you know about|who is|who's)\b""",
+    )
+
+    fun asksAboutClient(text: String): Boolean = ABOUT.containsMatchIn(text.lowercase().replace("’", "'"))
 }

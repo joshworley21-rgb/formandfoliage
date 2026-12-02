@@ -149,8 +149,13 @@ object IntentRules {
             ) -> SpokenIntent.Lookup
             text.startsWithAny("what is ", "what's ") &&
                 !text.containsAny(
-                    "on today", "on tomorrow", "booked", "schedule", "diary",
+                    "on today", "on tomorrow", "on tonight", "booked", "schedule", "diary",
                     "next", "my ", "owing", "unpaid", "invoice",
+                    // Business words: "what's unbilled" is the books, not the web.
+                    "unbilled", "outstanding", "owed", "overdue", "to bill", "to invoice",
+                    // A day of the week is a diary question, not a web search.
+                    "on monday", "on tuesday", "on wednesday", "on thursday", "on friday",
+                    "on saturday", "on sunday", "this week", "this month",
                 ) -> SpokenIntent.Lookup
 
             // Deliberately narrow: "just wrapping up at the Smiths" is the
@@ -174,6 +179,90 @@ object IntentRules {
                 "reconcile today",
             ) -> SpokenIntent.DayWrapUp
 
+            // Changes to the client list and the diary. Every one of these is read
+            // back and confirmed before anything is saved, so being generous in
+            // what counts here is safe. They come before the next-visit reminder
+            // rule, which would otherwise take "move the Smiths' next visit".
+            text.containsAny(
+                "new client", "new customer", "add a client", "add a customer",
+                "add client", "add customer", "create a client", "create a customer",
+            ) -> SpokenIntent.AddClient
+
+            text.containsAny("backdate", "back date", "backfill", "catch up", "fill in", "fill them in") &&
+                text.containsAny("visit", "job", "hours", "diary") -> SpokenIntent.BackfillVisits
+            Regex("\\b(?:mark|set|make)\\s+(?:all|every)\\b.*\\b(?:visits?|jobs?)\\b.*" +
+                "\\b\\d+(?:\\.\\d+)?\\s*(?:hours?|hrs?)\\b").containsMatchIn(text) ->
+                SpokenIntent.BackfillVisits
+
+            Regex("\\b(?:haven't|havent|have not|hasn't|hasnt|has not)\\b.*\\blogged\\b").containsMatchIn(text) ||
+                text.containsAny(
+                    "not logged", "unlogged", "not been logged", "yet to log", "still to log",
+                    "need logging", "need to log", "forget to log", "forgotten to log",
+                ) -> SpokenIntent.UnloggedJobs
+
+            // "Quote the Smiths £300 for cutting the hedge": a new draft quote.
+            Regex(
+                "^(?:(?:can|could|would|will) you |please |i (?:need|want) to |let's |lets )*" +
+                    "(?:quote|(?:draft|make|write|do|create|send) (?:up )?(?:a |an )?(?:new )?quote)\\b",
+            ).containsMatchIn(text) &&
+                Regex("£\\s?\\d|\\d+(?:\\.\\d+)?\\s*(?:pounds|quid)").containsMatchIn(text) ->
+                SpokenIntent.CreateQuote
+
+            // "Add a task to Simon's job: buy bark", "put strim the edges on the Parkers' checklist".
+            Regex("\\b(?:task|to-?do|checklist|check list)\\b").containsMatchIn(text) &&
+                Regex(
+                    "^(?:(?:can|could|would|will) you |please |i (?:need|want) to |i'd like to |let's |lets )*" +
+                        "(?:add|put|create|make)\\b",
+                ).containsMatchIn(text) -> SpokenIntent.AddJobTask
+
+            // "Delete the last visit for the Parkers" removes a logged visit, never a booking.
+            Regex("\\b(?:delete|remove|scrap|get rid of|take off)\\b").containsMatchIn(text) &&
+                text.containsAny("visit", "time entry") &&
+                !text.containsAny("booking", "appointment", "cancel") &&
+                !Regex("^(?:who|what|which|how|when|did|has|have)\\b").containsMatchIn(text) ->
+                SpokenIntent.DeleteVisit
+
+            Regex("\\b(?:move|reschedule|rebook|push|bring forward|swap)\\b").containsMatchIn(text) &&
+                text.containsAny(" to ", " for ", "later", "earlier", "back", "forward") &&
+                (text.containsAny("job", "visit", "booking", "appointment") || mentionsDay(text)) ->
+                SpokenIntent.MoveJob
+
+            text.containsAny("cancel", "call off") &&
+                (text.containsAny("job", "visit", "booking", "appointment") || mentionsDay(text)) ->
+                SpokenIntent.CancelJob
+
+            (Regex("\\b(?:has|have)\\s+paid\\b|\\bpaid\\s+(?:me|up|the invoice|their invoice)\\b|\\bsettled\\b")
+                .containsMatchIn(text) ||
+                Regex("^(?:please |can you |could you )*mark\\b.*\\bpaid\\b").containsMatchIn(text)) &&
+                !Regex("^(?:who|what|which|how|has|have|did|is|are|when)\\b").containsMatchIn(text) &&
+                !text.containsAny(
+                    "who owes", "owe me", "unpaid", "not paid", "hasn't paid", "hasnt paid",
+                    "haven't paid", "havent paid",
+                ) -> SpokenIntent.MarkPaid
+
+            Regex("\\b(?:change|update|set|new)\\b.*\\b(?:phone|mobile|number)\\b").containsMatchIn(text) &&
+                Regex("\\d").containsMatchIn(text) -> SpokenIntent.UpdateClient
+
+            text.contains("quote") &&
+                text.containsAny(
+                    "accepted", "declined", "approved", "turned down", "said yes", "said no",
+                    "agreed", "gone ahead", "not going ahead", "rejected",
+                ) && !Regex("^(?:has|have|did|is|are|who|what|which|how)\\b").containsMatchIn(text) ->
+                SpokenIntent.QuoteStatus
+
+            text.containsAny(
+                "any quotes", "quotes waiting", "quotes outstanding", "quotes pending",
+                "unanswered quotes", "outstanding quotes", "pending quotes", "waiting on quotes",
+                "quotes haven't", "quotes havent",
+            ) -> SpokenIntent.QuotesWaiting
+
+            text.containsAny("enquiry", "enquiries", "inquiry", "inquiries") &&
+                text.containsAny(
+                    "contacted", "called", "rang", "spoke to", "close", "not interested",
+                    "convert", "make them a client", "as a client", "dismiss",
+                ) -> SpokenIntent.EnquiryStatus
+            text.containsAny("enquiry", "enquiries", "inquiry", "inquiries") -> SpokenIntent.Enquiries
+
             // "Remind me to get compost for the next visit to the Smiths" —
             // must be checked before AddNote, whose "note for" keywords it
             // also contains.
@@ -189,7 +278,8 @@ object IntentRules {
                 "anything to invoice",
                 "who can i invoice",
                 "unbilled visits",
-            ) -> SpokenIntent.Unbilled
+            ) && !text.containsAny("raise", "create", "make an invoice", "invoice all", "bill all", "draft an invoice") ->
+                SpokenIntent.Unbilled
 
             text.containsAny("who are my clients", "list my clients", "client list") ||
                 text.trim() == "my clients" -> SpokenIntent.ClientList
@@ -259,6 +349,15 @@ object IntentRules {
                 ).containsMatchIn(text) ->
                 SpokenIntent.InvoiceStatus
 
+            // Sending or talking about an invoice that may already be in
+            // drafts. The runner offers the existing draft first; with none,
+            // raising one (read back, never sent unasked) is the useful
+            // answer — not "who owes me", which the catch-all below gave.
+            InvoiceRequests.wantsExistingInvoice(text) -> SpokenIntent.RaiseInvoice
+
+            // "Invoice Peter £450 for fencing": a one-off invoice with typed lines.
+            OneOffInvoiceRequests.parse(text) != null -> SpokenIntent.RaiseInvoice
+
             // Drafting money: explicit verbs only, and before the catch-all
             // "invoice" rule below. The draft is always read back for review;
             // nothing is emailed by voice.
@@ -286,7 +385,9 @@ object IntentRules {
             // Corrections to the visit just logged: "add £40 for green
             // waste", "change the rate to £45 an hour". The £ comes from the
             // normaliser; the plain-digit form covers unnormalised input.
-            Regex("\\badd\\s+£?\\d").containsMatchIn(text) ||
+            (Regex("\\badd\\s+£?\\d").containsMatchIn(text) &&
+                // Full stops are already stripped, so "2.5" reads "2 5" here.
+                !Regex("\\badd\\s+(?:\\d+\\s+)*\\d+\\s*(?:hours?|hrs?)\\b").containsMatchIn(text)) ||
                 text.contains("change the rate") ||
                 Regex("\\brate\\s+(?:to|of|at)\\s*£?\\d").containsMatchIn(text) ->
                 SpokenIntent.AdjustCharge
@@ -316,8 +417,21 @@ object IntentRules {
                 text.containsAny("finished", "complete", "completed", "done with")) &&
                 !completionQuestion &&
                 !text.containsAny("how many", "hours", "hrs") -> SpokenIntent.MarkJobDone
-            text.containsAny("hour", "hours", "hrs", "log", "worked", "work for") ->
-                SpokenIntent.LogHours
+            // "I can see there's three visits logs for Louisa" is the owner
+            // reading something out, not an instruction to log hours.
+            text.containsAny("hour", "hours", "hrs", "log", "worked", "work for") &&
+                !Regex(
+                    "^(?:i can see|i see|i've seen|i noticed|there(?:'s| is| are)|it looks like|" +
+                        "looks like|it says|i think|i can tell)\\b",
+                ).containsMatchIn(text.trim()) -> SpokenIntent.LogHours
+            // "Book the Smiths in for Friday" is a booking, not a diary question;
+            // reading the diary back for it would be a confident wrong answer.
+            Regex(
+                "^(?:(?:can|could|would|will) you |please |i (?:need|want) to |i'd like to |let's |lets )*" +
+                    "(?:add|create|book|schedule|set up|put|make)\\b",
+            ).containsMatchIn(text) &&
+                (text.containsAny(" client", " customer", " job", " visit", "appointment", "booking") ||
+                    text.contains(" for ")) -> SpokenIntent.BookJob
             // Live data is never a diary lookup, even when it mentions a day.
             text.containsAny("weather", "forecast", "traffic") -> SpokenIntent.Other
             text.containsAny(
@@ -384,6 +498,13 @@ object IntentRules {
 
     private fun String.containsAny(vararg needles: String): Boolean = needles.any { contains(it) }
 
+    private val dayWords = listOf(
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "tomorrow", "today", "next week", "this week",
+    )
+
+    private fun mentionsDay(text: String): Boolean = dayWords.any { text.contains(it) }
+
     private fun String.containsWord(word: String): Boolean =
         Regex("\\b${Regex.escape(word)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(this)
 
@@ -394,6 +515,17 @@ object IntentRules {
      * commands do not wait for the language model. Mark-done and quote are
      * excluded: "did you finish the quote?" is too easy to misread.
      */
+    /**
+     * True when [transcript] only reached "who owes me" because it says
+     * "invoice": a guess, so the assistant asks rather than answers.
+     */
+    fun isInvoiceGuess(transcript: String, intent: SpokenIntent): Boolean {
+        if (intent != SpokenIntent.CheckDebtors) return false
+        val text = transcript.lowercase()
+        return text.contains("invoice") &&
+            !Regex("""\b(owe|owes|owed|owing|unpaid|outstanding|debt|debts|paid|pay)\b""").containsMatchIn(text)
+    }
+
     fun isConfident(kind: SpokenIntent): Boolean = when (kind) {
         SpokenIntent.LogHours,
         SpokenIntent.CheckSchedule,
@@ -411,6 +543,9 @@ object IntentRules {
         SpokenIntent.AdjustCharge,
         SpokenIntent.AddExpense,
         SpokenIntent.NextVisitNote,
+        SpokenIntent.AddJobTask,
+        SpokenIntent.DeleteVisit,
+        SpokenIntent.CreateQuote,
         SpokenIntent.BusinessInfo,
         SpokenIntent.RunningCosts,
         SpokenIntent.Profit,
@@ -419,6 +554,21 @@ object IntentRules {
         SpokenIntent.ChaseFirst,
         SpokenIntent.Health,
         SpokenIntent.Help,
+        SpokenIntent.AddClient,
+        SpokenIntent.BookJob,
+        SpokenIntent.MoveJob,
+        SpokenIntent.CancelJob,
+        SpokenIntent.AddJobTask,
+        SpokenIntent.DeleteVisit,
+        SpokenIntent.CreateQuote,
+        SpokenIntent.BackfillVisits,
+        SpokenIntent.MarkPaid,
+        SpokenIntent.UpdateClient,
+        SpokenIntent.QuoteStatus,
+        SpokenIntent.EnquiryStatus,
+        SpokenIntent.Enquiries,
+        SpokenIntent.QuotesWaiting,
+        SpokenIntent.UnloggedJobs,
         SpokenIntent.SayAgain -> true
 
         else -> false

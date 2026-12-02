@@ -30,6 +30,8 @@ suspend fun CrmRepository.saveRunningCost(
         amount = round2(draft.amount),
         frequency = draft.frequency,
         notes = draft.notes.clean(),
+        spentOn = draft.spentOn?.takeIf { draft.frequency == "one_off" },
+        receiptPath = draft.receiptPath?.takeIf { it.isNotBlank() },
         createdAt = existing?.createdAt,
         updatedAt = null,
     )
