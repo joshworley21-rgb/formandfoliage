@@ -2578,11 +2578,11 @@ class AssistantService : Service() {
         // instant-answer attempt before the help line. It is not an LLM, but it
         // covers facts, definitions and "how does X work" questions at no cost.
         if (
-            quick.intent == SpokenIntent.Other &&
+            (quick.intent == SpokenIntent.Other || quick.requiresCloud) &&
             chatter == null &&
             memo == null &&
             !lowBattery &&
-            looksLikeQuestion(text)
+            OnlineAsk.worthAsking(text)
         ) {
             // A question to the assistant ("have you changed it?") is not for the web.
             statusReply(text)?.let {
@@ -2608,9 +2608,9 @@ class AssistantService : Service() {
                     memo != null -> savedMemoLine(memo.clientName)
                     lowBattery ->
                         "Battery's running low, so I'm offline only. I can't look that up."
-                    cloudConversation ->
-                        "I couldn't reach the online service. Try again when you have signal."
-                    else -> "Online answers are switched off in settings."
+                    cloudConversation || webKeySet() ->
+                        "I couldn't get an answer online just now. Check the signal and try again."
+                    else -> "I can't look that up: there's no OpenRouter key and online answers are off in Settings."
                 },
             )
 
@@ -3135,6 +3135,10 @@ class AssistantService : Service() {
         val words = lower.split(Regex("[^a-z']+")).map { it.removeSuffix("'s").removeSuffix("s") }
         return words.none { it in names || "${it}s" in names }
     }
+
+    /** Whether OpenRouter is set up, so web answers are available whatever the online setting. */
+    private suspend fun webKeySet(): Boolean =
+        runCatching { AssistantPreferences.openRouterKeyFlow(this).first().isNotBlank() }.getOrDefault(false)
 
     private fun looksLikeQuestion(text: String): Boolean {
         val lower = text.lowercase().trim()
