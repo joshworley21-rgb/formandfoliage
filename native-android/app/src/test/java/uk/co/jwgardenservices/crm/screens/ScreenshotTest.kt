@@ -43,6 +43,7 @@ import uk.co.jwgardenservices.crm.ui.invoices.BillPreviewDialog
 import uk.co.jwgardenservices.crm.ui.invoices.InvoiceCard
 import uk.co.jwgardenservices.crm.ui.invoices.ReadyToBillCard
 import uk.co.jwgardenservices.crm.ui.invoices.SendInvoiceContent
+import uk.co.jwgardenservices.crm.ui.invoices.OneOffInvoiceContent
 import uk.co.jwgardenservices.crm.ui.theme.JwCrmTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 
@@ -140,6 +141,28 @@ class ScreenshotTest {
                         uk.co.jwgardenservices.crm.domain.InvoiceMessage.text("Louisa and George", "November", "Josh"),
                         null, {}, {}, {},
                     )
+                }
+            }
+        }
+    }
+
+    @Test fun oneOffInvoiceLight() = shoot("one_off_invoice", dark = false) {
+        val peter = Client(id = "c4", userId = "u", name = "Peter")
+        Box(Modifier.padding(16.dp)) {
+            JwCard {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    run {
+                        OneOffInvoiceContent(
+                            clients = listOf(peter), clientId = "c4", onClient = {},
+                            rows = listOf(
+                                uk.co.jwgardenservices.crm.domain.OneOffInvoice.Row("Fence panels fitted", "6", "45"),
+                                uk.co.jwgardenservices.crm.domain.OneOffInvoice.Row("Waste removal", "1", "60"),
+                            ),
+                            onRows = {}, workDate = "2026-12-01", onWorkDate = {}, dueDate = "2026-12-15", onDueDate = {},
+                            notes = "", onNotes = {}, vatRate = 0.0, saving = false, errorMessage = null,
+                            onDismiss = {}, onCreate = {},
+                        )
+                    }
                 }
             }
         }

@@ -1,4 +1,5 @@
-// Builds an invoice from selected visits and/or a retainer amount.
+// Builds an invoice from selected visits, a retainer amount, and/or typed
+// one-off lines (a fencing job, a delivery: work that was never a visit).
 //
 // Ported from the createInvoice server function. Runs server-side because
 // next_invoice_number() is granted to service_role only — the client must not be
@@ -6,7 +7,14 @@
 // caller's own client so RLS still applies.
 import { requireUser, adminClient } from "../_shared/supabase.ts";
 import { json, serveJson } from "../_shared/http.ts";
-import { groupLines, linesForVisit } from "../_shared/invoice-lines.ts";
+import {
+  groupLines,
+  linesForVisit,
+  typedLines,
+  type RawTypedLine,
+} from "../_shared/invoice-lines.ts";
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 type CreateInvoiceInput = {
   clientId?: string;
@@ -16,18 +24,8 @@ type CreateInvoiceInput = {
   notes?: string | null;
   dueInDays?: number;
   dueDate?: string | null;
-};
-
-type VisitRow = {
-  id: string;
-  visit_date: string;
-  hours: number;
-  description: string | null;
-  materials_cost: number;
-  materials_note: string | null;
-  amount: number;
-  billed: boolean;
-  missed: boolean;
+  /** Typed lines not tied to a visit: a one-off job. */
+  lines?: RawTypedLine[];
 };
 
 function validate(input: CreateInvoiceInput) {
@@ -42,6 +40,7 @@ function validate(input: CreateInvoiceInput) {
     notes: input.notes ?? null,
     dueInDays: Number(input.dueInDays ?? 14) || 14,
     dueDate,
+    lines: typedLines(input.lines),
   };
 }
 
@@ -82,12 +81,14 @@ Deno.serve(
       );
     }
 
-    if (visits.length === 0 && data.retainerAmount <= 0) {
-      throw new Error("Nothing to invoice — select visits or add a retainer amount");
+    if (visits.length === 0 && data.retainerAmount <= 0 && data.lines.length === 0) {
+      throw new Error("Nothing to invoice — select visits, add a retainer amount or add a line");
     }
 
     const visitTotal = visits.reduce((sum, v) => sum + Number(v.amount), 0);
-    const subtotal = Math.round((visitTotal + data.retainerAmount) * 100) / 100;
+    const typedTotal = data.lines.reduce((sum, l) => sum + round2(l.quantity * l.unitPrice), 0);
+    const subtotal = Math.round((visitTotal + data.retainerAmount + typedTotal) * 100) / 100;
+    if (subtotal <= 0) throw new Error("The invoice has to come to more than nothing");
     const vatRate = settings?.vat_registered ? Number(settings.vat_rate ?? 0) : 0;
     const vatAmount = Math.round(subtotal * (vatRate / 100) * 100) / 100;
     const total = Math.round((subtotal + vatAmount) * 100) / 100;
@@ -97,7 +98,10 @@ Deno.serve(
     });
     if (numberError) throw numberError;
 
-    const dates = visits.map((v) => v.visit_date).sort();
+    const dates = [
+      ...visits.map((v) => v.visit_date),
+      ...data.lines.map((l) => l.date).filter((d): d is string => Boolean(d)),
+    ].sort();
     const issueDate = new Date();
     const dueDate =
       data.dueDate ??
@@ -145,6 +149,21 @@ Deno.serve(
         quantity: 1,
         unit_price: data.retainerAmount,
         amount: data.retainerAmount,
+        grouped: false,
+      });
+    }
+
+    // visit_id null, like the retainer line: a rebuild leaves typed lines be.
+    for (const line of data.lines) {
+      items.push({
+        user_id: userId,
+        invoice_id: invoice.id,
+        visit_id: null,
+        item_date: line.date ?? issueDate.toISOString().slice(0, 10),
+        description: line.description,
+        quantity: line.quantity,
+        unit_price: line.unitPrice,
+        amount: round2(line.quantity * line.unitPrice),
         grouped: false,
       });
     }

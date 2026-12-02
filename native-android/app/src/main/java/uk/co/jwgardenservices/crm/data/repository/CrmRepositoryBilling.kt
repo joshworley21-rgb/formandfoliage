@@ -218,6 +218,23 @@ suspend fun CrmRepository.createInvoice(input: NewInvoiceInput): CreateInvoiceRe
             input.notes?.let { put("notes", it) }
             input.dueDate?.let { put("dueDate", it) }
             put("dueInDays", dueDaysFor(input, settings.get()))
+            if (input.lines.isNotEmpty()) {
+                put(
+                    "lines",
+                    buildJsonArray {
+                        input.lines.forEach { line ->
+                            add(
+                                buildJsonObject {
+                                    put("description", line.description)
+                                    put("quantity", line.quantity)
+                                    put("unitPrice", line.unitPrice)
+                                    line.date?.let { put("date", it) }
+                                },
+                            )
+                        }
+                    },
+                )
+            }
         }
         val result = OfflineJson.decodeFromString<CreateInvoiceResult>(
             invokeFunction("create-invoice", body),

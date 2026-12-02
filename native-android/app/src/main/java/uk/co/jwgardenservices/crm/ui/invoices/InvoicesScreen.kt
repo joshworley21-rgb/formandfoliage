@@ -124,6 +124,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
     }
 
     var creating by remember { mutableStateOf(false) }
+    var creatingOneOff by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<Invoice?>(null) }
     var editingDraft by remember { mutableStateOf<Invoice?>(null) }
@@ -387,6 +388,15 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
             subtitle = if (tabs != null) "Invoices and the visits behind them" else "Owed, sent and paid",
             actions = {
                 PillButton(
+                    label = "One-off",
+                    style = uk.co.jwgardenservices.crm.ui.common.PillStyle.OnForest,
+                    enabled = state.clients.isNotEmpty(),
+                    onClick = {
+                        createError = null
+                        creatingOneOff = true
+                    },
+                )
+                PillButton(
                     label = "New invoice",
                     enabled = state.clients.isNotEmpty(),
                     onClick = {
@@ -536,6 +546,33 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                         val result = viewModel.createInvoice(input)
                         creating = false
                         toast("Invoice ${result.number} created")
+                    } catch (error: Exception) {
+                        createError = error.message ?: "Could not create the invoice"
+                    }
+                }
+            },
+        )
+    }
+
+    if (creatingOneOff) {
+        OneOffInvoiceDialog(
+            clients = state.clients,
+            vatRate = if (state.settings?.vatRegistered == true) state.settings!!.vatRate else 0.0,
+            saving = state.saving,
+            errorMessage = createError,
+            onDismiss = {
+                if (!state.saving) {
+                    creatingOneOff = false
+                    createError = null
+                }
+            },
+            onCreate = { input ->
+                scope.launch {
+                    createError = null
+                    try {
+                        val result = viewModel.createInvoice(input)
+                        creatingOneOff = false
+                        toast("Draft ${result.number} created")
                     } catch (error: Exception) {
                         createError = error.message ?: "Could not create the invoice"
                     }

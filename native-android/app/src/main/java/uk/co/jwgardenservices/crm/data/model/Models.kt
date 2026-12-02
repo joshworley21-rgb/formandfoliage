@@ -253,6 +253,17 @@ data class NewInvoiceInput(
     val dueDate: String? = null,
     /** Null: taken from the payment terms in Settings ("within 7 days"), else 14. */
     val dueInDays: Int? = null,
+    /** Typed lines not tied to a visit: a one-off job. */
+    val lines: List<OneOffLine> = emptyList(),
+)
+
+/** One typed line on a one-off invoice: "Fence panels fitted", 6 x £45. */
+data class OneOffLine(
+    val description: String,
+    val quantity: Double,
+    val unitPrice: Double,
+    /** The day the work was done (yyyy-MM-dd); null prints the issue date. */
+    val date: String? = null,
 )
 
 @Serializable

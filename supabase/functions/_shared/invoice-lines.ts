@@ -244,3 +244,47 @@ export function groupLines(lines: InvoiceLine[]): InvoiceLine[] {
     .sort((a, b) => a.at.localeCompare(b.at))
     .map((entry) => entry.line);
 }
+
+export type RawTypedLine = {
+  description?: string;
+  quantity?: number;
+  unitPrice?: number;
+  date?: string | null;
+};
+
+export type TypedLine = {
+  description: string;
+  quantity: number;
+  unitPrice: number;
+  date: string | null;
+};
+
+/** Typed lines as given, checked: a name, a quantity above nothing, a real price. */
+export function typedLines(raw: RawTypedLine[] | undefined | null): TypedLine[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((line, i) => {
+    const description = String(line?.description ?? "").trim();
+    const quantity = Number(line?.quantity ?? 1);
+    const unitPrice = Number(line?.unitPrice ?? 0);
+    const date = line?.date?.trim() ? line.date.trim() : null;
+    if (!description) throw new Error(`Line ${i + 1} needs a description`);
+    if (!Number.isFinite(quantity) || quantity <= 0)
+      throw new Error(`Line ${i + 1} needs a quantity`);
+    if (!Number.isFinite(unitPrice)) throw new Error(`Line ${i + 1} needs a price`);
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date))
+      throw new Error(`Line ${i + 1} has an invalid date`);
+    return { description, quantity: round2(quantity), unitPrice: round2(unitPrice), date };
+  });
+}
+
+type VisitRow = {
+  id: string;
+  visit_date: string;
+  hours: number;
+  description: string | null;
+  materials_cost: number;
+  materials_note: string | null;
+  amount: number;
+  billed: boolean;
+  missed: boolean;
+};

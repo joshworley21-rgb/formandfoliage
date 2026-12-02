@@ -9,6 +9,7 @@ import {
   groupLines,
   invoiceTotals,
   linesForVisit,
+  typedLines,
   type VisitForInvoice,
 } from "./invoice-lines.ts";
 
@@ -444,4 +445,29 @@ test("a day-rate round and a different job at the same price stay apart", () => 
     "Garden maintenance visit — 2 visits: 5, 12 Aug",
     "Hedge reduction",
   ]);
+});
+
+test("one-off lines are checked and rounded", () => {
+  expect(
+    typedLines([
+      { description: " Fence panels fitted ", quantity: 6, unitPrice: 45, date: "2026-12-01" },
+      { description: "Waste removal", unitPrice: 60 },
+    ]),
+  ).toEqual([
+    { description: "Fence panels fitted", quantity: 6, unitPrice: 45, date: "2026-12-01" },
+    { description: "Waste removal", quantity: 1, unitPrice: 60, date: null },
+  ]);
+  expect(typedLines(undefined)).toEqual([]);
+});
+
+test("a one-off line with no name, no quantity or a bad date is refused", () => {
+  expect(() => typedLines([{ description: " ", unitPrice: 10 }])).toThrow(
+    "Line 1 needs a description",
+  );
+  expect(() => typedLines([{ description: "Turf", quantity: 0, unitPrice: 10 }])).toThrow(
+    "quantity",
+  );
+  expect(() => typedLines([{ description: "Turf", unitPrice: 10, date: "1/12/26" }])).toThrow(
+    "date",
+  );
 });
