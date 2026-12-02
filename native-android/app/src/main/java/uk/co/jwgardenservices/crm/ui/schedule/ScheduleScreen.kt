@@ -642,6 +642,8 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             existing = null,
             defaultDate = bookingDate,
             clients = state.clients,
+            jobs = state.jobs,
+            onCreateClient = { draft -> viewModel.addClientForBooking(draft) },
             saving = state.saving,
             errorMessage = saveError,
             onDismiss = { if (!state.saving) closeDialogs() },
@@ -865,7 +867,11 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                 saveError = null
                 completing = job
             },
-            onMove = null,
+            onMove = if (isStaff) null else ({
+                sheetJob = null
+                saveError = null
+                movingJob = job
+            }),
             onEdit = if (isStaff) null else ({
                 sheetJob = null
                 saveError = null
@@ -939,24 +945,30 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             saving = state.saving,
             errorMessage = saveError,
             onMoveRun = job.seriesId?.let { seriesId ->
-                { day: java.time.DayOfWeek ->
+                { day: java.time.LocalDate, time: String ->
                     scope.launch {
                         saveError = null
                         try {
+                            val from = parseTimestamp(job.startsAt)
+                            val move = uk.co.jwgardenservices.crm.domain.RotaBooking.runMove(
+                                from?.localDate() ?: day, from?.formatTime() ?: time, day, time,
+                            )
                             viewModel.editSeries(
                                 uk.co.jwgardenservices.crm.data.model.SeriesEditInput(
                                     seriesId = seriesId,
-                                    startTime = parseTimestamp(job.startsAt)?.formatTime() ?: "09:00",
+                                    startTime = time,
                                     frequency = null,
                                     durationMinutes = job.durationMinutes,
                                     notes = job.notes,
-                                    weekday = day,
+                                    weekday = move.weekday,
+                                    alsoRetime = move.weekday != null,
                                 ),
                             )
                             movingJob = null
+                            val dayName = day.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)
                             android.widget.Toast.makeText(
                                 calendarContext,
-                                "Run moved to ${day.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)}s",
+                                "All future visits moved to ${dayName}s at $time",
                                 android.widget.Toast.LENGTH_SHORT,
                             ).show()
                         } catch (error: Exception) {

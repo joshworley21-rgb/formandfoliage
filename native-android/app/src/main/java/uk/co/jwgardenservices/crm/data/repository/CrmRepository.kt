@@ -389,7 +389,8 @@ class CrmRepository(
         }
     }
 
-    suspend fun createClient(draft: ClientDraft) {
+    /** Adds the client (queued for the server) and returns its id. */
+    suspend fun createClient(draft: ClientDraft): String {
         val row = draft.toClient(id = UUID.randomUUID().toString(), userId = userId())
         database.withTransaction {
             clients.upsert(row)
@@ -405,6 +406,7 @@ class CrmRepository(
             )
         }
         onQueued()
+        return row.id
     }
 
     suspend fun updateClient(existing: Client, draft: ClientDraft) {

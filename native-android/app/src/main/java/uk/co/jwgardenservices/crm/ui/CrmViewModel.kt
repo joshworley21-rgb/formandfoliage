@@ -199,6 +199,10 @@ class CrmViewModel(
         }
     }
 
+    /** A new client added while booking them in; returns the new client's id. */
+    suspend fun addClientForBooking(draft: ClientDraft): String =
+        withSavingResult { repository.createClient(draft) }
+
     /** Nicknames the voice assistant answers to; local to this phone. */
     suspend fun voiceAliases(clientId: String): List<String> =
         repository.voiceAliasesFor(clientId)

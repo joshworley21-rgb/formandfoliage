@@ -168,6 +168,24 @@ class ScreenshotTest {
         }
     }
 
+    @Test fun rotaClientChooserLight() = shoot("rota_client_chooser", dark = false) {
+        val people = listOf(
+            Client(id = "p", userId = "u", name = "Peter"),
+            Client(id = "d", userId = "u", name = "Dan And Amy"),
+            Client(id = "l", userId = "u", name = "Louisa and George"),
+        )
+        Box(Modifier.padding(16.dp)) {
+            JwCard {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    uk.co.jwgardenservices.crm.ui.schedule.ClientChooser(
+                        clients = people, jobs = emptyList(), selectedId = "", onSelect = {},
+                        newClient = null, onNewClient = {}, canAddNew = true,
+                    )
+                }
+            }
+        }
+    }
+
     @Test fun rotaDayLight() = shoot("rota_day", dark = false) {
         val monday = java.time.LocalDate.of(2026, 11, 30)
         val days = (0L..6L).map { monday.plusDays(it) }
