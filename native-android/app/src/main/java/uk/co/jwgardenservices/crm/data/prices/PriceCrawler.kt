@@ -109,8 +109,10 @@ object PriceCrawler {
         publish()
         try {
         while (isActive && System.currentTimeMillis() < stopAt && (categories.isNotEmpty() || products.isNotEmpty())) {
-            // Categories first, so the product queue is complete before it empties.
-            val fromCategories = categories.isNotEmpty()
+            // Products as soon as they're found, so prices start counting up
+            // straight away (reading every category first showed "0 prices"
+            // for the first 170-odd pages and looked broken).
+            val fromCategories = products.isEmpty()
             val path = if (fromCategories) categories.removeFirst() else products.removeFirst()
             if (!seen.add(path)) continue
             val html = try {

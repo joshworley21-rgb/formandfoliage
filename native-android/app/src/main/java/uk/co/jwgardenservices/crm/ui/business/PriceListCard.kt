@@ -87,8 +87,12 @@ fun PriceListCard() {
             MarkupRow()
             if (list.items.isEmpty()) {
                 Hint(
-                    "No prices yet. The first check runs by itself the next time the phone is on Wi-Fi " +
-                        "and takes about 20 minutes. Then ask the secretary \"how much are sleepers?\".",
+                    if (running != null || requested) {
+                        "The prices are ready to use when this check finishes. Then ask the secretary \"how much are sleepers?\"."
+                    } else {
+                        "No prices yet. The first check runs by itself the next time the phone is on Wi-Fi " +
+                            "and takes about 20 minutes. Then ask the secretary \"how much are sleepers?\"."
+                    },
                 )
                 return@Column
             }
