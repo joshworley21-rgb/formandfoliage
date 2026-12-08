@@ -498,19 +498,20 @@ internal fun CompleteJobDialog(
     var description by remember(job.id) { mutableStateOf(job.notes.orEmpty()) }
     var missed by remember(job.id) { mutableStateOf(false) }
     var enteringAnyway by remember(job.id) { mutableStateOf(false) }
+    // A one-off figure for this job instead of the client's saved rate.
+    var ownPrice by remember(job.id) { mutableStateOf(false) }
+    var price by remember(job.id) { mutableStateOf("") }
 
     val hoursValue = hours.toDoubleOrNull() ?: 0.0
     val materialsValue = materials.toDoubleOrNull() ?: 0.0
-    val amount = if (missed) {
-        0.0
-    } else {
-        client?.let {
-            priceVisit(
-                BillingSource(it.billingMode, it.hourlyRate, it.fixedPrice),
-                hoursValue,
-                materialsValue,
-            )
-        } ?: 0.0
+    val fromRate = client?.let {
+        priceVisit(BillingSource(it.billingMode, it.hourlyRate, it.fixedPrice), hoursValue, materialsValue)
+    } ?: 0.0
+    val priceValue = price.trim().removePrefix("£").toDoubleOrNull()
+    val amount = when {
+        missed -> 0.0
+        ownPrice -> uk.co.jwgardenservices.crm.domain.round2((priceValue ?: 0.0) + materialsValue)
+        else -> fromRate
     }
 
     JwDialog(onDismissRequest = onDismiss, maxHeight = 720.dp) {
@@ -592,6 +593,32 @@ internal fun CompleteJobDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        if (!isStaff) {
+                            SettingSwitchRow(
+                                title = "Set a price for this job",
+                                description = "One figure instead of the client's saved rate. Their rate isn't changed.",
+                                checked = ownPrice,
+                                onCheckedChange = { on ->
+                                    ownPrice = on
+                                    if (on && price.isBlank()) {
+                                        val labour = fromRate - materialsValue
+                                        if (labour > 0) price = String.format(java.util.Locale.UK, "%.2f", labour)
+                                    }
+                                },
+                                enabled = !saving,
+                            )
+                            if (ownPrice) {
+                                OutlinedTextField(
+                                    value = price,
+                                    onValueChange = { price = it },
+                                    label = { Text("Price for the work (£)") },
+                                    singleLine = true,
+                                    isError = priceValue == null,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
                     }
 
                     OutlinedTextField(
@@ -612,7 +639,8 @@ internal fun CompleteJobDialog(
                                 text = if (missed) {
                                     "Charge: nothing (this job did not happen)"
                                 } else {
-                                    "Visit total: ${money(amount)}"
+                                    "Visit total: ${money(amount)}" +
+                                        if (ownPrice) " (set price + materials)" else ""
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -638,7 +666,8 @@ internal fun CompleteJobDialog(
                         TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
                         Spacer(Modifier.width(6.dp))
                         Button(
-                            enabled = !saving && (missed || !askHours || hoursValue > 0),
+                            enabled = !saving && (missed || !askHours || hoursValue > 0) &&
+                                (missed || !ownPrice || priceValue != null),
                             onClick = {
                                 onComplete(
                                     hoursValue,

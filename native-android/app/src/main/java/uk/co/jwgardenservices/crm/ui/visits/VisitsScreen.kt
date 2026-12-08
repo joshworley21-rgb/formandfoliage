@@ -560,10 +560,17 @@ private fun VisitEditorDialog(
         ((if (mode == PayMode.DAY) client?.fixedPrice else client?.hourlyRate) ?: 0.0)
             .let { if (it == 0.0) "" else it.toString() }
 
+    // An existing visit priced by hand opens on Set price with its own figure.
+    val setPrice = existing?.takeIf { !it.missed }?.let { visit ->
+        uk.co.jwgardenservices.crm.domain.startingPrice(
+            visit.amount, visit.materialsCost, visit.hours,
+            initialClientRecord?.let { uk.co.jwgardenservices.crm.domain.BillingSource(it.billingMode, it.hourlyRate, it.fixedPrice) },
+        )
+    }
     var clientId by remember(existing?.id) { mutableStateOf(initialClient) }
-    var payMode by remember(existing?.id) { mutableStateOf(initialMode) }
+    var payMode by remember(existing?.id) { mutableStateOf(setPrice?.first ?: initialMode) }
     var rate by remember(existing?.id) {
-        mutableStateOf(rateFor(initialClientRecord, initialMode))
+        mutableStateOf(setPrice?.second?.toString() ?: rateFor(initialClientRecord, initialMode))
     }
     var days by remember(existing?.id) { mutableStateOf("1") }
     var date by remember(existing?.id) { mutableStateOf(existing?.visitDate ?: todayIso()) }
@@ -712,13 +719,31 @@ private fun VisitEditorDialog(
                                     rate = rateFor(client, PayMode.DAY)
                                 },
                             )
+                            FilterPill(
+                                label = "Set price",
+                                selected = payMode == PayMode.SET_PRICE,
+                                onClick = {
+                                    if (payMode != PayMode.SET_PRICE) {
+                                        // Start from what it would have cost, to adjust from.
+                                        val labour = amount - (materials.toDoubleOrNull() ?: 0.0)
+                                        rate = if (labour > 0) String.format(java.util.Locale.UK, "%.2f", labour) else ""
+                                    }
+                                    payMode = PayMode.SET_PRICE
+                                },
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             OutlinedTextField(
                                 value = rate,
                                 onValueChange = { rate = it },
                                 label = {
-                                    Text(if (payMode == PayMode.DAY) "Day rate (£)" else "Hourly rate (£)")
+                                    Text(
+                                        when (payMode) {
+                                            PayMode.DAY -> "Day rate (£)"
+                                            PayMode.HOURLY -> "Hourly rate (£)"
+                                            PayMode.SET_PRICE -> "Price for this visit (£)"
+                                        },
+                                    )
                                 },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -736,7 +761,11 @@ private fun VisitEditorDialog(
                             }
                         }
                         Text(
-                            text = "The rate comes from the client record; change it here for this visit only.",
+                            text = if (payMode == PayMode.SET_PRICE) {
+                                "One figure for the work on this visit, plus any materials. The client's saved rate isn't changed."
+                            } else {
+                                "The rate comes from the client record; change it here for this visit only."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -767,7 +796,11 @@ private fun VisitEditorDialog(
                             locked -> "Invoiced at: ${money(existing?.amount ?: 0.0)}"
                             missed -> "Charge: nothing (this visit did not happen)"
                             else -> "Charge: ${money(amount)} (" +
-                                (if (payMode == PayMode.DAY) "day rate" else "hourly rate") +
+                                when (payMode) {
+                                    PayMode.DAY -> "day rate"
+                                    PayMode.HOURLY -> "hourly rate"
+                                    PayMode.SET_PRICE -> "set price"
+                                } +
                                 " + materials)"
                         },
                         style = MaterialTheme.typography.bodyMedium,
