@@ -67,7 +67,7 @@ import uk.co.jwgardenservices.crm.ui.settings.SettingsScreen
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
 import uk.co.jwgardenservices.crm.ui.visits.VisitsScreen
-import uk.co.jwgardenservices.crm.ui.voice.AssistantScreen
+import uk.co.jwgardenservices.crm.ui.voice.SecretaryScreen
 import uk.co.jwgardenservices.crm.ui.voice.AssistantSettingsScreen
 import uk.co.jwgardenservices.crm.ui.common.AppBottomBar
 import uk.co.jwgardenservices.crm.ui.common.BottomBarEntry
@@ -227,7 +227,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                         QuotesScreen(viewModel = crmViewModel)
                     }
                     composable(AppDestination.Secretary.route) {
-                        AssistantScreen()
+                        SecretaryScreen(viewModel = crmViewModel)
                     }
                     composable(AppDestination.Settings.route) {
                         SettingsScreen(

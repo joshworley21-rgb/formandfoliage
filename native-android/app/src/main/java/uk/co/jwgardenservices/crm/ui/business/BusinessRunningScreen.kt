@@ -102,7 +102,7 @@ import uk.co.jwgardenservices.crm.ui.common.LoadingState
 import uk.co.jwgardenservices.crm.ui.common.SectionCard
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
-import uk.co.jwgardenservices.crm.ui.voice.AssistantScreen
+import uk.co.jwgardenservices.crm.ui.voice.SecretaryScreen
 import androidx.compose.ui.draw.clip
 import uk.co.jwgardenservices.crm.ui.common.CompactScreenHeader
 import uk.co.jwgardenservices.crm.ui.common.FilterPill
@@ -356,7 +356,7 @@ fun BusinessRunningScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                AssistantScreen()
+                SecretaryScreen(viewModel = viewModel)
             }
         }
     }
