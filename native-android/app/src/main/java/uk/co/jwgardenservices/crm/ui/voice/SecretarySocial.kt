@@ -285,25 +285,45 @@ private fun toast(context: Context, message: String) {
 }
 
 /**
- * The owner's own voice and rules, which every post Fern writes follows:
- * tone, words to use or avoid, sign-off, emoji and hashtags, and a few posts
- * of their own to copy. Fern also adds to it when told a rule in chat.
+ * The owner's own voice and rules, which Fern's posts and Ivy's replies
+ * follow: until something is saved here, the writing rules from the website
+ * repository. Fern also adds to it when told a rule in chat.
  */
 @Composable
 private fun VoiceCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var voice by remember { mutableStateOf<String?>(null) }
+    var voice by remember { mutableStateOf<uk.co.jwgardenservices.crm.voice.TeamStore.Voice?>(null) }
     var editing by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        voice = uk.co.jwgardenservices.crm.voice.TeamStore.loadVoice().getOrDefault("")
+        voice = uk.co.jwgardenservices.crm.voice.TeamStore.loadVoice().getOrNull()
     }
+
+    fun save(text: String, message: String) {
+        saving = true
+        scope.launch {
+            uk.co.jwgardenservices.crm.voice.TeamStore.saveVoice(text)
+                .onSuccess {
+                    voice = it
+                    editing = false
+                    toast(context, message)
+                }
+                .onFailure { toast(context, it.message ?: "Couldn't save") }
+            saving = false
+        }
+    }
+
     JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
         Text("Your voice & rules", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "Fern follows these in every post, ahead of her own style.",
+            when {
+                voice == null -> "Fern's posts and Ivy's replies follow these."
+                voice!!.isDefault -> "From your website's writing rules. Fern's posts and Ivy's replies follow them."
+                else -> "Your own version. Fern's posts and Ivy's replies follow it."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -311,54 +331,39 @@ private fun VoiceCard() {
         if (editing) {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it.take(6_000) },
-                placeholder = {
-                    Text(
-                        "e.g.\n- Friendly, no exclamation marks\n- Always sign off: Josh, Form & Foliage\n" +
-                            "- No more than 5 hashtags\n- Paste two or three of your own posts here to copy their style",
-                    )
-                },
-                minLines = 6,
+                onValueChange = { draft = it.take(16_000) },
+                minLines = 8,
+                maxLines = 20,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    enabled = !saving,
-                    onClick = {
-                        saving = true
-                        scope.launch {
-                            uk.co.jwgardenservices.crm.voice.TeamStore.saveVoice(draft.trim())
-                                .onSuccess {
-                                    voice = it
-                                    editing = false
-                                    toast(context, "Saved — Fern will follow these")
-                                }
-                                .onFailure { toast(context, it.message ?: "Couldn't save") }
-                            saving = false
-                        }
-                    },
-                ) { Text(if (saving) "Saving…" else "Save") }
+                Button(enabled = !saving, onClick = { save(draft.trim(), "Saved — Fern and Ivy will follow these") }) {
+                    Text(if (saving) "Saving…" else "Save")
+                }
                 TextButton(onClick = { editing = false }) { Text("Cancel") }
             }
         } else {
             val current = voice
             Text(
-                when {
-                    current == null -> "Loading…"
-                    current.isBlank() -> "No rules yet. Add how you like posts written, or tell Fern in her thread."
-                    else -> current
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 6,
+                current?.voice ?: "Loading…",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = if (expanded) Int.MAX_VALUE else 6,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(6.dp))
-            OutlinedButton(onClick = {
-                draft = voice.orEmpty()
-                editing = true
-            }) { Text(if (voice.isNullOrBlank()) "Add your rules" else "Edit") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Read all") }
+                OutlinedButton(enabled = current != null, onClick = {
+                    draft = current?.voice.orEmpty()
+                    editing = true
+                }) { Text("Edit") }
+                if (current != null && !current.isDefault) {
+                    TextButton(enabled = !saving, onClick = { save("", "Back to your website's rules") }) {
+                        Text("Use website rules")
+                    }
+                }
+            }
         }
     }
 }
-

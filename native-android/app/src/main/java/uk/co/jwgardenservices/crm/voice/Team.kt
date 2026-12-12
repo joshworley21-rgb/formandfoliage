@@ -216,7 +216,7 @@ object TeamStore {
     )
 
     @Serializable
-    private data class Voice(val voice: String = "")
+    data class Voice(val voice: String = "", val isDefault: Boolean = false)
 
     @Serializable
     private data class ErrorBody(val error: String? = null)
@@ -393,13 +393,17 @@ object TeamStore {
         call("check", buildJsonObject { put("device", phone) }, Messages.serializer()).messages
     }
 
-    /** The owner's voice and rules for Fern's posts. */
-    suspend fun loadVoice(): Result<String> = runCatching {
-        call("voice", JsonObject(emptyMap()), Voice.serializer()).voice
+    /**
+     * The owner's voice and rules, which Fern's posts and Ivy's replies follow.
+     * isDefault: nothing saved in the app, so the website's writing rules apply.
+     */
+    suspend fun loadVoice(): Result<Voice> = runCatching {
+        call("voice", JsonObject(emptyMap()), Voice.serializer())
     }
 
-    suspend fun saveVoice(text: String): Result<String> = runCatching {
-        call("voice", buildJsonObject { put("voice", text) }, Voice.serializer()).voice
+    /** Save the rules; an empty text goes back to the website's rules. */
+    suspend fun saveVoice(text: String): Result<Voice> = runCatching {
+        call("voice", buildJsonObject { put("voice", text) }, Voice.serializer())
     }
 
     fun clear() {

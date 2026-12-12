@@ -7,6 +7,7 @@
 // decides what Secretary can see. Nothing here sends or posts anything.
 
 import type { SupabaseClient } from "./supabase.ts";
+import { DEFAULT_VOICE } from "./voice-default.ts";
 
 export const MODEL = "gpt-4o-mini";
 export const OPENAI_URL = "https://api.openai.com/v1/chat/completions";
@@ -77,18 +78,29 @@ export async function loadProfile(supabase: SupabaseClient, ownerId: string): Pr
 }
 
 /**
- * The owner's own rules and examples for social posts (settings.social_voice).
- * Read on its own, so a project without the column yet still writes posts.
+ * The owner's own voice: rules and examples every draft follows (Fern's
+ * posts, Ivy's replies). What they saved in the app (settings.social_voice),
+ * or else the writing rules from their website repository. Read on its own,
+ * so a project without the column yet still writes.
  */
 export async function loadVoice(supabase: SupabaseClient, ownerId: string): Promise<string> {
+  return (await loadVoiceInfo(supabase, ownerId)).voice;
+}
+
+export async function loadVoiceInfo(
+  supabase: SupabaseClient,
+  ownerId: string,
+): Promise<{ voice: string; isDefault: boolean }> {
   const { data, error } = await supabase
     .from("settings")
     .select("social_voice")
     .eq("user_id", ownerId)
     .maybeSingle();
-  if (error) return "";
-  return clean(data?.social_voice, 6_000);
+  const saved = error ? "" : clean(data?.social_voice, VOICE_MAX);
+  return saved ? { voice: saved, isDefault: false } : { voice: DEFAULT_VOICE, isDefault: true };
 }
+
+export const VOICE_MAX = 16_000;
 
 /** Add one rule to the owner's voice, newest last. Returns the whole text. */
 export async function addVoiceRule(
@@ -99,10 +111,10 @@ export async function addVoiceRule(
   const current = await loadVoice(supabase, ownerId);
   const line = clean(rule, 300).replace(/\s+/g, " ");
   if (!line) throw new Error("What's the rule?");
-  const next = current ? `${current}\n- ${line}` : `- ${line}`;
+  const next = `${current}\n- ${line}`;
   const { error } = await supabase
     .from("settings")
-    .update({ social_voice: next.slice(0, 6_000) })
+    .update({ social_voice: next.slice(0, VOICE_MAX) })
     .eq("user_id", ownerId);
   if (error) throw error;
   return next;
@@ -143,7 +155,9 @@ You read one customer enquiry from the business's website and do two jobs.
      "Hedge cut and green waste removal, front and back, Wrexham"
 
 2. Draft a reply email from the business to the customer. Rules:
-   - British English. Sign off with the business name from the profile.
+   - British English. Write as the owner, following THE OWNER'S VOICE AND
+     RULES below exactly (their customer-message style, phrases and
+     sign-off). Without them, sign off with the business name.
    - Answer what they asked using only facts in the business profile. Never
      invent prices, dates, availability, qualifications or services.
    - If they need a price, offer to visit or ask for photos and rough sizes
@@ -193,6 +207,7 @@ export async function draftEnquiryReply(
   if (!enquiry) return null;
 
   const profile = await loadProfile(supabase, enquiry.user_id);
+  const voice = await loadVoice(supabase, enquiry.user_id);
   const enquiryText = [
     `From: ${enquiry.name ?? "Unknown"}`,
     enquiry.address ? `Address: ${enquiry.address}` : "",
@@ -209,8 +224,8 @@ export async function draftEnquiryReply(
   const raw = await completeJson(
     apiKey,
     `${ENQUIRY_PROMPT}\n\nTone: ${tone}` + (extra ? `\nThe owner adds: ${extra}` : ""),
-    `BUSINESS PROFILE\n${profile.text}\n\nENQUIRY\n${enquiryText}`,
-    { label: "The reply writer", temperature: 0.4 },
+    `BUSINESS PROFILE\n${profile.text}\n\nTHE OWNER'S VOICE AND RULES (follow exactly)\n${voice}\n\nENQUIRY\n${enquiryText}`,
+    { label: "The reply writer", temperature: 0.4, maxTokens: 1_200 },
   );
 
   const category = clean(raw.category, 40);

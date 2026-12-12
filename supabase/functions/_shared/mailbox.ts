@@ -9,7 +9,7 @@
 // email: replies are saved to the Drafts folder.
 
 import { adminClient, type SupabaseClient } from "./supabase.ts";
-import { clean, completeJson, loadProfile } from "./secretary.ts";
+import { clean, completeJson, loadProfile, loadVoice } from "./secretary.ts";
 import {
   appendDraft,
   buildReply,
@@ -493,7 +493,9 @@ export async function mailSummary(userId: string): Promise<Record<string, number
 
 const REPLY_PROMPT = `You draft email replies for the owner of a small UK garden business.
 Rules:
-- British English, plain and friendly; sign off with the business name.
+- British English. Write as the owner, following THE OWNER'S VOICE AND RULES
+  exactly (their customer-message style, phrases and sign-off). Without them,
+  plain and friendly, signed off with the business name.
 - Answer what was asked using only facts in the business profile. Never
   invent prices, dates, availability, qualifications or services. If a price
   or date is needed, say you'll confirm or offer to visit.
@@ -521,11 +523,12 @@ export async function draftEmailReply(
 }> {
   const row = await messageRow(userId, id);
   const profile = await loadProfile(supabase, userId);
+  const voice = await loadVoice(supabase, userId);
   const extra = clean(instruction, 300);
   const raw = await completeJson(
     apiKey,
     REPLY_PROMPT + (extra ? `\nThe owner adds: ${extra}` : ""),
-    `BUSINESS PROFILE\n${profile.text}\n\nEMAIL\nFrom: ${row.from_name ?? ""} <${row.from_email ?? ""}>\nSubject: ${
+    `BUSINESS PROFILE\n${profile.text}\n\nTHE OWNER'S VOICE AND RULES (follow exactly)\n${voice}\n\nEMAIL\nFrom: ${row.from_name ?? ""} <${row.from_email ?? ""}>\nSubject: ${
       row.subject ?? ""
     }\n\n${String(row.body_text ?? row.preview ?? "").slice(0, 6_000)}`,
     { label: "The reply writer", temperature: 0.4 },

@@ -14,7 +14,7 @@
 
 import { json, serveJson } from "../_shared/http.ts";
 import { adminClient, requireUser } from "../_shared/supabase.ts";
-import { clean, loadVoice } from "../_shared/secretary.ts";
+import { clean, loadVoiceInfo, VOICE_MAX } from "../_shared/secretary.ts";
 import {
   type Action,
   type ChatTurn,
@@ -243,11 +243,11 @@ Deno.serve(
         if (typeof input.voice === "string") {
           const { error } = await caller.supabase
             .from("settings")
-            .update({ social_voice: input.voice.slice(0, 6_000) })
+            .update({ social_voice: input.voice.trim() ? input.voice.slice(0, VOICE_MAX) : null })
             .eq("user_id", userId);
           if (error) throw error;
         }
-        return json({ voice: await loadVoice(caller.supabase, userId) });
+        return json(await loadVoiceInfo(caller.supabase, userId));
       }
 
       case "done": {
