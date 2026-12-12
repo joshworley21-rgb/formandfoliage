@@ -1,0 +1,395 @@
+package uk.co.jwgardenservices.crm.voice
+
+import android.content.Context
+import io.github.jan.supabase.auth.auth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import uk.co.jwgardenservices.crm.core.AppConfig
+import uk.co.jwgardenservices.crm.data.remote.SupabaseProvider
+import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+
+/** One of the team, or the Team room. Ids match the server's. */
+enum class Helper(
+    val id: String,
+    val title: String,
+    val role: String,
+    val about: String,
+    val suggestions: List<String>,
+) {
+    Room(
+        "room",
+        "Team room",
+        "Ask anyone",
+        "Ask anything — whoever fits answers.",
+        listOf("What needs doing today?", "Who owes me money?", "What's on tomorrow?"),
+    ),
+    Ivy(
+        "ivy",
+        "Ivy",
+        "Office",
+        "Email, website enquiries and missed calls.",
+        listOf("Any emails I need to answer?", "Reply to the new enquiries", "Any missed calls?", "Sort my inbox"),
+    ),
+    Rowan(
+        "rowan",
+        "Rowan",
+        "Sales",
+        "Quotes gone quiet, rebooking, reviews.",
+        listOf("Who should I chase?", "Nudge the oldest quote", "Which quotes are still open?"),
+    ),
+    Fern(
+        "fern",
+        "Fern",
+        "Social",
+        "Posts written from your jobs.",
+        listOf("Write an Instagram post", "A Facebook post about this week", "A Google post: now booking"),
+    ),
+    Basil(
+        "basil",
+        "Basil",
+        "Books",
+        "Invoices, money owed, payments and costs.",
+        listOf("Who owes me money?", "What's overdue?", "How much is unbilled?"),
+    ),
+    Sage(
+        "sage",
+        "Sage",
+        "Rota & jobs",
+        "Your round, the rota and logging work.",
+        listOf("What's on today?", "What's on tomorrow?", "Log 2 hours at …"),
+    ),
+    ;
+
+    companion object {
+        fun of(id: String?): Helper = entries.firstOrNull { it.id == id } ?: Room
+    }
+}
+
+@Serializable
+data class ChatContact(
+    val name: String = "",
+    val email: String? = null,
+    val phone: String? = null,
+    /** What they wrote, shown above the drafted reply. */
+    val message: String = "",
+)
+
+/**
+ * Something a helper prepared, shown as a card under their message. One shape
+ * for every kind so it round-trips through JSON; [type] says which fields
+ * matter.
+ */
+@Serializable
+data class ChatAction(
+    val type: String,
+    // enquiry_reply
+    val draft: EnquiryDraft? = null,
+    val contact: ChatContact? = null,
+    // quote_nudge
+    val quoteId: String? = null,
+    val number: String? = null,
+    val name: String? = null,
+    val email: String? = null,
+    val subject: String? = null,
+    // quote_nudge and text_back
+    val phone: String? = null,
+    val body: String? = null,
+    // text_back
+    val callKey: String? = null,
+    val who: String? = null,
+    // email_reply
+    val emailId: String? = null,
+    val original: String? = null,
+    // social_posts
+    val platform: String? = null,
+    val posts: List<SocialPost> = emptyList(),
+    // log_work
+    val clientId: String? = null,
+    val hours: Double? = null,
+    val day: String? = null,
+    val description: String? = null,
+    // open
+    val screen: String? = null,
+    val label: String? = null,
+    /** Set once the owner has sent or used it. */
+    val done: Boolean = false,
+)
+
+@Serializable
+data class TeamMessage(
+    val id: String,
+    val helper: String,
+    val author: String,
+    val speaker: String? = null,
+    val content: String = "",
+    val actions: List<ChatAction> = emptyList(),
+    val kind: String = "chat",
+    val urgent: Boolean = false,
+    @SerialName("read_at") val readAt: String? = null,
+    @SerialName("created_at") val createdAt: String,
+) {
+    val fromOwner: Boolean get() = author == "owner"
+    val speakerHelper: Helper get() = Helper.of(speaker ?: helper)
+}
+
+@Serializable
+data class ThreadSummary(val helper: String, val last: TeamMessage? = null, val unread: Int = 0)
+
+/**
+ * The phone's side of the Team tab. Threads live on the server (`team`
+ * function) so they follow the owner between phones; this keeps the latest
+ * copy for the screens and the background check.
+ */
+object TeamStore {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(125, TimeUnit.SECONDS)
+        .build()
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+    }
+
+    private val _threads = MutableStateFlow<List<ThreadSummary>>(emptyList())
+    val threads: StateFlow<List<ThreadSummary>> = _threads.asStateFlow()
+
+    private val _messages = MutableStateFlow<Map<String, List<TeamMessage>>>(emptyMap())
+    val messages: StateFlow<Map<String, List<TeamMessage>>> = _messages.asStateFlow()
+
+    private val _waiting = MutableStateFlow<List<TeamMessage>>(emptyList())
+    val waiting: StateFlow<List<TeamMessage>> = _waiting.asStateFlow()
+
+    private val _busy = MutableStateFlow<Set<String>>(emptySet())
+    val busy: StateFlow<Set<String>> = _busy.asStateFlow()
+
+    @Serializable
+    private data class Threads(val threads: List<ThreadSummary> = emptyList())
+
+    @Serializable
+    private data class Messages(val messages: List<TeamMessage> = emptyList())
+
+    @Serializable
+    private data class Sent(val sent: TeamMessage? = null, val reply: TeamMessage? = null)
+
+    @Serializable
+    private data class ErrorBody(val error: String? = null)
+
+    @Serializable
+    private data class DeviceCall(
+        val key: String,
+        val who: String,
+        val number: String,
+        val minutesAgo: Long,
+        val count: Int,
+        val isClient: Boolean,
+    )
+
+    @Serializable
+    private data class Device(val missedCalls: List<DeviceCall>, val textBackTemplate: String)
+
+    private suspend fun <T> call(action: String, extra: JsonObject, serializer: KSerializer<T>): T =
+        withContext(Dispatchers.IO) {
+            val token = SupabaseProvider.client.auth.currentSessionOrNull()?.accessToken
+                ?: error("Sign in again to talk to the team.")
+            val payload = buildJsonObject {
+                put("action", action)
+                extra.forEach { (key, value) -> put(key, value) }
+            }
+            val request = Request.Builder()
+                .url("${AppConfig.supabaseUrl}/functions/v1/team")
+                .header("Authorization", "Bearer $token")
+                .header("apikey", AppConfig.supabaseKey)
+                .post(payload.toString().toRequestBody(JSON))
+                .build()
+            try {
+                client.newCall(request).execute().use { response ->
+                    val text = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val reason = runCatching { json.decodeFromString<ErrorBody>(text).error }.getOrNull()
+                        error(reason ?: "The team couldn't be reached (HTTP ${response.code}).")
+                    }
+                    json.decodeFromString(serializer, text)
+                }
+            } catch (failure: java.io.IOException) {
+                error("No connection — try again when you have signal.")
+            }
+        }
+
+    /** What only the phone knows: missed calls and the text-back wording. */
+    private suspend fun device(context: Context): JsonObject {
+        val handled = SecretaryStore.missedCalls.value
+        val calls = MissedCalls.recent(context).filter { it.key !in handled }
+        val clients = if (calls.isEmpty()) {
+            emptyList()
+        } else {
+            withTimeoutOrNull(2_000) {
+                runCatching { ServiceLocator.crmRepository.observeClients().first() }.getOrNull()
+            }.orEmpty()
+        }
+        val now = System.currentTimeMillis()
+        val device = Device(
+            missedCalls = calls.take(15).map { call ->
+                val match = MissedCalls.clientFor(call.number, clients)
+                DeviceCall(
+                    key = call.key,
+                    who = match?.name ?: "Unknown caller (${call.number})",
+                    number = call.number,
+                    minutesAgo = (now - call.at) / 60_000,
+                    count = call.count,
+                    isClient = match != null,
+                )
+            },
+            textBackTemplate = MissedCalls.template(context, null),
+        )
+        return json.encodeToJsonElement(Device.serializer(), device) as JsonObject
+    }
+
+    suspend fun loadThreads(): Result<List<ThreadSummary>> = runCatching {
+        call("threads", JsonObject(emptyMap()), Threads.serializer()).threads.also { _threads.value = it }
+    }
+
+    suspend fun loadThread(helper: Helper): Result<List<TeamMessage>> = runCatching {
+        call("messages", buildJsonObject { put("helper", helper.id) }, Messages.serializer()).messages.also { list ->
+            _messages.update { it + (helper.id to list) }
+        }
+    }
+
+    suspend fun loadWaiting(): Result<List<TeamMessage>> = runCatching {
+        call("waiting", JsonObject(emptyMap()), Messages.serializer()).messages.also { _waiting.value = it }
+    }
+
+    /** Post the owner's message and wait for the reply. Failures become a reply bubble. */
+    suspend fun send(context: Context, helper: Helper, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || helper.id in _busy.value) return
+        val pending = TeamMessage(
+            id = "pending-${System.nanoTime()}",
+            helper = helper.id,
+            author = "owner",
+            content = trimmed,
+            createdAt = Instant.now().toString(),
+        )
+        _messages.update { it + (helper.id to (it[helper.id].orEmpty() + pending)) }
+        _busy.update { it + helper.id }
+        val result = runCatching {
+            val phone = device(context)
+            call(
+                "send",
+                buildJsonObject {
+                    put("helper", helper.id)
+                    put("text", trimmed)
+                    put("device", phone)
+                },
+                Sent.serializer(),
+            )
+        }
+        _busy.update { it - helper.id }
+        _messages.update { all ->
+            val list = all[helper.id].orEmpty().filter { it.id != pending.id }
+            val added = result.getOrNull()?.let { listOfNotNull(it.sent, it.reply) } ?: listOf(
+                pending,
+                TeamMessage(
+                    id = "error-${System.nanoTime()}",
+                    helper = helper.id,
+                    author = "helper",
+                    content = result.exceptionOrNull()?.message ?: "Something went wrong. Try again.",
+                    createdAt = Instant.now().toString(),
+                ),
+            )
+            all + (helper.id to list + added)
+        }
+        loadThreads()
+    }
+
+    suspend fun markRead(helper: Helper) {
+        runCatching { call("read", buildJsonObject { put("helper", helper.id) }, JsonObject.serializer()) }
+        _threads.update { list -> list.map { if (it.helper == helper.id) it.copy(unread = 0) else it } }
+        _waiting.update { list -> list.filter { it.helper != helper.id } }
+    }
+
+    /** Mark a card used, here and on the server. */
+    suspend fun markDone(message: TeamMessage, index: Int) {
+        _messages.update { all ->
+            val list = all[message.helper] ?: return@update all
+            all + (
+                message.helper to list.map { m ->
+                    if (m.id != message.id) {
+                        m
+                    } else {
+                        m.copy(actions = m.actions.mapIndexed { i, a -> if (i == index) a.copy(done = true) else a })
+                    }
+                }
+                )
+        }
+        if (!message.id.startsWith("pending") && !message.id.startsWith("error")) {
+            runCatching {
+                call(
+                    "done",
+                    buildJsonObject {
+                        put("id", message.id)
+                        put("index", JsonPrimitive(index))
+                    },
+                    JsonObject.serializer(),
+                )
+            }
+        }
+    }
+
+    /**
+     * Let the team do their rounds (fetch email, look for quiet quotes …).
+     * Returns what they posted, for the background check's notifications.
+     */
+    suspend fun check(context: Context): Result<List<TeamMessage>> = runCatching {
+        val phone = device(context)
+        call("check", buildJsonObject { put("device", phone) }, Messages.serializer()).messages
+    }
+
+    fun clear() {
+        _threads.value = emptyList()
+        _messages.value = emptyMap()
+        _waiting.value = emptyList()
+    }
+
+    private val JSON = "application/json; charset=utf-8".toMediaType()
+}
+
+/** Where to go in the Team tab when something elsewhere asks for it. */
+data class TeamTarget(val helper: Helper, val desk: Boolean = false, val call: Boolean = false)
+
+object TeamNav {
+    val requested = MutableStateFlow<TeamTarget?>(null)
+
+    /** The screens Secretary links used to name, mapped onto the team. */
+    fun targetFor(screen: String): TeamTarget? = when {
+        screen == "talk" -> TeamTarget(Helper.Sage, call = true)
+        screen == "inbox" -> TeamTarget(Helper.Ivy, desk = true)
+        screen == "chase" -> TeamTarget(Helper.Rowan, desk = true)
+        screen == "social" -> TeamTarget(Helper.Fern, desk = true)
+        screen == "team" -> TeamTarget(Helper.Room)
+        screen.startsWith("team:") -> TeamTarget(Helper.of(screen.removePrefix("team:")))
+        else -> null
+    }
+}

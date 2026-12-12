@@ -74,269 +74,18 @@ import uk.co.jwgardenservices.crm.ui.CrmViewModel
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
 import uk.co.jwgardenservices.crm.voice.ChatAction
-import uk.co.jwgardenservices.crm.voice.ChatMessage
 import uk.co.jwgardenservices.crm.voice.MissedCalls
-import uk.co.jwgardenservices.crm.voice.SecretaryChat
 import uk.co.jwgardenservices.crm.voice.SecretaryStore
 import uk.co.jwgardenservices.crm.voice.SocialPost
 
-private val SUGGESTIONS = listOf(
-    "What needs doing today?",
-    "Any new enquiries?",
-    "Who should I chase?",
-    "Any missed calls?",
-    "Write an Instagram post",
-    "Who owes me money?",
-)
-
 /**
- * The small round chat button that floats bottom-left on every owner screen
- * (bottom-right belongs to each screen's own add button). The badge counts
- * new website enquiries.
+ * A card under a helper's message: a draft to send, work to log, posts to
+ * share, or a screen to open. Using it marks it done, and files the result
+ * where the rest of the app looks (enquiry contacted, quote nudged, call
+ * handled, visit logged).
  */
 @Composable
-fun SecretaryChatBubble(
-    badge: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(modifier = modifier) {
-        Surface(
-            onClick = onClick,
-            shape = CircleShape,
-            color = JwTheme.colors.forest,
-            contentColor = Color.White,
-            shadowElevation = 6.dp,
-            modifier = Modifier
-                .padding(top = 4.dp, end = 4.dp)
-                .size(52.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = "Chat with Secretary")
-            }
-        }
-        if (badge > 0) {
-            Badge(modifier = Modifier.align(Alignment.TopEnd)) {
-                Text(if (badge > 9) "9+" else badge.toString())
-            }
-        }
-    }
-}
-
-/**
- * The chat window. Type or dictate; Secretary answers from the business's own
- * data and puts anything it drafts in a card with the buttons to send it.
- * Using a card files it everywhere else too: an enquiry is marked contacted,
- * a quote counts as nudged, a missed call as dealt with.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SecretaryChatSheet(
-    viewModel: CrmViewModel,
-    onOpen: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    val messages by SecretaryChat.messages.collectAsStateWithLifecycle()
-    val busy by SecretaryChat.busy.collectAsStateWithLifecycle()
-    var input by remember { mutableStateOf("") }
-    val listState = rememberLazyListState()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val businessName = state.settings?.businessName
-
-    LaunchedEffect(Unit) { SecretaryStore.load() }
-    LaunchedEffect(messages.size, busy) {
-        val count = messages.size + if (busy) 1 else 0
-        if (count > 0) listState.animateScrollToItem(count - 1)
-    }
-
-    fun send(text: String) {
-        if (text.isBlank() || busy) return
-        input = ""
-        scope.launch { SecretaryChat.send(context, text, businessName) }
-    }
-
-    val dictation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!heard.isNullOrBlank()) send(heard)
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.background,
-        shape = RoundedCornerShape(topStart = JwTokens.sheetRadius, topEnd = JwTokens.sheetRadius),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.92f)
-                .imePadding(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = JwTokens.screenPadding, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Secretary",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = { onOpen("talk") }) {
-                    Icon(Icons.Outlined.GraphicEq, contentDescription = "Talk to Secretary instead")
-                }
-                if (messages.isNotEmpty()) {
-                    IconButton(onClick = { SecretaryChat.clear() }) {
-                        Icon(Icons.Outlined.Delete, contentDescription = "Clear chat")
-                    }
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close")
-                }
-            }
-
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = JwTokens.screenPadding, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (messages.isEmpty()) {
-                    item {
-                        Text(
-                            "Ask about enquiries, quotes, money owed, today's round or missed calls, " +
-                                "or ask me to write a reply or a post. I draft; you send.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                itemsIndexed(messages, key = { index, m -> "${m.at}-$index" }) { _, message ->
-                    MessageBlock(
-                        message = message,
-                        viewModel = viewModel,
-                        onOpen = onOpen,
-                    )
-                }
-                if (busy) {
-                    item {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Secretary is looking…", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
-
-            if (messages.isEmpty() || messages.lastOrNull()?.fromUser == false) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = JwTokens.screenPadding),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SUGGESTIONS.forEach { suggestion ->
-                        AssistChip(onClick = { send(suggestion) }, label = { Text(suggestion) }, enabled = !busy)
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = JwTokens.screenPadding, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it.take(1_000) },
-                    placeholder = { Text("Message Secretary") },
-                    maxLines = 4,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                    onClick = {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-GB")
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ask Secretary")
-                        }
-                        try {
-                            dictation.launch(intent)
-                        } catch (error: ActivityNotFoundException) {
-                            toast(context, "Voice typing isn't available on this phone")
-                        }
-                    },
-                    enabled = !busy,
-                ) {
-                    Icon(Icons.Outlined.Mic, contentDescription = "Speak a message")
-                }
-                IconButton(onClick = { send(input) }, enabled = input.isNotBlank() && !busy) {
-                    Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Send")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MessageBlock(
-    message: ChatMessage,
-    viewModel: CrmViewModel,
-    onOpen: (String) -> Unit,
-) {
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (message.content.isNotBlank()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = if (message.fromUser) Arrangement.End else Arrangement.Start,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(JwTokens.cardRadius),
-                    color = if (message.fromUser) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                    contentColor = if (message.fromUser) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.widthIn(max = 320.dp),
-                ) {
-                    Text(
-                        message.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                    )
-                }
-            }
-        }
-        message.actions.forEachIndexed { index, action ->
-            ActionCard(
-                action = action,
-                viewModel = viewModel,
-                onDone = { SecretaryChat.markDone(message, index) },
-                onOpen = onOpen,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ActionCard(
+internal fun ActionCard(
     action: ChatAction,
     viewModel: CrmViewModel,
     onDone: () -> Unit,
@@ -359,6 +108,10 @@ private fun ActionCard(
         }
         "email_reply" -> {
             EmailReplyCard(action = action, onDone = onDone, onOpen = onOpen)
+            return
+        }
+        "log_work" -> {
+            LogWorkCard(action = action, viewModel = viewModel, onDone = onDone)
             return
         }
     }
@@ -644,6 +397,100 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
                 }
                 TextButton(onClick = { onOpen("inbox") }) { Text("Open Inbox") }
             }
+        }
+    }
+}
+
+/** "Log 2.5h at Smiths": saved like a visit typed in by hand, closing that day's job. */
+@Composable
+private fun LogWorkCard(action: ChatAction, viewModel: CrmViewModel, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val client = state.clients.firstOrNull { it.id == action.clientId }
+    val hours = action.hours ?: 0.0
+    val day = action.day ?: java.time.LocalDate.now().toString()
+    var description by remember(action.clientId, action.day) { mutableStateOf(action.description.orEmpty()) }
+    var saving by remember { mutableStateOf(false) }
+    val amount = when {
+        client == null -> 0.0
+        client.billingMode == "hourly" -> uk.co.jwgardenservices.crm.domain.round2(client.hourlyRate * hours)
+        client.fixedPrice > 0 -> client.fixedPrice
+        else -> uk.co.jwgardenservices.crm.domain.round2(client.hourlyRate * hours)
+    }
+    val job = state.jobs.firstOrNull { job ->
+        job.clientId == action.clientId && job.status == "scheduled" && job.visitId == null &&
+            runCatching {
+                java.time.Instant.parse(job.startsAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+            }.getOrNull() == day
+    }
+    Surface(
+        shape = RoundedCornerShape(JwTokens.cardRadius),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Log ${uk.co.jwgardenservices.crm.domain.hoursLabel(hours)} at ${action.name ?: "client"}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (action.done) {
+                    Icon(Icons.Outlined.CheckCircle, "Logged", tint = JwTheme.colors.positive, modifier = Modifier.size(18.dp))
+                }
+            }
+            Text(
+                buildString {
+                    append(day)
+                    if (client != null) append(" · ${uk.co.jwgardenservices.crm.domain.money(amount)}")
+                    if (job != null) append(" · closes the job booked that day")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("What was done") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (client == null) {
+                Text(
+                    "That client isn't on this phone yet — pull to refresh, then try again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Button(
+                enabled = !action.done && !saving && client != null && hours > 0,
+                onClick = {
+                    val c = client ?: return@Button
+                    saving = true
+                    scope.launch {
+                        runCatching {
+                            viewModel.saveVisit(
+                                uk.co.jwgardenservices.crm.data.model.VisitDraft(
+                                    clientId = c.id,
+                                    visitDate = day,
+                                    hours = hours,
+                                    materialsCost = 0.0,
+                                    description = description.trim().ifEmpty { null },
+                                    amount = amount,
+                                    completesJobId = job?.id,
+                                ),
+                            )
+                        }.onSuccess {
+                            onDone()
+                            toast(context, "Logged")
+                        }.onFailure { toast(context, it.message ?: "Couldn't log it") }
+                        saving = false
+                    }
+                },
+            ) { Text(if (action.done) "Logged" else if (saving) "Saving…" else "Log it") }
         }
     }
 }

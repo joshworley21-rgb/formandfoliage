@@ -39,6 +39,7 @@ object ServiceLocator {
         SyncScheduler.enqueue(appContext)
         VoiceQueueScheduler.ensurePeriodic(appContext)
         ReminderWorker.schedule(appContext)
+        uk.co.jwgardenservices.crm.voice.TeamWorker.schedule(appContext)
         uk.co.jwgardenservices.crm.data.prices.PriceListScheduler.ensureMonthly(appContext)
     }
 

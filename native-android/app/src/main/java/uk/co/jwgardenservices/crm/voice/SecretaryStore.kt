@@ -90,8 +90,6 @@ object SecretaryStore {
     @Serializable
     private data class SocialBatch(val posts: List<SocialPost> = emptyList())
 
-    @Serializable
-    private data class ChatLog(val messages: List<ChatMessage> = emptyList())
 
     private fun userId(): String? = SupabaseProvider.client.auth.currentUserOrNull()?.id
 
@@ -124,9 +122,6 @@ object SecretaryStore {
                         json.decodeFromJsonElement(QuoteFollowup.serializer(), row.payload)
                     KIND_CALL -> calls[row.refId] =
                         json.decodeFromJsonElement(MissedCallNote.serializer(), row.payload)
-                    KIND_CHAT -> SecretaryChat.restore(
-                        json.decodeFromJsonElement(ChatLog.serializer(), row.payload).messages,
-                    )
                 }
             }.onFailure { Log.w(TAG, "skipped a ${row.kind} row: ${it.message}") }
         }
@@ -139,7 +134,7 @@ object SecretaryStore {
         loadedFor = null
         InboxDrafts.clear()
         SocialDrafts.clear()
-        SecretaryChat.clearMemory()
+        TeamStore.clear()
         Mailbox.clear()
         _quoteFollowups.value = emptyMap()
         _missedCalls.value = emptyMap()
@@ -159,13 +154,6 @@ object SecretaryStore {
             put("posts", json.encodeToJsonElement(ListSerializer(SocialPost.serializer()), posts))
         },
         debounce,
-    )
-
-    fun saveChat(messages: List<ChatMessage>) = save(
-        KIND_CHAT,
-        "main",
-        json.encodeToJsonElement(ChatLog.serializer(), ChatLog(messages.takeLast(40))).jsonObject,
-        debounce = true,
     )
 
     fun recordQuoteFollowup(quoteId: String, action: String) {

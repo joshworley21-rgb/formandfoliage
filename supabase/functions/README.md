@@ -25,6 +25,7 @@ the phone talks to Supabase directly, and nothing needs a web server.
 | `social-posts`       | new — Secretary's social desk: posts from recent jobs            | signed-in user                                            |
 | `secretary-chat`     | new — the Secretary chat button, linked to all of the above      | signed-in user                                            |
 | `mailbox`            | new — email inbox over IMAP: sync, sort into folders, drafts     | signed-in user                                            |
+| `team`               | new — Team tab: helper threads, Team room, the team's updates    | signed-in user                                            |
 
 `public-quote` is how the customer's accept page reaches a quote: the `quotes`
 table has no anon policy, so this function is the only way in and it returns
@@ -252,3 +253,19 @@ The earlier Microsoft Graph version (`outlook`, `outlook-callback`) is gone:
 Graph only reaches mailboxes Microsoft hosts. If those functions were deployed,
 they can be deleted from the Supabase dashboard, along with the
 `OUTLOOK_CLIENT_ID` and `OUTLOOK_CLIENT_SECRET` secrets.
+
+## Team
+
+`team` runs the Team tab: a chat thread for each helper (Ivy: Office, Rowan:
+Sales, Fern: Social, Basil: Books, Sage: Rota & jobs) and a Team room. Threads
+are stored in `team_messages`. Every helper uses the same brain
+(`_shared/chat.ts`, also behind `secretary-chat`), so any thread can look things
+up, draft replies and nudges, or prepare work to log; the persona only decides
+what they think about first.
+
+`check` is the team's own initiative (`_shared/team.ts`), called by the phone's
+background check about every 30 minutes and when the Team tab opens: Ivy
+fetches email and posts about new enquiries, emails needing a reply and missed
+calls, with drafts; Rowan, Basil and Sage post once a day; Fern once a week.
+Dedupe keys and `team_announced` stop anything being posted twice. Nothing is
+sent: every draft is a card the owner taps.

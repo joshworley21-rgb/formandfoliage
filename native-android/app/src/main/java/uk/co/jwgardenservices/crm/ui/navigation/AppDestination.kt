@@ -4,6 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -17,9 +18,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
  * The app opens on Home, the first tab. Secretary is the next one along.
  * The bar then keeps the owner's working day: the round, the calendar, clients
  * and billing (invoices and visits, as tabs). Business (running costs,
- * profit, the coach) sits behind More with Work in (enquiries and quotes). The Secretary tab
- * holds the assistant (chat and talk) with Inbox, Chase and Social; the
- * floating chat button opens the linked Secretary chat from any screen. Staff keep their shorter bar (Schedule +
+ * profit, the coach) sits behind More with Work in (enquiries and quotes). The Team tab
+ * (route "assistant") holds a chat thread per helper, with their desks and
+ * the voice call. Staff keep their shorter bar (Schedule +
  * Clients).
  */
 enum class AppDestination(
@@ -29,7 +30,7 @@ enum class AppDestination(
     val primary: Boolean,
 ) {
     Dashboard("dashboard", "Home", Icons.Outlined.Dashboard, true),
-    Secretary("assistant", "Secretary", Icons.Outlined.AutoAwesome, true),
+    Secretary("assistant", "Team", Icons.Outlined.Forum, true),
     Schedule("schedule", "Rota", Icons.Outlined.CalendarMonth, true),
     Clients("clients", "Clients", Icons.Outlined.People, true),
     Invoices("invoices", "Billing", Icons.AutoMirrored.Outlined.ReceiptLong, true),
