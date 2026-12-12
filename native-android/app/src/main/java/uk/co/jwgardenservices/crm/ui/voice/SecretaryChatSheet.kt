@@ -353,6 +353,14 @@ private fun ActionCard(
             action.posts.forEach { post -> SocialCard(post = post, onOpenSocial = { onOpen("social") }) }
             return
         }
+        "sort_emails" -> {
+            SortEmailsButton(label = action.label ?: "Sort emails into folders", done = action.done, onDone = onDone)
+            return
+        }
+        "email_reply" -> {
+            EmailReplyCard(action = action, onDone = onDone, onOpen = onOpen)
+            return
+        }
     }
 
     val context = LocalContext.current
@@ -422,6 +430,9 @@ private fun ActionCard(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+            }
+            action.contact?.message?.takeIf { action.type == "enquiry_reply" && it.isNotBlank() }?.let { message ->
+                OriginalMessage(label = "What ${action.contact?.name?.ifBlank { null } ?: "they"} wrote", text = message)
             }
             action.draft?.takeIf { action.type == "enquiry_reply" }?.let { draft ->
                 val tags = listOfNotNull(
@@ -515,6 +526,123 @@ private fun SocialCard(post: SocialPost, onOpenSocial: () -> Unit) {
                 }) { Text("Add photo & share") }
                 TextButton(onClick = { copyText(context, post.fullText()) }) { Text("Copy") }
                 TextButton(onClick = onOpenSocial) { Text("Edit") }
+            }
+        }
+    }
+}
+
+/** The message being answered, collapsed to a few lines until tapped. */
+@Composable
+private fun OriginalMessage(label: String, text: String) {
+    var expanded by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(JwTokens.smallRadius),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        onClick = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = if (expanded) Int.MAX_VALUE else 4,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            if (!expanded && text.length > 200) {
+                Text("Tap to read it all", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SortEmailsButton(label: String, done: Boolean, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var working by remember { mutableStateOf(false) }
+    Button(
+        enabled = !done && !working,
+        onClick = {
+            working = true
+            scope.launch {
+                uk.co.jwgardenservices.crm.voice.Mailbox.sortAll()
+                    .onSuccess {
+                        toast(context, it)
+                        onDone()
+                    }
+                    .onFailure { toast(context, it.message ?: "Couldn't sort") }
+                working = false
+            }
+        },
+    ) {
+        if (working) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(if (done) "Sorted" else label)
+    }
+}
+
+@Composable
+private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var body by remember(action.emailId) { mutableStateOf(action.body.orEmpty()) }
+    var link by remember(action.emailId) { mutableStateOf<String?>(null) }
+    Surface(
+        shape = RoundedCornerShape(JwTokens.cardRadius),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Reply to ${action.name ?: "email"}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (action.done) {
+                    Icon(Icons.Outlined.CheckCircle, "Saved", tint = JwTheme.colors.positive, modifier = Modifier.size(18.dp))
+                }
+            }
+            action.subject?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+            action.original?.takeIf { it.isNotBlank() }?.let { OriginalMessage(label = "Their email", text = it) }
+            OutlinedTextField(
+                value = body,
+                onValueChange = { body = it },
+                minLines = 3,
+                maxLines = 10,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    enabled = body.isNotBlank(),
+                    onClick = {
+                        val id = action.emailId ?: return@Button
+                        scope.launch {
+                            uk.co.jwgardenservices.crm.voice.Mailbox.saveDraft(id, body)
+                                .onSuccess {
+                                    link = it
+                                    onDone()
+                                    toast(context, "Saved in Outlook Drafts")
+                                }
+                                .onFailure { toast(context, it.message ?: "Couldn't save the draft") }
+                        }
+                    },
+                ) { Text("Save to Outlook drafts") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { copyText(context, body) }) { Text("Copy") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                link?.let { url ->
+                    TextButton(onClick = {
+                        launchIntent(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)), "No browser found")
+                    }) { Text("Open in Outlook") }
+                }
+                TextButton(onClick = { onOpen("inbox") }) { Text("Open Inbox") }
             }
         }
     }

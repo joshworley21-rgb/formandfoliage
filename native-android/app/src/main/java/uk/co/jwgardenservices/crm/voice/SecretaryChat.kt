@@ -22,7 +22,13 @@ import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
 import java.util.concurrent.TimeUnit
 
 @Serializable
-data class ChatContact(val name: String = "", val email: String? = null, val phone: String? = null)
+data class ChatContact(
+    val name: String = "",
+    val email: String? = null,
+    val phone: String? = null,
+    /** What they wrote, shown above the drafted reply. */
+    val message: String = "",
+)
 
 /**
  * Something Secretary prepared in the chat, shown as a card under its message.
@@ -47,6 +53,9 @@ data class ChatAction(
     // text_back
     val callKey: String? = null,
     val who: String? = null,
+    // email_reply (an Outlook email)
+    val emailId: String? = null,
+    val original: String? = null,
     // social_posts
     val platform: String? = null,
     val posts: List<SocialPost> = emptyList(),
