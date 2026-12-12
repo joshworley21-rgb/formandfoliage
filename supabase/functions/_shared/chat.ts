@@ -711,7 +711,6 @@ export async function runTool(
 type ToolCall = { id: string; function: { name: string; arguments: string } };
 type AssistantMessage = { role: "assistant"; content: string | null; tool_calls?: ToolCall[] };
 
-
 /**
  * One turn of conversation with a helper. [history] ends with the owner's
  * message. Returns the reply, the cards it prepared, and which helper spoke
