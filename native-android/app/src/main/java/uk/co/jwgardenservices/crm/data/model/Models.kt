@@ -32,6 +32,8 @@ data class Client(
     @SerialName("fixed_price") val fixedPrice: Double = 0.0,
     val active: Boolean = true,
     @SerialName("payment_reminders") val paymentReminders: Boolean = false,
+    /** How messages greet them ("Louisa and George"); null = worked out from [name]. */
+    @SerialName("greeting_name") val greetingName: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
 )
@@ -54,6 +56,8 @@ data class Visit(
     val billed: Boolean = false,
     @SerialName("invoice_id") val invoiceId: String? = null,
     val missed: Boolean = false,
+    /** A photo of the receipt for the materials, in storage. */
+    @SerialName("receipt_path") val receiptPath: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
 )
@@ -121,6 +125,10 @@ data class RunningCost(
     val amount: Double = 0.0,
     val frequency: String = "monthly",
     val notes: String? = null,
+    /** The day a one-off expense was paid; null for recurring costs. */
+    @SerialName("spent_on") val spentOn: String? = null,
+    /** A photo of the receipt, in storage. */
+    @SerialName("receipt_path") val receiptPath: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
 )
@@ -132,6 +140,8 @@ data class RunningCostDraft(
     val amount: Double,
     val frequency: String,
     val notes: String? = null,
+    val spentOn: String? = null,
+    val receiptPath: String? = null,
 )
 
 @Serializable
@@ -197,6 +207,7 @@ data class ClientDraft(
     val hourlyRate: Double = 0.0,
     val fixedPrice: Double = 0.0,
     val paymentReminders: Boolean = false,
+    val greetingName: String? = null,
 )
 
 /** The writable part of a visit, as the visit editor collects it. */
@@ -214,6 +225,8 @@ data class VisitDraft(
     val completesJobId: String? = null,
     /** What that job becomes: a missed visit closes it as missed. */
     val jobOutcome: String = "done",
+    /** Null keeps any receipt already on the visit; blank removes it. */
+    val receiptPath: String? = null,
 )
 
 /** The writable part of one scheduled job. */
@@ -245,7 +258,19 @@ data class NewInvoiceInput(
     val retainerAmount: Double = 0.0,
     val notes: String? = null,
     val dueDate: String? = null,
-    val dueInDays: Int = 14,
+    /** Null: taken from the payment terms in Settings ("within 7 days"), else 14. */
+    val dueInDays: Int? = null,
+    /** Typed lines not tied to a visit: a one-off job. */
+    val lines: List<OneOffLine> = emptyList(),
+)
+
+/** One typed line on a one-off invoice: "Fence panels fitted", 6 x £45. */
+data class OneOffLine(
+    val description: String,
+    val quantity: Double,
+    val unitPrice: Double,
+    /** The day the work was done (yyyy-MM-dd); null prints the issue date. */
+    val date: String? = null,
 )
 
 @Serializable
@@ -387,6 +412,13 @@ data class SeriesEditInput(
     val frequency: Frequency?,
     val durationMinutes: Int,
     val notes: String?,
+    /**
+     * Move the whole run to this day of the week, each visit keeping its own
+     * time, length and notes (the other fields are then not applied).
+     */
+    val weekday: java.time.DayOfWeek? = null,
+    /** With [weekday]: also set every visit's time, length and notes from this input. */
+    val alsoRetime: Boolean = false,
 )
 
 @Serializable

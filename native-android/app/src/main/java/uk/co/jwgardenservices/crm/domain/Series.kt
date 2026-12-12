@@ -116,6 +116,30 @@ fun retimedVisits(
 }
 
 /**
+ * The whole run moved to another day of the week: every remaining visit
+ * shifts by the same number of days (so the spacing stays), each keeping its
+ * own time. The shift is the nearest way to [weekday] from the first
+ * remaining visit, a week later if that would land before [today].
+ */
+fun shiftedToWeekday(
+    visits: List<SeriesJob>,
+    weekday: java.time.DayOfWeek,
+    today: LocalDate,
+    zone: ZoneId = ZoneId.systemDefault(),
+): List<RetimedVisit> {
+    if (visits.isEmpty()) return emptyList()
+    val first = localDateOf(visits.first().startsAt, zone)
+    var shift = (weekday.value - first.dayOfWeek.value).toLong()
+    if (shift > 3) shift -= 7
+    if (shift < -3) shift += 7
+    if (first.plusDays(shift).isBefore(today)) shift += 7
+    return visits.map { visit ->
+        val local = visit.startsAt.atZone(zone)
+        RetimedVisit(visit.id, local.plusDays(shift).toInstant())
+    }
+}
+
+/**
  * When the next `count` visits should fall, carrying on past the end of the run.
  *
  * Measured from the last visit in the series whatever its state: a run that has

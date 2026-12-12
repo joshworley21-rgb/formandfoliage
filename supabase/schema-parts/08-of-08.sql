@@ -113,6 +113,32 @@ ALTER TABLE public.settings
 ALTER TABLE public.settings
   ADD COLUMN IF NOT EXISTS labour_rate numeric(10,2) NOT NULL DEFAULT 0;
 
+-- ---------- 20261130120000_client_greeting_name.sql ----------
+
+-- The name a client is greeted by in messages ("Hi Louisa and George"),
+-- shown and editable on the client's details. Null means "work it out from
+-- the client's name" (first names), which is what the app does by default;
+-- it is only stored once the owner changes it.
+ALTER TABLE public.clients
+  ADD COLUMN IF NOT EXISTS greeting_name text;
+
+-- ---------- 20261201090000_one_off_costs.sql ----------
+
+-- One-off business expenses (a new mower, a trailer repair) alongside the
+-- recurring running costs. A one-off row has frequency 'one_off' and the day
+-- it was bought in spent_on, so it counts once, in the tax year it was spent.
+-- Recurring rows leave spent_on empty, as before.
+ALTER TABLE public.running_costs
+  ADD COLUMN IF NOT EXISTS spent_on date;
+
+-- ---------- 20261202090000_receipt_photos.sql ----------
+
+-- A photo of the receipt for a running/one-off cost, or for a visit's
+-- materials. The file lives in the job-photos bucket under
+-- <owner>/receipts/, which the existing storage policy already covers.
+ALTER TABLE public.running_costs ADD COLUMN IF NOT EXISTS receipt_path text;
+ALTER TABLE public.visits ADD COLUMN IF NOT EXISTS receipt_path text;
+
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;
 CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
   version text PRIMARY KEY,
@@ -130,5 +156,11 @@ INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261125170000', 'business_knowledge') ON CONFLICT (version) DO NOTHING;
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261125180000', 'labour_rate') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261130120000', 'client_greeting_name') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261201090000', 'one_off_costs') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261202090000', 'receipt_photos') ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

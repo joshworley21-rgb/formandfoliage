@@ -58,12 +58,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import uk.co.jwgardenservices.crm.MainActivity
 import uk.co.jwgardenservices.crm.R
 import uk.co.jwgardenservices.crm.core.CrashLog
+import uk.co.jwgardenservices.crm.BuildConfig
 import uk.co.jwgardenservices.crm.data.remote.SupabaseProvider
 import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
 import uk.co.jwgardenservices.crm.data.repository.invoiceItems
 import uk.co.jwgardenservices.crm.data.repository.sendInvoice
+import uk.co.jwgardenservices.crm.data.repository.markInvoiceSent
 import uk.co.jwgardenservices.crm.data.model.Client
 import uk.co.jwgardenservices.crm.domain.money
+import uk.co.jwgardenservices.crm.domain.monthlyRunningCosts
 import uk.co.jwgardenservices.crm.ui.common.Messaging
 import uk.co.jwgardenservices.crm.ui.invoices.InvoicePdf
 import uk.co.jwgardenservices.crm.ui.invoices.PdfSharing
@@ -103,7 +106,8 @@ class AssistantService : Service() {
     /** Writes spoken commands into the same Room cache the screens use. */
     private val actions by lazy {
         VoiceActionRunner(
-            sendInvoice = { invoiceId, message -> sendInvoiceByVoice(invoiceId, message) },
+            // Email by voice goes through the app's Send screen, to check first.
+            sendInvoice = { invoiceId, message -> reviewInvoiceSend(invoiceId, message) },
             shareWhatsApp = { invoiceId, message ->
                 shareInvoiceWhatsAppByVoice(invoiceId, message)
             },
@@ -115,6 +119,15 @@ class AssistantService : Service() {
     val speaking: StateFlow<Boolean> = _speaking.asStateFlow()
 
     /** True while a heard sentence is being classified and acted on. */
+    private val _thinkingStatus = MutableStateFlow("Thinking…")
+
+    /** What the assistant is doing while it thinks, for the call screen. */
+    val thinkingStatus: StateFlow<String> = _thinkingStatus.asStateFlow()
+
+    /** True once the real reply for the current turn has started speaking. */
+    @Volatile
+    private var replyStarted = false
+
     private val _thinking = MutableStateFlow(false)
     val thinking: StateFlow<Boolean> = _thinking.asStateFlow()
 
@@ -126,6 +139,40 @@ class AssistantService : Service() {
 
     /** The last real command, replayed by "same again" / "the usual". */
     private var lastCommand: String? = null
+
+    /** The last turn, for "no, I meant…": what was heard, how it was taken, and whether it changed anything. */
+    private var lastTurnHeard: String? = null
+    private var lastTurnUnderstood = "no command"
+    private var lastTurnChanged = false
+    private var awaitingCorrection = false
+
+    /** A sentence that only looked like "who owes me"; waiting for which it meant. */
+    private var pendingInvoiceChoice: String? = null
+
+    /** A misheard name to offer as a nickname at the end of the next reply ("enjoys" → Louisa and George). */
+    private var aliasOffer: Pair<String, String>? = null
+
+    /** The offer made and waiting for a yes. */
+    private var pendingAlias: Pair<String, String>? = null
+
+    /** Misunderstandings in a row, so the third "sorry?" is not the same as the first. */
+    private var missesInARow = 0
+
+    private suspend fun knownClientNames(): List<String> = runCatching {
+        withTimeoutOrNull(300) { ServiceLocator.crmRepository.observeClients().first().map { it.name } }
+    }.getOrNull().orEmpty()
+
+    /** The last full question, so "and tomorrow?" can lean on it. */
+    private var lastQuestion: String? = null
+    private var lastQuestionAt = 0L
+
+    /** When the owner last talked over a reply, for "stop" / "go on" just after. */
+    @Volatile
+    private var lastBargeAt = 0L
+
+    /** One goodbye nudge per call at most, and the one awaiting yes or no. */
+    private var nudgedThisCall = false
+    private var pendingNudge: GoodbyeNudge.Nudge? = null
 
     /** True while a call is connected (mic on, or just paused between tabs). */
     private val _callActive = MutableStateFlow(false)
@@ -157,7 +204,6 @@ class AssistantService : Service() {
     private var callWakeLock: PowerManager.WakeLock? = null
     private var cloudConversation = true
     private var localThinking = true
-    private var toolRouterOn = false
     private var drivingMode = false
     private var manualDrivingMode = false
     private var autoDrivingMode = true
@@ -181,6 +227,10 @@ class AssistantService : Service() {
     /** True while the battery is under 15% and unplugged: cloud features off. */
     @Volatile
     private var lowBattery = false
+
+    /** When anything was last said or typed on a call; see [IDLE_CALL_END_MS]. */
+    @Volatile
+    private var lastWordsAt = 0L
 
     /** Suppress the automatic mic reopening while a sign-off ends the call. */
     @Volatile
@@ -253,8 +303,8 @@ class AssistantService : Service() {
         super.onCreate()
         speech = SpeechEngine.get(this)
         speech.onBackchannel = {
-            // Wired-headset only, decided in the recogniser; never over a
-            // loudspeaker or a car kit.
+            // Only on an echo-protected route (wired, Bluetooth headset or
+            // echo cancelling), decided in the recogniser.
             if (_callActive.value && !_speaking.value && !_muted.value) {
                 scope.launch {
                     runCatching { speaker.speakBackchannel(voice.speakerId, speed) }
@@ -273,7 +323,10 @@ class AssistantService : Service() {
             CrashLog.note(this, TAG, "barge-in; stopping playback")
             // Only a real interruption of the voice counts — a barge while
             // the line is merely open is normal turn-taking.
-            if (_speaking.value) AssistantMemory.wasInterrupted = true
+            if (_speaking.value) {
+                AssistantMemory.wasInterrupted = true
+                lastBargeAt = android.os.SystemClock.elapsedRealtime()
+            }
             speaker.stopPlayback()
             cloudVoice?.stop()
         }
@@ -357,12 +410,8 @@ class AssistantService : Service() {
                 .collect { localThinking = it }
         }
         scope.launch {
-            AssistantPreferences.localModelFlow(this@AssistantService)
-                .collect { LocalLlm.preferred = it }
-        }
-        scope.launch {
-            AssistantPreferences.toolRouterFlow(this@AssistantService)
-                .collect { toolRouterOn = it }
+            AssistantPreferences.confirmChangesFlow(this@AssistantService)
+                .collect { actions.confirmChanges = it }
         }
         scope.launch {
             AssistantPreferences.drivingModeFlow(this@AssistantService).collect {
@@ -427,10 +476,13 @@ class AssistantService : Service() {
      * serve the bound screen (after the user pressed End) does neither.
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A typed message keeping the service alive is not a call.
+        if (intent?.action == ACTION_CHAT_KEEPALIVE) return START_NOT_STICKY
         // Returning to the tab starts the service again but is not a new call:
         // only a call that was not already connected gets the pickup greeting.
         val fresh = !_callActive.value
         CrashLog.note(this, TAG, if (fresh) "call starting" else "call resuming")
+        CrashLog.note(this, TAG, "build ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
         if (fresh) {
             heardInCall = false
             // The summary card is about this call only.
@@ -515,13 +567,28 @@ class AssistantService : Service() {
      * fails the process aborts and no crash report can be written, so the
      * only defence is not to attempt it on a tight phone.
      */
+    /**
+     * The system is asking for memory back. Let go of the optional models in
+     * order, never the live recogniser or the voice, so the call carries on
+     * instead of the whole app being killed.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val shed = MemoryBudget.shedFor(level)
+        if (shed == MemoryBudget.Shed.Nothing || !_callActive.value) return
+        CrashLog.note(this, TAG, "trim memory level=$level: shedding $shed")
+        speech.dropSecondLook()
+        if (shed == MemoryBudget.Shed.LocalModels) LocalLlm.release()
+    }
+
     private fun applyMemoryGuard() {
         val manager = getSystemService(ActivityManager::class.java)
         val info = ActivityManager.MemoryInfo().also { manager?.getMemoryInfo(it) }
         val availMb = info.availMem / (1024L * 1024L)
         val lowRam = manager?.isLowRamDevice == true
         val preferred = selectedEngine
-        val moonshineInstalled = MoonshineDownloader.isInstalled(this)
+        val offlineInstalled = ParakeetDownloader.isInstalled(this) ||
+            WhisperDownloader.isInstalled(this) || WhisperCppDownloader.isInstalled(this)
         val nemotronInstalled = NemotronDownloader.isInstalled(this)
         val nemotronFailures = NemotronDownloader.loadFailures(this)
         val tight = lowRam || info.lowMemory || availMb < NEMOTRON_MIN_FREE_MB
@@ -529,14 +596,14 @@ class AssistantService : Service() {
         // survive a reboot with plenty of RAM free.
         val retired = preferred == AsrEngine.Nemotron && nemotronFailures >= 2
         val memoryTight = preferred == AsrEngine.Nemotron && tight && nemotronInstalled
-        val effective = if (retired || memoryTight) AsrEngine.Moonshine else preferred
+        val effective = if (retired || memoryTight) AsrEngine.Offline else preferred
         speech.engineOverride = effective.takeIf { it != preferred }
         CrashLog.note(
             this,
             TAG,
             "init: sdk=${Build.VERSION.SDK_INT} avail=${availMb}MB lowRam=$lowRam " +
                 "lowMemory=${info.lowMemory} engine=$preferred→$effective " +
-                "(moonshine=$moonshineInstalled nemotron=$nemotronInstalled " +
+                "(offline=$offlineInstalled nemotron=$nemotronInstalled " +
                 "nemotronFailures=$nemotronFailures)",
         )
         if (retired) {
@@ -566,6 +633,14 @@ class AssistantService : Service() {
         speed: Float,
         preferredGreeting: String = VoiceLines.pickup(),
     ) {
+        nudgedThisCall = false
+        pendingNudge = null
+        missesInARow = 0
+        TtsProsody.saysQuid = false
+        lastTurnHeard = null
+        lastTurnChanged = false
+        awaitingCorrection = false
+        pendingInvoiceChoice = null
         if (!_callActive.value) {
             ringback.stop()
             _dialling.value = false
@@ -581,9 +656,17 @@ class AssistantService : Service() {
             AssistantPreferences.pickupFlow(this@AssistantService).first()
         }.getOrDefault(pickupGreeting)
         if (wantsGreeting && _callActive.value) {
-            // A person answers the phone with a hello, not a diary read-out.
-            // The schedule is still one question away ("what's on today?").
-            val greeting = preferredGreeting
+            // The day's first call: hello plus today's picture in one breath
+            // ("Morning Josh. You've got Simon first at nine…"). Later calls
+            // today: "Hi again", as a person would. The briefing is local and
+            // capped, so a slow read can never hold up the hello.
+            val earlier = runCatching { AssistantMemory.callsToday(this@AssistantService) }.getOrDefault(0)
+            val greeting = when {
+                earlier >= 1 -> VoiceLines.pickupAgain()
+                else -> withTimeoutOrNull(1_500) {
+                    CallBriefing().line()
+                }?.let { VoiceLines.briefingGreeting(it) } ?: preferredGreeting
+            }
             runCatching { AssistantMemory.noteCall(this@AssistantService) }
             AssistantMemory.lastSpokenReply = greeting
             CrashLog.note(this, TAG, "pickup greeting: $greeting")
@@ -643,9 +726,7 @@ class AssistantService : Service() {
             if (localThinking && LocalLlm.isInstalled(this@AssistantService)) {
                 LocalLlm.warm(this@AssistantService)
             }
-            if (toolRouterOn && LocalLlm.isInstalled(this@AssistantService, LlmModel.Router)) {
-                LocalLlm.warmRouter(this@AssistantService)
-            }
+            runCatching { speech.warmFinalPass() }
         }
     }
 
@@ -660,14 +741,24 @@ class AssistantService : Service() {
         silencePrompts = 0
         micHeardAnything = false
         hearHintGiven = false
+        lastWordsAt = SystemClock.elapsedRealtime()
         silenceJob = scope.launch {
             while (_callActive.value) {
                 delay(1_000)
                 if (!_callActive.value) break
                 val now = SystemClock.elapsedRealtime()
+                // A call left open (in a pocket, muted, or picking up only wind and
+                // engine noise) holds the mic and a wake lock: end it after a long
+                // spell with no words, whatever the sound level.
+                if (now - lastWordsAt > IDLE_CALL_END_MS && !_speaking.value && !_thinking.value) {
+                    CrashLog.note(this@AssistantService, TAG, "no words for ${IDLE_CALL_END_MS / 60_000} min; ending the call")
+                    if (!_muted.value) say("I'll hang up to save your battery. Call me back any time.")
+                    endCall()
+                    break
+                }
                 val pending = actions.wrapUpActive() || actions.sendPending() ||
                     actions.chasePending() || actions.clarificationPending() ||
-                    actions.readAllPending()
+                    actions.readAllPending() || actions.confirmPending()
                 if (_speaking.value || _thinking.value || _dialling.value || pending ||
                     !speech.isListening()
                 ) {
@@ -676,7 +767,9 @@ class AssistantService : Service() {
                 }
                 val state = speech.state.value
                 if (state.level > 0.06f || state.partial.isNotBlank()) {
-                    if (state.level > 0.08f) micHeardAnything = true
+                    // Words recognised prove the mic works, however quiet it
+                    // reads: a car kit's mic stays low even while it hears fine.
+                    if (state.level > 0.08f || state.partial.isNotBlank()) micHeardAnything = true
                     // A voice, a cough, anything: the clock is theirs again.
                     lastHeardAt = now
                     silencePrompts = 0
@@ -700,11 +793,24 @@ class AssistantService : Service() {
                     continue
                 }
                 if (!micHeardAnything) continue
+                // Typing in the chat during a call is not silence.
+                if (now - lastTypedAt < TYPED_QUIET_MS) {
+                    lastHeardAt = now
+                    continue
+                }
                 if (now - lastHeardAt < SILENCE_PROMPT_MS) continue
                 if (silencePrompts >= SILENCE_PROMPTS.size) continue
                 val wasListening = speech.isListening()
                 if (wasListening) speech.pauseForSpeech()
-                say(SILENCE_PROMPTS[silencePrompts % SILENCE_PROMPTS.size])
+                // After a question about something, a person names it:
+                // "Still thinking about Thursday?".
+                val asked = AssistantMemory.lastSpokenReply?.trim()
+                val topic = if (silencePrompts == 0 && asked?.endsWith("?") == true) {
+                    VoiceLines.caughtWord(asked, knownClientNames())
+                } else {
+                    null
+                }
+                say(topic?.let { VoiceLines.stillThinking(it) } ?: SILENCE_PROMPTS[silencePrompts % SILENCE_PROMPTS.size])
                 silencePrompts++
                 if (wasListening) speech.resumeAfterSpeech()
                 lastHeardAt = SystemClock.elapsedRealtime()
@@ -889,7 +995,10 @@ class AssistantService : Service() {
     }
 
     private suspend fun say(text: String) {
-        if (!_callActive.value) return
+        if (!_callActive.value) {
+            if (chatTurn) chatReply(text)
+            return
+        }
         // Wait for a filler that has already started: the online voice does
         // not share Kokoro's audio lock, so it could otherwise talk over it.
         thinkingMask?.cancelAndJoin()
@@ -908,7 +1017,7 @@ class AssistantService : Service() {
         // pause when it arrives.
         speech.captureInterjections = actions.wrapUpActive() || actions.sendPending() ||
             actions.chasePending() || actions.clarificationPending() ||
-            actions.readAllPending() || actions.hasPending()
+            actions.readAllPending() || actions.confirmPending() || actions.hasPending()
         speech.fastPath = speech.captureInterjections
         // The next utterance answers "Which client?" — let the corrector be
         // more forgiving about a narrowband misheard name.
@@ -926,6 +1035,7 @@ class AssistantService : Service() {
             val spokenOnline = onlineVoice && !lowBattery &&
                 runCatching { onlineSpeaker().speak(stripped, openAiVoice.id) }
                     .getOrDefault(false)
+            replyStarted = true
             CrashLog.note(this, TAG, "reply speech starting: ${stripped.take(80)}")
             if (!spokenOnline) {
                 val drivingPace = if (drivingMode) 0.94f else 1f
@@ -985,7 +1095,8 @@ class AssistantService : Service() {
      * caller keeps running; the clip is queued on the voice lock, so the real
      * answer follows it without overlapping.
      */
-    private fun startThinkingMask() {
+    private fun startThinkingMask(heard: String = "") {
+        val topic = VoiceLines.fillerTopic(heard)
         thinkingMask?.cancel()
         thinkingMask = scope.launch {
             // A local answer under this threshold should start immediately;
@@ -1004,7 +1115,9 @@ class AssistantService : Service() {
                 // could render to nothing while Phonon still reported samples.
                 val fillerFocus = requestAudioFocus()
                 try {
-                    runCatching { speaker.speakFiller(voice.speakerId, speed) }
+                    // What it is doing ("Let me look at the diary…"), then
+                    // just keeping the line warm if it is still going.
+                    runCatching { speaker.speakFiller(voice.speakerId, speed, VoiceLines.filler(topic, rounds)) }
                 } finally {
                     if (fillerFocus) abandonAudioFocus()
                     releaseMicAfterSpeech()
@@ -1030,14 +1143,24 @@ class AssistantService : Service() {
      * A reply that already ends in a question needs no prompt, and help or
      * small talk is left alone so it does not feel like a script.
      */
-    private suspend fun sayAnswer(text: String, ending: ReplyEnding = ReplyEnding.None) {
+    private suspend fun sayAnswer(rawText: String, ending: ReplyEnding = ReplyEnding.None) {
+        // Use the owner's own name for the client ("Simon", not "Simon Price").
+        val text = lastCommand?.let { heard ->
+            runCatching { VoiceLines.mirrorNames(rawText, heard, knownClientNames()) }.getOrNull()
+        } ?: rawText
         // The answer is ready: stop any pending filler before the short
         // listening beat, so a fast turn never says "let me check" after it
         // has already answered.
+        // Let a filler already being said finish its line (a person does not
+        // stop mid-word), but start no new one; only a long clip is cut.
         thinkingMask?.let { mask ->
             if (mask.isActive) {
-                mask.cancel()
-                speaker.stopPlayback()
+                _thinking.value = false
+                val finished = withTimeoutOrNull(FILLER_FINISH_MS) { mask.join() } != null
+                if (!finished) {
+                    mask.cancel()
+                    speaker.stopPlayback()
+                }
             }
         }
         thinkingMask = null
@@ -1045,9 +1168,15 @@ class AssistantService : Service() {
         if (!speech.fastPath) delay(180)
         val lead = correctionLead
         correctionLead = null
-        val clean = text.trim().let { if (lead != null) "$lead$it" else it }
+        // After a correction that fixed a client's name: offer to remember what was heard.
+        val offer = aliasOffer?.takeIf { !text.trim().endsWith("?") }
+        aliasOffer = null
+        if (offer != null) pendingAlias = offer
+        val clean = text.trim().let { if (lead != null) "$lead$it" else it }.let {
+            if (offer != null) "$it By the way, shall I remember that \"${offer.first}\" means ${offer.second}?" else it
+        }
         val human = humanise(clean)
-        val wantsCheckIn = ending == ReplyEnding.TaskComplete &&
+        val wantsCheckIn = offer == null && ending == ReplyEnding.TaskComplete &&
             askFollowUp &&
             !drivingMode &&
             personaLength == PersonaLength.Normal &&
@@ -1082,17 +1211,15 @@ class AssistantService : Service() {
         ) {
             return text
         }
-        if (!VoiceLines.chance(7)) return text
-        val opener = VoiceLines.pick(
-            "Right — ",
-            "Okay, so — ",
-            "So — ",
-            "Ah, right — ",
-            "Right then — ",
-            "Mm, right — ",
-            "Right, so — ",
-        )
-        return (marker?.toString() ?: "") + opener + body
+        // About one plain answer in four opens conversationally; more and it
+        // becomes a tic. Now and then the owner's name goes on the end.
+        if (!VoiceLines.chance(4)) return text
+        val named = if (VoiceLines.chance(5) && body.endsWith(".")) {
+            body.dropLast(1) + ", ${VoiceLines.OWNER_NAME}."
+        } else {
+            body
+        }
+        return (marker?.toString() ?: "") + VoiceLines.opener() + named
     }
 
     private fun onlineSpeaker(): CloudVoice =
@@ -1144,42 +1271,52 @@ class AssistantService : Service() {
     }
 
     /**
-     * The "send it" half of a voice-raised draft: build the same PDF the
-     * Invoices screen shares, hand it to the email function, and report what
-     * happened. Every failure leaves the invoice in drafts.
+     * The "send it by email" half of a voice request. Nothing is emailed from
+     * the call itself: the app opens the invoice's Send screen with the
+     * message, so the owner reads it, changes it if need be, and taps Email.
+     * On screen it opens straight away; from a pocket it is a notification.
      */
-    private suspend fun sendInvoiceByVoice(invoiceId: String, message: String? = null): String =
-        runCatching {
-        withContext(Dispatchers.IO) { ServiceLocator.syncEngine.syncNow() }
+    private suspend fun reviewInvoiceSend(invoiceId: String, message: String? = null): String = runCatching {
         val repository = ServiceLocator.crmRepository
         val invoice = repository.observeInvoices().first().firstOrNull { it.id == invoiceId }
-            ?: return@runCatching "That draft isn't here any more."
-        if (invoice.id.startsWith("local-")) {
-            return@runCatching "That's an offline draft. Reconnect and sync it before sending."
-        }
+            ?: return@runCatching "That invoice isn't here any more."
         val client = repository.observeClients().first().firstOrNull { it.id == invoice.clientId }
             ?: return@runCatching "That invoice's client is missing."
-        val pdf = withContext(Dispatchers.IO) {
-            InvoicePdf.build(
+        val text = message?.takeIf { it.isNotBlank() } ?: usualInvoiceMessage(invoice, client)
+        val intent = Intent(this, uk.co.jwgardenservices.crm.MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(uk.co.jwgardenservices.crm.MainActivity.EXTRA_SEND_INVOICE, invoice.id)
+            .putExtra(uk.co.jwgardenservices.crm.MainActivity.EXTRA_SEND_MESSAGE, text)
+        val result = withContext(Dispatchers.Main) {
+            OpenFromCall.open(
                 this@AssistantService,
-                invoice,
-                client,
-                repository.invoiceItems(invoiceId),
-                repository.getSettings(),
+                intent,
+                "Check and send ${client.name}'s invoice",
+                "Tap to see the message with invoice ${invoice.number}, then tap Email to send it.",
+                SEND_INVOICE_NOTIFICATION_ID,
             )
         }
-        val base64 = withContext(Dispatchers.IO) {
-            Base64.encodeToString(pdf.readBytes(), Base64.NO_WRAP)
+        CrashLog.note(this@AssistantService, TAG, "invoice review: $result")
+        when (result) {
+            OpenFromCall.Result.Opened -> "It's on your screen — check the message and tap Email to send it."
+            OpenFromCall.Result.Notified -> VoiceLines.pick(
+                "It's ready to check — tap the notification, look over the message, and tap Email.",
+                "Done — there's a notification on your phone. Tap it, check the message, and tap Email to send.",
+            )
+            OpenFromCall.Result.Blocked -> "I can't put it on your screen while notifications are off for Secretary. " +
+                "It's in Invoices — tap Send there."
         }
-        val result = repository.sendInvoice(invoiceId, base64, message = message)
-        if (result.sent) {
-            // Sent money cannot be un-sent; the card row stays, undoless.
-            CallLedger.record("Invoice emailed to ${result.to ?: client.name}")
-            "Sent to ${result.to ?: client.name}."
-        } else {
-            result.reason ?: "Email isn't set up yet, so it's still in drafts."
-        }
-    }.getOrElse { "I couldn't send it: ${it.message ?: "unknown error"}." }
+    }.getOrElse { "I couldn't get that ready: ${it.message ?: "unknown error"}." }
+
+    /** "Hi [name] … my invoice for [months] … Thanks Josh.", as on the app's Send screen. */
+    private suspend fun usualInvoiceMessage(
+        invoice: uk.co.jwgardenservices.crm.data.model.Invoice,
+        client: uk.co.jwgardenservices.crm.data.model.Client,
+    ): String {
+        val dates = ServiceLocator.crmRepository.observeVisits().first().filter { it.invoiceId == invoice.id }
+            .mapNotNull { uk.co.jwgardenservices.crm.domain.parseDate(it.visitDate) }
+        return uk.co.jwgardenservices.crm.domain.InvoiceMessage.forClient(client, dates, VoiceLines.OWNER_NAME)
+    }
 
     /** Share the invoice PDF plus drafted message through WhatsApp. */
     private suspend fun shareInvoiceWhatsAppByVoice(
@@ -1200,14 +1337,35 @@ class AssistantService : Service() {
                 repository.getSettings(),
             )
         }
-        val text = message?.takeIf { it.isNotBlank() } ?: run {
-            "Hi ${client.name.substringBefore(' ')}, here's invoice ${invoice.number} " +
-                "for ${money(invoice.total)}. Thanks, ${VoiceLines.OWNER_NAME}."
+        val text = message?.takeIf { it.isNotBlank() } ?: usualInvoiceMessage(invoice, client)
+        // WhatsApp keeps the PDF but drops the text: copy it for the caption box.
+        val copied = withContext(Dispatchers.Main) {
+            uk.co.jwgardenservices.crm.ui.common.Clipboard.copy(this@AssistantService, "Invoice message", text)
         }
-        withContext(Dispatchers.Main) {
-            PdfSharing.shareViaWhatsApp(this@AssistantService, pdf, text)
+        // From a call the app is in the background, where Android silently
+        // refuses to open WhatsApp: a notification does it on one tap.
+        val result = withContext(Dispatchers.Main) {
+            OpenFromCall.open(
+                this@AssistantService,
+                PdfSharing.whatsAppIntent(this@AssistantService, pdf, text, client.phone),
+                "Send ${client.name}'s invoice on WhatsApp",
+                "Tap to open WhatsApp with invoice ${invoice.number}. Pick ${client.name}'s chat, then hold the caption box and tap Paste for your message.",
+                WHATSAPP_NOTIFICATION_ID,
+                markSentInvoiceId = invoice.id,
+            )
         }
-        "Opened WhatsApp — choose ${client.name}'s chat and send."
+        CrashLog.note(this@AssistantService, TAG, "invoice WhatsApp: $result")
+        // Opened on screen: it is going out now, so it is sent. (From the
+        // notification, the app marks it when the notification is tapped.)
+        if (result == OpenFromCall.Result.Opened) {
+            runCatching { ServiceLocator.crmRepository.markInvoiceSent(invoice.id) }
+        }
+        val paste = if (copied) " The message is copied — paste it into the caption before you send." else ""
+        if (result == OpenFromCall.Result.Opened) {
+            "Opened WhatsApp — choose ${client.name}'s chat.$paste"
+        } else {
+            OpenFromCall.spoken(result, "for ${client.name}") + if (result == OpenFromCall.Result.Blocked) "" else paste
+        }
     }.getOrElse { "I couldn't open WhatsApp: ${it.message ?: "unknown error"}." }
 
     /** Close the microphone but keep the service (and the loaded model) alive. */
@@ -1634,12 +1792,62 @@ class AssistantService : Service() {
     private fun selectedEngineWarm(): Boolean {
         val voiceWarm = speaker.isWarm()
         return voiceWarm && when (selectedEngine) {
-            AsrEngine.Moonshine -> speech.moonshineWarm()
+            AsrEngine.Offline -> speech.offlineWarm()
             AsrEngine.Nemotron -> speech.nemotronWarm()
         }
     }
 
     /** Wipe the conversation, not just the last sentence. */
+    /** Typed texts waiting in the pipeline, so the collector can tell them from speech. */
+    private val pendingChat = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    /** When the owner last typed in the chat; a call stays quiet while they type. */
+    @Volatile
+    private var lastTypedAt = 0L
+
+    /** True while the sentence being handled was typed rather than spoken. */
+    @Volatile
+    private var chatTurn = false
+
+    /** Whether typed-chat replies are also read aloud. */
+    @Volatile
+    private var chatSpeak = false
+
+    fun setChatSpeak(on: Boolean) {
+        chatSpeak = on
+    }
+
+    /**
+     * Send typed text through exactly the same rules, models and confirmations
+     * as a spoken sentence. With no call open the reply appears as text only
+     * (or is read aloud when [setChatSpeak] is on).
+     */
+    fun sendText(typed: String) {
+        val clean = ChatHints.clean(typed)
+        if (clean.isEmpty()) return
+        chatReleaseJob?.cancel()
+        // Started as well as bound, so leaving the screen mid-answer does not end the
+        // service and lose the reply; it stops itself when the answer is in.
+        runCatching { startService(Intent(this, AssistantService::class.java).setAction(ACTION_CHAT_KEEPALIVE)) }
+            .onFailure { CrashLog.note(this, TAG, "chat keep-alive refused: ${it.message}") }
+        pendingChat.add(clean)
+        lastTypedAt = SystemClock.elapsedRealtime()
+        speech.injectTranscript(clean)
+    }
+
+    /** A reply to a typed message: a bubble, and optionally the voice. */
+    private suspend fun chatReply(text: String) {
+        val stripped = TtsProsody.extract(text).second.trim()
+        if (stripped.isEmpty()) return
+        replyStarted = true
+        _thinking.value = false
+        AssistantMemory.lastSpokenReply = stripped
+        addTurn(AssistantTurn(fromUser = false, text = stripped))
+        if (chatSpeak) {
+            runCatching { speaker.speakStreaming(text.trim(), voice.speakerId, speed) }
+        }
+    }
+
     fun clearTranscript() {
         speech.clear()
         _turns.value = emptyList()
@@ -1648,12 +1856,15 @@ class AssistantService : Service() {
 
     private suspend fun handleTranscripts() {
         speech.transcripts.collect { text ->
-            if (!heardInCall) {
+            chatTurn = pendingChat.remove(text)
+            if (!heardInCall && !chatTurn) {
                 heardInCall = true
                 ringback.stop()
                 _dialling.value = false
             }
             CrashLog.note(this, TAG, "transcript: ${text.take(120)}")
+            if (!chatTurn) micHeardAnything = true
+            lastWordsAt = SystemClock.elapsedRealtime()
             // Any voice at all resets the dead-air clock.
             lastHeardAt = SystemClock.elapsedRealtime()
             silencePrompts = 0
@@ -1662,10 +1873,10 @@ class AssistantService : Service() {
             // sees the normalised form: digits instead of "three and a half",
             // "£180" instead of "one hundred and eighty quid", no spoken
             // lead-ins. This is the cheapest accuracy gain in the pipeline.
-            val heard = SpeechNormalizer.normalize(text)
+            val normalised = SpeechNormalizer.normalize(text)
             correctionLead = if (
                 Regex("^(actually|sorry[, ]+i mean|i mean|make that|scratch that,)")
-                    .containsMatchIn(heard.lowercase())
+                    .containsMatchIn(normalised.lowercase())
             ) {
                 VoiceLines.pick(
                     "Ah, my mistake — ",
@@ -1678,6 +1889,57 @@ class AssistantService : Service() {
             } else {
                 null
             }
+            // The answer to "shall I remember that … means …?"
+            pendingAlias?.let { (heardName, clientName) ->
+                pendingAlias = null
+                when (ConfirmationGate.interpret(normalised)) {
+                    ConfirmationGate.Answer.Yes -> {
+                        val saved = runCatching {
+                            val repo = ServiceLocator.crmRepository
+                            val client = repo.observeClients().first().firstOrNull { it.name.equals(clientName, ignoreCase = true) }
+                                ?: error("no client")
+                            val existing = repo.voiceAliasesFor(client.id)
+                            if (existing.none { it.equals(heardName, ignoreCase = true) }) {
+                                repo.saveVoiceAliases(client.id, existing + heardName)
+                            }
+                        }.isSuccess
+                        say(if (saved) "Got it. When I hear \"$heardName\", I'll know it's $clientName." else "Sorry, I couldn't save that.")
+                        return@collect
+                    }
+                    ConfirmationGate.Answer.No -> {
+                        say("Okay, I won't.")
+                        return@collect
+                    }
+                    ConfirmationGate.Answer.Other -> Unit
+                }
+            }
+            // "No, I meant send it" / "that's not what I meant": undo what the
+            // misread did, note it for Settings → Testing, and do what was meant.
+            val correction = if (awaitingCorrection) {
+                awaitingCorrection = false
+                Corrections.Correction.Redo(normalised)
+            } else {
+                Corrections.parse(normalised)
+            }
+            val misread = lastTurnHeard
+            if (correction is Corrections.Correction.AskWhat && misread != null) {
+                val undone = lastTurnChanged && runCatching { actions.undoLast() }.isSuccess
+                lastTurnChanged = false
+                awaitingCorrection = true
+                say((if (undone) "Sorry — I've undone that. " else "Sorry about that. ") + "What did you mean?")
+                return@collect
+            }
+            val heard = if (correction is Corrections.Correction.Redo && misread != null) {
+                MisreadLog.add(this, misread, lastTurnUnderstood, correction.meant)
+                aliasOffer = runCatching { Corrections.misheardName(misread, correction.meant, knownClientNames()) }.getOrNull()
+                CrashLog.note(this, TAG, "misread: \"$misread\" as $lastTurnUnderstood; meant \"${correction.meant}\"")
+                val undone = lastTurnChanged && runCatching { actions.undoLast() }.isSuccess
+                lastTurnChanged = false
+                correctionLead = if (undone) "Sorry — undone that. " else VoiceLines.pick("Sorry — ", "Ah, my mistake — ", "Got you — ")
+                correction.meant
+            } else {
+                normalised
+            }
             runningLateMinutes(heard)?.let { minutes ->
                 say(openRunningLateWhatsApp(minutes))
                 return@collect
@@ -1688,31 +1950,114 @@ class AssistantService : Service() {
                     say("Cancelled that message.")
                     return@collect
                 }
-                val opened = Messaging.whatsapp(this, client.phone.orEmpty(), text.trim())
+                val intent = Messaging.whatsappIntent(client.phone.orEmpty(), text.trim())
                 say(
-                    if (opened) {
-                        "Opened WhatsApp for ${client.name} — tap send."
-                    } else {
+                    if (intent == null) {
                         "I don't have a mobile number for ${client.name}, so I couldn't open WhatsApp."
+                    } else {
+                        val result = OpenFromCall.open(
+                            this, intent, "WhatsApp ${client.name}", "Tap to open your message to ${client.name}, ready to send.",
+                            WHATSAPP_NOTIFICATION_ID,
+                        )
+                        CrashLog.note(this, TAG, "message WhatsApp: $result")
+                        OpenFromCall.spoken(result, "for ${client.name}")
                     },
                 )
                 return@collect
             }
-            whatsAppRecipient(heard)?.let { spokenName ->
+            (MessageRequests.recipient(heard) ?: whatsAppRecipient(heard))?.let { spokenName ->
                 val clients = runCatching { ServiceLocator.crmRepository.observeClients().first() }
                     .getOrDefault(emptyList())
                 val client = clients.firstOrNull {
                     it.name.equals(spokenName, ignoreCase = true) ||
-                        it.name.contains(spokenName, ignoreCase = true)
+                        it.name.contains(spokenName, ignoreCase = true) ||
+                        spokenName.contains(it.name.lowercase())
                 }
                 if (client == null) {
                     say("I couldn't find a client called $spokenName.")
+                } else if (runCatching { actions.hasDraftFor(client.id) }.getOrDefault(false)) {
+                    // Their invoice is waiting in drafts: that is what the
+                    // message is about, so send it with the drafted note.
+                    CrashLog.note(this, TAG, "message for ${client.name}: using their draft invoice")
+                    lastTurnHeard = heard
+                    lastTurnUnderstood = "message: their draft invoice"
+                    runIntent("whatsapp the invoice for ${client.name}", IntentResult(SpokenIntent.RaiseInvoice, "", false))
                 } else {
                     pendingWhatsApp = client
                     say("What shall I say to ${client.name}?")
                 }
                 return@collect
             }
+            // The answer to "send their invoice, raise one, or check what they owe?".
+            pendingInvoiceChoice?.let { asked ->
+                pendingInvoiceChoice = null
+                val answer = heard.lowercase()
+                val choice = when {
+                    Regex("""\b(whatsapp|whats app)\b""").containsMatchIn(answer) -> "$asked on whatsapp"
+                    Regex("""\b(send|email|sent)\b""").containsMatchIn(answer) -> "$asked and send it"
+                    Regex("""\b(raise|new|make|create|do one)\b""").containsMatchIn(answer) -> "raise an invoice $asked"
+                    Regex("""\b(owe|owes|owing|check|debt)\b""").containsMatchIn(answer) -> null
+                    else -> ""
+                }
+                if (choice != "") {
+                    lastTurnHeard = asked
+                    val stamp = actions.undoStamp
+                    if (choice == null) {
+                        lastTurnUnderstood = SpokenIntent.CheckDebtors.wire
+                        runIntent(asked, IntentResult(SpokenIntent.CheckDebtors, "", false))
+                    } else {
+                        lastTurnUnderstood = SpokenIntent.RaiseInvoice.wire
+                        runIntent(choice, IntentResult(SpokenIntent.RaiseInvoice, "", false))
+                    }
+                    lastTurnChanged = actions.undoStamp != stamp
+                    return@collect
+                }
+            }
+            // The answer to a goodbye nudge ("Want me to send a reminder?").
+            pendingNudge?.let { nudge ->
+                pendingNudge = null
+                when (ConfirmationGate.interpret(heard)) {
+                    ConfirmationGate.Answer.Yes -> {
+                        actOnNudge(nudge)
+                        return@collect
+                    }
+                    ConfirmationGate.Answer.No -> {
+                        sayAndEnd(VoiceLines.pick("No worries.", "Fair enough.", "Righto.") + " " + VoiceLines.signOff())
+                        return@collect
+                    }
+                    // Anything else is a fresh command; the nudge is dropped.
+                    ConfirmationGate.Answer.Other -> Unit
+                }
+            }
+            // Straight after being talked over: "stop" / "got it" means hush,
+            // "go on" means pick up where it left off. Never while a question
+            // is waiting, where "ok" is a real yes and "stop" a real no.
+            val answerWaiting = actions.wrapUpActive() || actions.sendPending() ||
+                actions.chasePending() || actions.clarificationPending() ||
+                actions.readAllPending() || actions.confirmPending() || actions.hasPending()
+            val justInterrupted = android.os.SystemClock.elapsedRealtime() - lastBargeAt < BARGE_FOLLOW_UP_MS
+            if (!answerWaiting) {
+                when (Interruption.classify(heard, justInterrupted, answerWaiting)) {
+                    Interruption.Kind.Hush -> {
+                        AssistantMemory.wasInterrupted = false
+                        lastBargeAt = 0L
+                        say(VoiceLines.pick("Sure.", "Okay.", "No problem."))
+                        return@collect
+                    }
+                    Interruption.Kind.Resume -> {
+                        AssistantMemory.wasInterrupted = false
+                        lastBargeAt = 0L
+                        val last = AssistantMemory.lastSpokenReply
+                        if (!last.isNullOrBlank()) say(VoiceLines.pick("Sorry — ", "As I was saying — ", "Yeah — ") + last)
+                        return@collect
+                    }
+                    null -> Unit
+                }
+            }
+            // Talk money the way the owner does.
+            val lowerHeard = heard.lowercase()
+            if (Regex("""\bquid\b""").containsMatchIn(lowerHeard)) TtsProsody.saysQuid = true
+            else if (Regex("""\bpounds?\b""").containsMatchIn(lowerHeard)) TtsProsody.saysQuid = false
             if (waitRequested(heard)) {
                 say("No rush — take your time.")
                 return@collect
@@ -1735,9 +2080,26 @@ class AssistantService : Service() {
             // on. Never while an answer is pending — "no" is a real answer.
             val pendingAnswer = actions.wrapUpActive() || actions.sendPending() ||
                 actions.chasePending() || actions.clarificationPending() ||
-                actions.readAllPending() || actions.hasPending()
+                actions.readAllPending() || actions.confirmPending() || actions.hasPending()
             if (!pendingAnswer && endConversationRequested(heard)) {
-                sayAndEnd(VoiceLines.signOff())
+                if (chatTurn && !_callActive.value) {
+                    say(VoiceLines.signOff())
+                    return@collect
+                }
+                // Catch them at the door with one thing that matters, once.
+                val nudge = if (!nudgedThisCall) {
+                    nudgedThisCall = true
+                    withTimeoutOrNull(800) { runCatching { goodbyeNudge() }.getOrNull() }
+                } else {
+                    null
+                }
+                if (nudge != null) {
+                    pendingNudge = nudge
+                    CrashLog.note(this, TAG, "goodbye nudge: ${nudge::class.simpleName}")
+                    say(nudge.line)
+                } else {
+                    sayAndEnd(VoiceLines.signOff())
+                }
                 return@collect
             }
             if (!pendingAnswer && SpeechNormalizer.isNoise(heard)) {
@@ -1747,7 +2109,7 @@ class AssistantService : Service() {
             // A short turn should answer immediately; only cover a wait that
             // is actually being felt. The clip plays on the voice thread while
             // the coroutine continues the lookup.
-            if (!speech.fastPath && !pendingAnswer) startThinkingMask()
+            if (!speech.fastPath && !pendingAnswer && !chatTurn) startThinkingMask(heard)
             // Interlock starts before the filler: from here until Kokoro's
             // last sample the microphone frames are discarded, so neither the
             // filler nor the confirmation can feed back into the recognizer.
@@ -1759,6 +2121,15 @@ class AssistantService : Service() {
                 // "undo that" are the safety net), so there is no pending
                 // confirmation to answer.
                 // "Say send it" — the second half of raising a draft invoice.
+                // "Shall I go ahead?" — a yes saves the held change, a no drops it,
+                // and anything else is a new command.
+                val confirmed = runCatching { actions.continueConfirm(heard) }
+                    .onFailure { CrashLog.note(this, TAG, "confirmation failed: ${it.message}") }
+                    .getOrNull()
+                if (confirmed != null) {
+                    sayAnswer(confirmed, ReplyEnding.TaskComplete)
+                    return@collect
+                }
                 val sent = runCatching { actions.continueSend(heard) }
                     .onFailure { CrashLog.note(this, TAG, "send reply failed: ${it.message}") }
                     .getOrNull()
@@ -1802,6 +2173,14 @@ class AssistantService : Service() {
                     sayAnswer(remembered, ReplyEnding.TaskComplete)
                     return@collect
                 }
+                // "How much are sleepers?": from the monthly supplier price list, offline.
+                val priced = runCatching { priceAnswer(heard) }
+                    .onFailure { CrashLog.note(this, TAG, "price answer failed: ${it.message}") }
+                    .getOrNull()
+                if (priced != null) {
+                    sayAnswer(priced, ReplyEnding.TaskComplete)
+                    return@collect
+                }
                 // "Say again": replay the last spoken sentence verbatim, with
                 // no database work and no thinking pause.
                 if (repeatRequested(heard)) {
@@ -1829,7 +2208,32 @@ class AssistantService : Service() {
                     CrashLog.note(this, TAG, "pending reply: ${followUp.take(120)}")
                     sayAnswer(followUp, ReplyEnding.TaskComplete)
                 } else {
-                    answerTurn(heard)
+                    // "And tomorrow?", "What about Simon?": rebuilt from the
+                    // last question while it is still fresh.
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val fresh = now - lastQuestionAt < FOLLOW_UP_WINDOW_MS
+                    val expanded = if (fresh) {
+                        FollowUp.expand(heard, lastQuestion, runCatching { actions.lastClientName() }.getOrNull())
+                    } else {
+                        null
+                    }
+                    if (expanded != null) CrashLog.note(this@AssistantService, TAG, "follow-up: $heard -> $expanded")
+                    // "Send it" / "WhatsApp it" a few turns after an invoice came up.
+                    val topical = runCatching { actions.continueInvoiceTopic(heard) }
+                        .onFailure { CrashLog.note(this@AssistantService, TAG, "invoice topic failed: ${it.message}") }
+                        .getOrNull()
+                    if (topical != null) {
+                        sayAnswer(topical, ReplyEnding.TaskComplete)
+                        return@collect
+                    }
+                    val asked = expanded ?: heard
+                    lastQuestion = asked
+                    lastQuestionAt = now
+                    lastTurnHeard = asked
+                    lastTurnUnderstood = "no command (chat or not understood)"
+                    val stamp = actions.undoStamp
+                    answerWithWatch(asked)
+                    lastTurnChanged = actions.undoStamp != stamp
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "Kokoro playback failed", error)
@@ -1839,12 +2243,98 @@ class AssistantService : Service() {
                 correctionLead = null
                 _thinking.value = false
                 _speaking.value = false
+                // Nothing typed is left in flight; a late voice line stays silent.
+                if (!_callActive.value) chatTurn = false
+                // The typed answer is in: drop the keep-alive (the screen's binding, if any, stays).
+                if (!_callActive.value && pendingChat.isEmpty()) runCatching { stopSelf() }
                 if (wasListening) speech.resumeAfterSpeech()
                 // Open handoff: the line is never left closed after a reply.
                 if (_callActive.value && !_muted.value && !speech.isListening()) {
                     speech.startListening()
                 }
             }
+        }
+    }
+
+    /**
+     * Run a turn with a watchdog: if nothing has started speaking after a few
+     * seconds, say what is going on, and after a longer wait give up out loud
+     * instead of leaving the line quiet.
+     */
+    private suspend fun answerWithWatch(heard: String) {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        replyStarted = false
+        _thinkingStatus.value = "Working out what you meant…"
+        // A typed chat has nobody on the line, so it gets far longer, and says nothing aloud.
+        val typed = chatTurn && !_callActive.value
+        val giveUpAt = if (typed) CHAT_TIMEOUT_MS + 30_000L else TurnWatch.GIVE_UP_AT_MS
+        val statusAt = if (typed) Long.MAX_VALUE else TurnWatch.STATUS_AT_MS
+        val finished = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gaveUp = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val work = scope.launch {
+            try {
+                answerTurn(heard)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Turn failed", error)
+                CrashLog.note(this@AssistantService, TAG, "turn failed: ${error.message}")
+            } finally {
+                finished.complete(Unit)
+            }
+        }
+        val watch = scope.launch {
+            var statusSpoken = false
+            while (work.isActive) {
+                delay(500)
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+                when (TurnWatch.next(elapsed, replyStarted, statusSpoken, giveUpAt, statusAt)) {
+                    TurnWatch.Step.Wait -> Unit
+                    TurnWatch.Step.Status -> {
+                        statusSpoken = true
+                        val line = if (_thinkingStatus.value.startsWith("Working out")) {
+                            "Still working out what you meant — one moment."
+                        } else {
+                            "Still looking that up — nearly there."
+                        }
+                        CrashLog.note(this@AssistantService, TAG, "turn slow at ${elapsed}ms: $line")
+                        // The fillers already say it is working; a status
+                        // line on top of them only talks over them.
+                        if (thinkingMask?.isActive != true) speakStatus(line)
+                    }
+                    TurnWatch.Step.GiveUp -> {
+                        CrashLog.note(this@AssistantService, TAG, "turn gave up at ${elapsed}ms")
+                        work.cancel()
+                        gaveUp.complete(Unit)
+                        return@launch
+                    }
+                }
+            }
+        }
+        try {
+            kotlinx.coroutines.selects.select<Unit> {
+                finished.onAwait { }
+                gaveUp.onAwait { }
+            }
+        } finally {
+            watch.cancel()
+        }
+        if (gaveUp.isCompleted && !finished.isCompleted) {
+            _thinking.value = false
+            say("Sorry, that's taking too long. Could you say it again?")
+        }
+    }
+
+    /** A short spoken update that is not the reply: it does not end the wait. */
+    private suspend fun speakStatus(text: String) {
+        if (!_callActive.value) return
+        val focused = requestAudioFocus()
+        try {
+            holdMicForSpeech()
+            runCatching { speaker.speakStreaming(text, voice.speakerId, speed) }
+        } finally {
+            if (focused) abandonAudioFocus()
+            releaseMicAfterSpeech()
         }
     }
 
@@ -1857,10 +2347,10 @@ class AssistantService : Service() {
         // is free and local by design; nothing multi-step goes to the cloud.
         val lowerText = text.lowercase()
         if (lowerText.contains("search online") || lowerText.contains("search the web")) {
-            val web = freeWeb.answer(text, SpokenIntent.Lookup)
+            val web = freeWeb.answer(text, SpokenIntent.Lookup, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
             sayAnswer(
-                web ?: "I can look things up, but I can't compare live shop prices. " +
-                    "Name the product and I'll find what's known about it.",
+                web ?: "I couldn't get anything back from the web just now. " +
+                    "Check the connection, or ask me again in a minute.",
             )
             return
         }
@@ -1923,6 +2413,13 @@ class AssistantService : Service() {
                 TAG,
                 "intent=rules:${quick.intent.wire} in ${System.currentTimeMillis() - started}ms",
             )
+            // Only "invoice" made it a debt question: ask, don't guess.
+            if (IntentRules.isInvoiceGuess(text, quick.intent)) {
+                pendingInvoiceChoice = text
+                lastTurnUnderstood = "unsure: asked which"
+                sayAnswer("Do you want me to send their invoice, raise a new one, or check what they owe?")
+                return
+            }
             runIntent(text, quick)
             return
         }
@@ -1953,22 +2450,24 @@ class AssistantService : Service() {
         //     business questions as a stream, speaking each sentence as soon
         //     as it is written. The cloud below is only for what this cannot
         //     do, and not used at all when online answers are switched off.
-        // The action picker comes first: it can turn "put Simon down for a half
-        // day" into 4 hours, which the rules and the labeller cannot.
-        if (!quick.requiresCloud && toolRouterReady()) {
-            val routed = routeWithTools(text)
-            if (routed != null && (!temporal || routed.intent in dateIndependentIntents)) {
-                CrashLog.note(
-                    this,
-                    TAG,
-                    "intent=router:${routed.intent.wire} in ${System.currentTimeMillis() - started}ms",
-                )
-                runIntent(routed.text, IntentResult(routed.intent, routed.client, false))
+        // A general question ("when should I prune wisteria?") is answered from the web,
+        // not guessed by a small model; anything about the business stays local.
+        if (quick.intent == SpokenIntent.Other && !lowBattery && smallTalk(text) == null && generalQuestion(text)) {
+            val web = runCatching {
+                freeWeb.answer(text, SpokenIntent.Lookup, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
+            }.getOrNull()
+            if (web != null) {
+                CrashLog.note(this, TAG, "web answered in ${System.currentTimeMillis() - started}ms")
+                sayAnswer(web)
                 return
             }
         }
+
+        // A greeting or thanks has a free canned reply further down; asking a
+        // language model first cost seconds of silence for "hello".
+        val chatterNow = quick.intent == SpokenIntent.Other && smallTalk(text) != null
         var localTried = false
-        if (!quick.requiresCloud && localBrainReady()) {
+        if (!quick.requiresCloud && !chatterNow && localBrainReady()) {
             localTried = true
             val understood = localIntent(text)
             if (understood != null && (!temporal || understood.intent in dateIndependentIntents)) {
@@ -1979,6 +2478,22 @@ class AssistantService : Service() {
                 )
                 runIntent(text, understood)
                 return
+            }
+            // Typed chat has no wait to protect: anything the rules and the
+            // labeller did not take goes to the clever model, with the figures.
+            // A factual question ("what is a cherry laurel?") is better answered by the
+            // free Wikipedia lookup further down than by a model guessing offline.
+            if (chatTurn && !_callActive.value && quick.intent == SpokenIntent.Other &&
+                !looksLikeFactualQuestion(text)
+            ) {
+                if (answerSmart(text)) {
+                    CrashLog.note(
+                        this,
+                        TAG,
+                        "smart chat answered in ${System.currentTimeMillis() - started}ms",
+                    )
+                    return
+                }
             }
             if (quick.intent == SpokenIntent.Other && looksLikeQuestion(text) &&
                 !looksLikeFactualQuestion(text) && smallTalk(text) == null
@@ -2090,27 +2605,34 @@ class AssistantService : Service() {
         if (quick.intent == SpokenIntent.Other && chatter == null && !looksLikeQuestion(text) &&
             text.split(Regex("\\s+")).size < 6
         ) {
-            sayAnswer(
-                VoiceLines.pick(
-                    "Sorry, I didn't catch that — say it again?",
-                    "I didn't quite get that one. Go on?",
-                    "Say that once more for me?",
-                ),
-            )
+            missesInARow++
+            sayAnswer(VoiceLines.didntCatch(text, missesInARow, knownClientNames()))
             return
         }
+        missesInARow = 0
 
         // Anything that looks like a general question gets a free Wikipedia/
         // instant-answer attempt before the help line. It is not an LLM, but it
         // covers facts, definitions and "how does X work" questions at no cost.
         if (
-            quick.intent == SpokenIntent.Other &&
+            (quick.intent == SpokenIntent.Other || quick.requiresCloud) &&
             chatter == null &&
             memo == null &&
             !lowBattery &&
-            looksLikeQuestion(text)
+            OnlineAsk.worthAsking(text)
         ) {
-            val web = freeWeb.answer(text, SpokenIntent.Lookup)
+            // A question to the assistant ("have you changed it?") is not for the web.
+            statusReply(text)?.let {
+                sayAnswer(it)
+                return
+            }
+            // A question naming a client is about the client, not the web.
+            runCatching { actions.clientSummary(text) }.getOrNull()?.let { summary ->
+                lastTurnUnderstood = "client summary"
+                sayAnswer(summary)
+                return
+            }
+            val web = freeWeb.answer(text, SpokenIntent.Lookup, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
             if (web != null) {
                 sayAnswer(web)
                 return
@@ -2123,9 +2645,9 @@ class AssistantService : Service() {
                     memo != null -> savedMemoLine(memo.clientName)
                     lowBattery ->
                         "Battery's running low, so I'm offline only. I can't look that up."
-                    cloudConversation ->
-                        "I couldn't reach the online service. Try again when you have signal."
-                    else -> "Online answers are switched off in settings."
+                    cloudConversation || webKeySet() ->
+                        "I couldn't get an answer online just now. Check the signal and try again."
+                    else -> "I can't look that up: there's no OpenRouter key and online answers are off in Settings."
                 },
             )
 
@@ -2138,7 +2660,12 @@ class AssistantService : Service() {
                             "Battery's running low, so I'm on the local answers only."
                         cloudConversation ->
                             "I couldn't reach the online service. Try again when you have signal."
-                        else -> HELP_TEXT
+                        // The full list of what it can do takes about 19 seconds to
+                        // say; a sentence it did not follow gets one short line.
+                        else -> VoiceLines.pick(
+                            "Sorry, I didn't catch that one. Say it again, or say help for what I can do.",
+                            "Sorry, I didn't follow that. Try it again, or say help.",
+                        )
                     },
                 )
             }
@@ -2157,9 +2684,34 @@ class AssistantService : Service() {
         }
 
     /** Carry out a local intent and speak its result. */
+    /** "Have you changed it?", "is it done?": what was actually done, or what is waiting. */
+    private fun statusReply(text: String): String? {
+        if (!ChatClaims.asksIfDone(text)) return null
+        actions.pendingChange()?.let { return "Not yet — I'm waiting for a yes: $it. Shall I go ahead?" }
+        val last = AssistantMemory.lastChange
+        val fresh = System.currentTimeMillis() - AssistantMemory.lastChangeAt < 30 * 60_000L
+        return if (last != null && fresh) "Yes — that's done: $last." else "I haven't changed anything just now. What would you like changing?"
+    }
+
     private suspend fun runIntent(text: String, intent: IntentResult) {
+        statusReply(text)?.let {
+            sayAnswer(it)
+            return
+        }
+        lastTurnUnderstood = intent.intent.wire
+        _thinkingStatus.value = "Looking that up…"
+        // "What's happening with Louisa and George?" is about a client, not
+        // the web: answer from the books.
+        if (intent.intent == SpokenIntent.Lookup || intent.intent == SpokenIntent.Other) {
+            val summary = runCatching { actions.clientSummary(text) }.getOrNull()
+            if (summary != null) {
+                lastTurnUnderstood = "client summary"
+                sayAnswer(summary)
+                return
+            }
+        }
         if (intent.intent == SpokenIntent.Weather || intent.intent == SpokenIntent.Lookup) {
-            val lookedUp = freeWeb.answer(text, intent.intent)
+            val lookedUp = freeWeb.answer(text, intent.intent, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
             if (lookedUp != null) {
                 sayAnswer(lookedUp)
             } else {
@@ -2186,7 +2738,18 @@ class AssistantService : Service() {
             .onFailure { CrashLog.note(this, TAG, "action failed: ${it.message}") }
             .getOrNull()
         CrashLog.note(this, TAG, "action reply: ${executed ?: "none"}")
-        sayAnswer(executed ?: confirmationFor(intent), closingFor(intent.intent))
+        // After logged work, now and then, a word about how the day is going.
+        val reaction = if (executed != null && !executed.contains('?') &&
+            intent.intent in setOf(SpokenIntent.LogHours, SpokenIntent.MarkJobDone) && personaLength == PersonaLength.Normal
+        ) {
+            runCatching { workReaction() }.getOrNull()
+        } else {
+            null
+        }
+        sayAnswer(
+            (executed ?: confirmationFor(intent)) + (reaction?.let { " $it" } ?: ""),
+            if (reaction != null) ReplyEnding.None else closingFor(intent.intent),
+        )
     }
 
     /**
@@ -2245,6 +2808,18 @@ class AssistantService : Service() {
         SpokenIntent.NextVisitNote,
         SpokenIntent.DayWrapUp,
         SpokenIntent.Quote,
+        SpokenIntent.AddClient,
+        SpokenIntent.BookJob,
+        SpokenIntent.MoveJob,
+        SpokenIntent.CancelJob,
+        SpokenIntent.BackfillVisits,
+        SpokenIntent.MarkPaid,
+        SpokenIntent.UpdateClient,
+        SpokenIntent.QuoteStatus,
+        SpokenIntent.EnquiryStatus,
+        SpokenIntent.AddJobTask,
+        SpokenIntent.DeleteVisit,
+        SpokenIntent.CreateQuote,
         -> ReplyEnding.TaskComplete
         else -> ReplyEnding.None
     }
@@ -2327,19 +2902,39 @@ class AssistantService : Service() {
         return LocalBrain.Prompts(full, lean)
     }
 
-    private fun toolRouterReady(): Boolean =
-        toolRouterOn && !lowBattery && LocalLlm.isInstalled(this, LlmModel.Router)
+    /**
+     * Opening the chat with no call: load the clever model in the background so the
+     * first typed question does not wait for it. It closes on the usual idle timer.
+     */
+    /** Pending release of the chat model after the Secretary screen was left. */
+    private var chatReleaseJob: Job? = null
 
-    /** The model's choice of app action, checked against what was actually said. */
-    private suspend fun routeWithTools(text: String): RoutedCommand? {
-        val names = runCatching { ServiceLocator.crmRepository.observeClients().first() }
-            .getOrDefault(emptyList())
-            .map { it.name }
-        val calls = withTimeoutOrNull(8_000) {
-            LocalLlm.callTools(this@AssistantService, ToolRoute.SYSTEM, text, RouterTools())
-        } ?: return null
-        CrashLog.note(this, TAG, "router chose: ${calls.firstOrNull()?.let { "${it.name} ${it.arguments}" }}".take(200))
-        return calls.firstNotNullOfOrNull { ToolRoute.toCommand(it, text, names) }
+    /**
+     * Left the Secretary screen with no call: free the chat model in a minute
+     * unless the owner comes back. It holds the most memory of anything here.
+     */
+    fun scheduleChatRelease() {
+        if (_callActive.value) return
+        chatReleaseJob?.cancel()
+        chatReleaseJob = scope.launch {
+            delay(CHAT_RELEASE_MS)
+            if (!_callActive.value && pendingChat.isEmpty() && !_thinking.value) {
+                runCatching { LocalLlm.release() }
+                CrashLog.note(this@AssistantService, TAG, "chat model released after leaving the Secretary")
+            }
+        }
+    }
+
+    fun warmChat() {
+        chatReleaseJob?.cancel()
+        if (_callActive.value || !localThinking || lowBattery) return
+        if (!LocalLlm.isInstalled(this, LlmModel.Large)) return
+        scope.launch {
+            runCatching { speech.releaseIdle() }
+            val started = System.currentTimeMillis()
+            runCatching { LocalLlm.warm(this@AssistantService, smart = true) }
+            CrashLog.note(this@AssistantService, TAG, "chat model warmed in ${System.currentTimeMillis() - started} ms")
+        }
     }
 
     private fun localBrainReady(): Boolean =
@@ -2357,6 +2952,9 @@ class AssistantService : Service() {
                 text,
                 maxTokens = 20,
                 temperature = 0.1,
+                // Typed chat labels with the clever model, already warm from opening the
+                // screen, so the answer that follows does not wait for a model swap.
+                smart = chatTurn && !_callActive.value,
             )
         }
         CrashLog.note(this, TAG, "local label: ${reply?.take(60)}")
@@ -2414,6 +3012,72 @@ class AssistantService : Service() {
         }
         if (said.isNotEmpty()) AssistantMemory.lastSpokenReply = said.toString()
         return said.isNotEmpty()
+    }
+
+    /**
+     * Answer a typed message with the larger model and a short summary of the
+     * business, as one reply. Returns false when no model could answer, so the
+     * caller falls through to the other options.
+     */
+    private suspend fun answerSmart(question: String): Boolean {
+        _thinkingStatus.value = "Thinking it through…"
+        // With no call open the listening models are not needed; put them away so
+        // the clever model has the memory it needs.
+        if (!_callActive.value) runCatching { speech.releaseIdle() }
+        val data = chatSnapshotData()
+        // The message being answered is already the last turn; the ones before it are the conversation.
+        val recent = _turns.value.dropLast(1).takeLast(6).map { it.fromUser to it.text }
+        val snapshot = ChatSnapshot.format(data, question, recent.joinToString(" ") { it.second })
+        val facts = runCatching {
+            MemoryRecall.pick(AssistantMemory.facts(this).map { it.text }, question, recent.map { it.second })
+        }.getOrDefault(emptyList())
+        val system = ChatBrain.system(
+            owner = VoiceLines.OWNER_NAME,
+            snapshot = snapshot,
+            remembered = facts,
+            style = personalityInstruction(),
+            recent = recent,
+        )
+        val raw = StringBuilder()
+        withTimeoutOrNull(CHAT_TIMEOUT_MS) {
+            try {
+                LocalLlm.stream(this@AssistantService, { system }, question, maxTokens = 200, smart = true)
+                    .collect { raw.append(it) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                CrashLog.note(this@AssistantService, TAG, "smart chat failed: ${error.message}")
+            }
+        }
+        var reply = ChatBrain.tidy(raw.toString())
+        if (reply.isBlank()) return false
+        // The chat model can only talk; it cannot change anything. If it says
+        // it has (or will), that is untrue: say so plainly instead.
+        if (ChatClaims.claimsAction(reply)) {
+            CrashLog.note(this, TAG, "smart reply claimed an action; replaced: ${reply.take(120)}")
+            reply = ChatClaims.HONEST
+        }
+        CrashLog.note(this, TAG, "smart reply: ${reply.take(160)}")
+        say(reply)
+        return true
+    }
+
+    private suspend fun chatSnapshotData(): ChatSnapshot.Data {
+        val repository = ServiceLocator.crmRepository
+        suspend fun <T> load(read: suspend () -> List<T>): List<T> = runCatching { read() }.getOrDefault(emptyList())
+        return ChatSnapshot.Data(
+            today = java.time.LocalDate.now(),
+            clients = load { repository.observeClients().first() },
+            jobs = load { repository.observeJobs().first() },
+            visits = load { repository.observeVisits().first() },
+            invoices = load { repository.observeInvoices().first() },
+            quotes = load { repository.observeQuotes().first() },
+            enquiries = load { repository.observeEnquiries().first() },
+            monthlyRunningCosts = runCatching {
+                repository.observeRunningCosts().first().monthlyRunningCosts()
+            }.getOrDefault(0.0),
+            chats = runCatching { AssistantMemory.archive(this@AssistantService) }.getOrDefault(emptyList()),
+        )
     }
 
     /** The small model sometimes opens by asking the question back. */
@@ -2485,6 +3149,34 @@ class AssistantService : Service() {
         return "$tone $humour $length"
     }
 
+    /**
+     * A how/when/why question about the world, not the business: no business words
+     * and no client's name. Those are answered from the web.
+     */
+    private suspend fun generalQuestion(text: String): Boolean {
+        if (!looksLikeQuestion(text)) return false
+        val lower = text.lowercase()
+        if (BUSINESS_WORDS.any { Regex("\\b$it\\b").containsMatchIn(lower) }) return false
+        // A request to the assistant, not a question about the world: "can you add a note…".
+        if (Regex("^(can|could|will|would) you\\b").containsMatchIn(lower) &&
+            !Regex("^(can|could) you (grow|plant|prune|cut|move|split|feed|mow|sow|transplant|use|put)\\b").containsMatchIn(lower)
+        ) return false
+        // About the owner's own past work: "when did I last…", "have I ever…".
+        if (Regex("\\b(did i|have i|did we|have we|i've|we've|when was|how often)\\b").containsMatchIn(lower)) return false
+        val names = runCatching {
+            ServiceLocator.crmRepository.observeClients().first()
+                .flatMap { it.name.lowercase().split(Regex("[^a-z']+")) }
+                .filter { it.length >= 3 && it !in setOf("mrs", "mr", "miss", "the", "and", "ltd") }
+                .toSet()
+        }.getOrDefault(emptySet())
+        val words = lower.split(Regex("[^a-z']+")).map { it.removeSuffix("'s").removeSuffix("s") }
+        return words.none { it in names || "${it}s" in names }
+    }
+
+    /** Whether OpenRouter is set up, so web answers are available whatever the online setting. */
+    private suspend fun webKeySet(): Boolean =
+        runCatching { AssistantPreferences.openRouterKeyFlow(this).first().isNotBlank() }.getOrDefault(false)
+
     private fun looksLikeQuestion(text: String): Boolean {
         val lower = text.lowercase().trim()
         return Regex(
@@ -2523,12 +3215,13 @@ class AssistantService : Service() {
         val firstName = client.name.substringBefore(' ')
         val message = "Hi $firstName, running about $minutes minutes late — see you shortly. " +
             "Thanks, ${VoiceLines.OWNER_NAME}."
-        val opened = Messaging.whatsapp(this, phone, message)
-        if (opened) {
-            "Opened WhatsApp for ${client.name} — tap send."
-        } else {
-            "I couldn't open WhatsApp for ${client.name}."
-        }
+        val intent = Messaging.whatsappIntent(phone, message)
+            ?: return@runCatching "I couldn't open WhatsApp for ${client.name}."
+        val result = OpenFromCall.open(
+            this, intent, "Running late: WhatsApp ${client.name}", "Tap to send: \"$message\"", WHATSAPP_NOTIFICATION_ID,
+        )
+        CrashLog.note(this, TAG, "running-late WhatsApp: $result")
+        OpenFromCall.spoken(result, "for ${client.name}")
     }.getOrElse { "I couldn't open that message: ${it.message ?: "unknown error"}." }
 
     /** "Message Louisa on WhatsApp" -> Louisa; null for "send it on WhatsApp". */
@@ -2654,6 +3347,40 @@ class AssistantService : Service() {
                     "That's what I'm here for.",
                     "Any time, ${VoiceLines.OWNER_NAME}.",
                 )
+            // Everyday remarks a person would answer rather than act on.
+            Regex("\\b(knackered|shattered|exhausted|so tired|i'm tired|im tired|long day|hard day|tough day)\\b")
+                .containsMatchIn(lower) -> VoiceLines.pick(
+                "Sounds like a long one. Say \"wrap up today\" and I'll log the lot for you.",
+                "I bet. Tell me to wrap up today and you can call it a day.",
+                "Fair play — you've earned a sit down.",
+            )
+            Regex("\\b(freezing|so cold|baltic|it's cold|its cold|soaked|chucking it down|pouring|boiling|roasting|scorching)\\b")
+                .containsMatchIn(lower) -> VoiceLines.pick(
+                "Rather you than me. Ask me about tomorrow's weather if you want to plan round it.",
+                "Ah, not ideal for it. Hope tomorrow's kinder.",
+                "Hope you've got a flask on the go.",
+            )
+            Regex("^(sorry|my bad|oops|whoops)\\b").containsMatchIn(lower) -> VoiceLines.pick(
+                "No worries at all.",
+                "Don't worry about it.",
+                "All good — go on.",
+            )
+            Regex("\\b(good job|well done|nice work|you're a star|youre a star|legend|brilliant|perfect|spot on|lovely)\\b")
+                .containsMatchIn(lower) && lower.split(Regex("\\s+")).size <= 5 -> VoiceLines.pick(
+                "Ha, cheers.",
+                "Happy to help.",
+                "Anytime — what's next?",
+                "Glad that's sorted.",
+            )
+            Regex("^(ha|haha|hahaha|lol|heh)\\b").containsMatchIn(lower) -> VoiceLines.pick(
+                "Ha!",
+                "Glad something's funny today.",
+                "Ha — right, what's next?",
+            )
+            Regex("^(what time is it|what's the time|whats the time|time please)\\b").containsMatchIn(lower) ->
+                "It's ${java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.UK)).lowercase()}."
+            Regex("^(what day is it|what's the date|whats the date|what's today's date|what date is it)\\b").containsMatchIn(lower) ->
+                "It's ${java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale.UK))}."
             lower.contains("what can you do") || lower == "help" -> HELP_TEXT
             lower.contains("busy") && lower.split(Regex("\\s+")).size <= 4 ->
                 VoiceLines.pick(
@@ -2664,6 +3391,48 @@ class AssistantService : Service() {
                 )
             else -> null
         }
+    }
+
+    private suspend fun goodbyeNudge(): GoodbyeNudge.Nudge? {
+        val repository = ServiceLocator.crmRepository
+        return GoodbyeNudge.pick(
+            jobs = repository.observeJobs().first(),
+            invoices = repository.observeInvoices().first(),
+            clients = repository.observeClients().first(),
+            now = java.time.Instant.now(),
+        )
+    }
+
+    /** They said yes at the door: do it, then let them go (or start the run-through). */
+    private suspend fun actOnNudge(nudge: GoodbyeNudge.Nudge) {
+        when (nudge) {
+            is GoodbyeNudge.Nudge.Unmarked -> sayAnswer(actions.startWrapUp())
+            is GoodbyeNudge.Nudge.Overdue -> {
+                val result = reviewInvoiceSend(nudge.invoiceId, nudge.reminderMessage)
+                CrashLog.note(this, TAG, "nudge reminder: ${result.take(60)}")
+                sayAndEnd("$result ${VoiceLines.signOff()}")
+            }
+        }
+    }
+
+    /** "That's three today", "Last one today", from what is now on the books. */
+    private suspend fun workReaction(): String? {
+        val repository = ServiceLocator.crmRepository
+        val today = java.time.LocalDate.now()
+        val weekStart = today.with(java.time.DayOfWeek.MONDAY)
+        val visits = repository.observeVisits().first().filter { !it.missed }
+        val visitsToday = visits.count { it.visitDate == today.toString() }
+        val weekTakings = visits.filter { v ->
+            uk.co.jwgardenservices.crm.domain.parseDate(v.visitDate)?.let { !it.isBefore(weekStart) && !it.isAfter(today) } == true
+        }.sumOf { it.amount }
+        val now = java.time.Instant.now()
+        val jobsLeft = repository.observeJobs().first().count { job ->
+            job.status == "scheduled" &&
+                uk.co.jwgardenservices.crm.domain.parseTimestamp(job.startsAt)?.let {
+                    it.isAfter(now) && it.atZone(java.time.ZoneId.systemDefault()).toLocalDate() == today
+                } == true
+        }
+        return VoiceLines.afterWork(visitsToday, jobsLeft, weekTakings)
     }
 
     /** The business snapshot handed to the local and cloud models. */
@@ -2678,15 +3447,78 @@ class AssistantService : Service() {
      * "Remember …", "forget …", "what do you remember?". Handled before the
      * intent classifier so it works even with no GGUF installed.
      */
+    /** Typed chat can wait for pages to be read; a call gets the best snippet straight away. */
+    private fun webDeep(): Boolean {
+        val deep = chatTurn && !_callActive.value
+        // Reading pages ends with the clever model; give it the room the listening models hold.
+        if (deep) runCatching { speech.releaseIdle() }
+        return deep
+    }
+
+    /** A price from the supplier price list, or null to let the rest of the pipeline answer. */
+    private suspend fun priceAnswer(text: String): String? {
+        // "Add 8 oak sleepers to the Smith quote": priced from the list plus the markup, confirmed first.
+        if (uk.co.jwgardenservices.crm.domain.QuoteMaterials.parse(text) != null) {
+            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.usable(this)
+            val markup = AssistantPreferences.materialsMarkupFlow(this).first().toDouble()
+            actions.addMaterialsToQuote(text, list.items, markup) { item, lastSearch ->
+                if (lastSearch) {
+                    freeWeb.lastOffers.second.firstOrNull()
+                } else if (lowBattery) {
+                    null
+                } else {
+                    runCatching { freeWeb.cheapestOffer(item, deep = webDeep(), onStatus = { _thinkingStatus.value = it }) }.getOrNull()
+                }
+            }?.let { return it }
+        }
+        // "How much bark for 20 square metres at 7.5 cm?": quantities and cost from the price list.
+        uk.co.jwgardenservices.crm.domain.Materials.parse(text)?.let { request ->
+            val estimate = uk.co.jwgardenservices.crm.domain.Materials.estimate(request)
+            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.usable(this)
+            val options = uk.co.jwgardenservices.crm.domain.Materials.options(estimate, list.items)
+            val checked = if (list.items.isEmpty()) null else java.time.format.DateTimeFormatter.ofPattern("d MMMM", java.util.Locale.UK)
+                .format(java.time.Instant.ofEpochMilli(list.finishedAt).atZone(java.time.ZoneId.systemDefault()))
+            return uk.co.jwgardenservices.crm.domain.Materials.answer(estimate, options, list.supplier, checked)
+        }
+        // "Find me the best price for laurel hedging": the supplier list and the web together.
+        uk.co.jwgardenservices.crm.data.prices.PriceList.shoppingFor(text)?.let { item ->
+            val list = uk.co.jwgardenservices.crm.data.prices.PriceList.usable(this)
+            val local = if (list.items.isEmpty()) null else uk.co.jwgardenservices.crm.data.prices.PriceList.answer(list, item)
+            val web = if (lowBattery) null else runCatching {
+                freeWeb.shopping(item, deep = webDeep(), onStatus = { _thinkingStatus.value = it })
+            }.getOrNull()
+            val parts = listOfNotNull(local, web)
+            return if (parts.isEmpty()) "I couldn't find prices for $item just now. Check the connection and try again." else parts.joinToString("\n\n")
+        }
+        val material = uk.co.jwgardenservices.crm.data.prices.PriceList.materialAsked(text) ?: return null
+        val list = uk.co.jwgardenservices.crm.data.prices.PriceList.usable(this)
+        if (list.items.isEmpty()) {
+            // Only claim it when the words look like a material, not a sum.
+            if (material.none { it.isLetter() }) return null
+            return "I haven't got the supplier price list yet. It builds itself from Country Supplies " +
+                "the next time the phone is on Wi-Fi, or tap Check now on the Price list card in Business."
+        }
+        return uk.co.jwgardenservices.crm.data.prices.PriceList.answer(list, material)
+    }
+
     private suspend fun memoryCommand(text: String): String? {
         val lower = text.lowercase().trim()
+        MemoryRecall.recallTopic(text)?.let { topic ->
+            val all = AssistantMemory.facts(this).map { it.text }
+            val found = MemoryRecall.about(all, topic)
+            return if (found.isEmpty()) "I don't have anything noted about $topic."
+            else "About $topic: " + found.joinToString("; ") + "."
+        }
         if (lower.contains("what do you remember") ||
             lower.contains("what have you remembered") ||
             lower == "what do you know"
         ) {
             val facts = AssistantMemory.facts(this)
             if (facts.isEmpty()) return "I haven't been told anything to remember yet."
-            return "I remember: " + facts.joinToString("; ") { it.text } + "."
+            // The newest ten; the full list is in Settings.
+            val newest = facts.takeLast(10).joinToString("; ") { it.text }
+            val more = facts.size - 10
+            return "I remember: $newest." + if (more > 0) " And $more older notes, all listed in Settings." else ""
         }
         if (lower.startsWith("forget everything") ||
             lower == "forget it all" ||
@@ -2695,12 +3527,7 @@ class AssistantService : Service() {
             AssistantMemory.forgetEverything(this)
             return "Done. My memory is empty."
         }
-        Regex(
-            "^\\s*(?:please\\s+)?remember(?:\\s+that)?\\s+(.+)$",
-            RegexOption.IGNORE_CASE,
-        ).find(text)?.let { match ->
-            val fact = match.groupValues[1].trim()
-            if (fact.isBlank()) return null
+        MemoryRecall.noteIn(text)?.let { fact ->
             val added = AssistantMemory.remember(this, fact)
             return if (added) "I'll remember that." else "I already had that one."
         }
@@ -2925,6 +3752,38 @@ class AssistantService : Service() {
         const val CALLING_TEXT = "Secretary is dialling…"
         const val LISTENING_TEXT = "Secretary is listening for your next command"
         const val CLOUD_TAG = "CloudRouter"
+
+        /** A clever reply may take a while on a phone; chat has no caller waiting. */
+        const val CHAT_TIMEOUT_MS = 120_000L
+        /** A call with no words for this long is ended to save the battery. */
+        const val IDLE_CALL_END_MS = 10 * 60_000L
+
+        /** How long after a barge-in "stop" or "go on" still refers to it. */
+        const val BARGE_FOLLOW_UP_MS = 8_000L
+
+        /** How long after leaving the Secretary the chat model is freed. */
+        const val CHAT_RELEASE_MS = 60_000L
+
+        /** After a typed message, no "take your time" prompts for this long. */
+        const val TYPED_QUIET_MS = 3 * 60_000L
+
+        /** How long an answer waits for a filler mid-line to finish. */
+        const val FILLER_FINISH_MS = 2_500L
+
+        /** One "ready to send" notification at a time; a newer one replaces it. */
+        const val WHATSAPP_NOTIFICATION_ID = 4210
+        const val SEND_INVOICE_NOTIFICATION_ID = 4211
+
+        /** How long "and tomorrow?" can still lean on the last question. */
+        const val FOLLOW_UP_WINDOW_MS = 3 * 60_000L
+        const val ACTION_CHAT_KEEPALIVE = "uk.co.jwgardenservices.crm.CHAT_KEEPALIVE"
+        private val BUSINESS_WORDS = listOf(
+            "invoice", "invoices", "owe", "owed", "owes", "owing", "paid", "pay", "bill", "billed", "quote", "quotes",
+            "enquiry", "enquiries", "job", "jobs", "visit", "visits", "booked", "booking", "diary", "schedule",
+            "calendar", "today", "tomorrow", "yesterday", "earn", "earned", "made", "profit", "money", "income",
+            "hours", "customer", "customers", "client", "clients", "mileage", "remind", "reminder", "appointment",
+            "remember", "rota", "week", "month", "year", "tax", "costs", "running",
+        )
         const val HELP_TEXT = "I can log hours, check your diary, mark a job done, add a client " +
             "note, read out invoices and takings, tell you what the business costs and how " +
             "healthy it looks, answer what services and areas you cover, run through today's " +
@@ -3022,6 +3881,21 @@ private fun confirmationFor(intent: IntentResult): String {
         SpokenIntent.Continue -> "Go on."
         SpokenIntent.Weather -> "Checking the forecast."
         SpokenIntent.Lookup -> "Looking that up."
+        SpokenIntent.AddClient -> "Adding that client."
+        SpokenIntent.BookJob -> "Booking that in."
+        SpokenIntent.MoveJob -> "Moving that booking."
+        SpokenIntent.CancelJob -> "Cancelling that booking."
+        SpokenIntent.BackfillVisits -> "Filling in those visits."
+        SpokenIntent.MarkPaid -> "Marking that paid."
+        SpokenIntent.UpdateClient -> "Updating that client."
+        SpokenIntent.AddJobTask -> "Adding that to the checklist."
+        SpokenIntent.DeleteVisit -> "Deleting that visit."
+        SpokenIntent.CreateQuote -> "Drafting that quote."
+        SpokenIntent.QuoteStatus -> "Updating that quote."
+        SpokenIntent.EnquiryStatus -> "Updating that enquiry."
+        SpokenIntent.Enquiries -> "Checking your enquiries."
+        SpokenIntent.QuotesWaiting -> "Checking your quotes."
+        SpokenIntent.UnloggedJobs -> "Checking what isn't logged yet."
         SpokenIntent.Other ->
             "I can log hours, check your diary, add a note, or tell you who owes you."
     }

@@ -43,7 +43,7 @@ import uk.co.jwgardenservices.crm.data.model.Visit
         VoiceAlias::class,
         ClientVisitNote::class,
     ],
-    version = 17,
+    version = 20,
     exportSchema = true,
 )
 abstract class CrmDatabase : RoomDatabase() {
@@ -177,6 +177,28 @@ private val MIGRATION_16_17 = object : Migration(16, 17) {
     }
 }
 
+/** Additive: how messages greet a client. Null until the owner changes it. */
+private val MIGRATION_17_18 = object : Migration(17, 18) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `clients` ADD COLUMN `greetingName` TEXT")
+    }
+}
+
+/** Additive: the day a one-off expense was paid. */
+private val MIGRATION_18_19 = object : Migration(18, 19) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `running_costs` ADD COLUMN `spentOn` TEXT")
+    }
+}
+
+/** Additive: a receipt photo on a cost or on a visit's materials. */
+private val MIGRATION_19_20 = object : Migration(19, 20) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `running_costs` ADD COLUMN `receiptPath` TEXT")
+        db.execSQL("ALTER TABLE `visits` ADD COLUMN `receiptPath` TEXT")
+    }
+}
+
 object DatabaseProvider {
     @Volatile
     private var instance: CrmDatabase? = null
@@ -196,6 +218,9 @@ object DatabaseProvider {
                     MIGRATION_14_15,
                     MIGRATION_15_16,
                     MIGRATION_16_17,
+                    MIGRATION_17_18,
+                    MIGRATION_18_19,
+                    MIGRATION_19_20,
                 )
                 // Only reached for versions older than 10, which never held
                 // unsynced work from a shipped build. From 11 onward every

@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui
 
+import uk.co.jwgardenservices.crm.data.repository.createInvoiceOrHold
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.LocalDate
@@ -74,6 +75,8 @@ data class CrmUiState(
 class CrmViewModel(
     private val repository: CrmRepository = ServiceLocator.crmRepository,
     private val syncEngine: SyncEngine = ServiceLocator.syncEngine,
+    /** False only in screenshot tests, which run on an in-memory database with no server. */
+    autoSync: Boolean = true,
 ) : ViewModel() {
     private val saving = MutableStateFlow(false)
     private val offline = MutableStateFlow(false)
@@ -83,6 +86,14 @@ class CrmViewModel(
     /** Changes the server rejected. They stay queued until retried or discarded. */
     val failedWrites: StateFlow<List<OutboxEntry>> = repository.observeFailedWrites()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Changes still waiting to go up, for the sync screen. */
+    val pendingWriteList: StateFlow<List<OutboxEntry>> = repository.observePendingWriteList()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun syncNowFromUser() {
+        viewModelScope.launch { runCatching { syncNow() } }
+    }
 
     fun retryFailedWrite(id: String? = null) {
         viewModelScope.launch {
@@ -167,11 +178,16 @@ class CrmViewModel(
     )
 
     init {
-        viewModelScope.launch { syncNow() }
+        if (autoSync) viewModelScope.launch { syncNow() }
     }
 
     fun refresh() {
         viewModelScope.launch { syncNow() }
+    }
+
+    /** For pull to refresh: returns when the sync is done, so the spinner can stop. */
+    suspend fun refreshNow() {
+        runCatching { syncNow() }
     }
 
     suspend fun saveClient(draft: ClientDraft, existing: Client?) {
@@ -183,6 +199,10 @@ class CrmViewModel(
             }
         }
     }
+
+    /** A new client added while booking them in; returns the new client's id. */
+    suspend fun addClientForBooking(draft: ClientDraft): String =
+        withSavingResult { repository.createClient(draft) }
 
     /** Nicknames the voice assistant answers to; local to this phone. */
     suspend fun voiceAliases(clientId: String): List<String> =
@@ -267,6 +287,10 @@ class CrmViewModel(
     suspend fun jobPhotos(jobId: String): List<JobPhotoWithUrl> =
         repository.jobPhotos(jobId)
 
+    suspend fun uploadReceipt(bytes: ByteArray): String = repository.uploadReceipt(bytes)
+
+    suspend fun receiptUrl(path: String): String = repository.receiptUrl(path)
+
     suspend fun uploadJobPhoto(
         jobId: String,
         bytes: ByteArray,
@@ -288,16 +312,19 @@ class CrmViewModel(
             // Flush anything waiting first: the refresh after creation must be
             // able to see the server's new invoice.
             runCatching { syncEngine.syncNow() }
-            repository.createInvoice(input)
+            repository.createInvoiceOrHold(input)
         }
 
     suspend fun sendInvoice(
         invoiceId: String,
         pdfBase64: String,
+        message: String? = null,
     ): SendInvoiceResult = withSavingResult {
         runCatching { syncEngine.syncNow() }
-        repository.sendInvoice(invoiceId, pdfBase64)
+        repository.sendInvoice(invoiceId, pdfBase64, message = message)
     }
+
+    suspend fun markInvoiceSent(id: String): Boolean = withSavingResult { repository.markInvoiceSent(id) }
 
     suspend fun markInvoicePaid(id: String) {
         withSaving { repository.markInvoicePaid(id) }
@@ -306,6 +333,16 @@ class CrmViewModel(
     suspend fun updateInvoiceDraft(id: String, dueDate: String?, notes: String?) {
         withSaving { repository.updateInvoiceDraft(id, dueDate, notes) }
     }
+
+    /** "Plants £62" onto a draft: on its latest visit as materials, then rebuilt. */
+    suspend fun addToDraft(id: String, amount: Double, note: String) =
+        withSavingResult {
+            uk.co.jwgardenservices.crm.data.repository.DraftExtras.addToDraft(
+                repository,
+                id,
+                uk.co.jwgardenservices.crm.data.repository.DraftExtras.Request(amount, note),
+            ) { syncEngine.syncNow() }
+        }
 
     suspend fun rebuildInvoice(id: String): RebuildInvoiceResult = withSavingResult {
         runCatching { syncEngine.syncNow() }
@@ -423,6 +460,9 @@ class CrmViewModel(
         syncError.value = result.error
         if (!result.offline) {
             runCatching { repository.reconcileLocalInvoices() }
+            runCatching { repository.reconcileLocalQuotes() }
+            runCatching { repository.clearLoggingNotes() }
+            runCatching { repository.repairInvoicedVisits() }
         }
     }
 

@@ -39,14 +39,25 @@ fun ContactButtons(
     clientName: String? = null,
     defaultMessage: String? = null,
     modifier: Modifier = Modifier,
+    /** Keep every icon in place, faded when there is no number or address, so lists line up. */
+    alwaysShow: Boolean = false,
 ) {
     val context = LocalContext.current
     val number = phone?.trim()?.takeIf { it.isNotEmpty() }
     val place = address?.trim()?.takeIf { it.isNotEmpty() }
     var messaging by remember { mutableStateOf(false) }
-    if (number == null && place == null) return
+    if (number == null && place == null && !alwaysShow) return
+    val faded = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
 
     Row(modifier = modifier) {
+        if (number == null && alwaysShow) {
+            IconButton(onClick = {}, enabled = false) {
+                Icon(Icons.Outlined.Call, contentDescription = "No phone number saved", tint = faded, modifier = Modifier.size(22.dp))
+            }
+            IconButton(onClick = {}, enabled = false) {
+                Icon(Icons.Outlined.Sms, contentDescription = null, tint = faded, modifier = Modifier.size(22.dp))
+            }
+        }
         if (number != null) {
             IconButton(
                 onClick = { launch(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")), "No phone app found") },
@@ -65,6 +76,10 @@ fun ContactButtons(
                 },
             ) {
                 Icon(Icons.Outlined.Navigation, contentDescription = "Navigate", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+            }
+        } else if (alwaysShow) {
+            IconButton(onClick = {}, enabled = false) {
+                Icon(Icons.Outlined.Navigation, contentDescription = "No address saved", tint = faded, modifier = Modifier.size(22.dp))
             }
         }
     }

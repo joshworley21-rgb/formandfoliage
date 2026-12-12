@@ -72,6 +72,8 @@ import uk.co.jwgardenservices.crm.data.model.ScheduledJob
 import uk.co.jwgardenservices.crm.data.model.SeriesDraft
 import uk.co.jwgardenservices.crm.data.model.SeriesEditInput
 import uk.co.jwgardenservices.crm.data.model.Visit
+import uk.co.jwgardenservices.crm.ui.common.HoursDropdown
+import uk.co.jwgardenservices.crm.ui.common.TimeDropdown
 import uk.co.jwgardenservices.crm.data.model.VisitDraft
 import uk.co.jwgardenservices.crm.domain.BillingSource
 import uk.co.jwgardenservices.crm.domain.Frequency
@@ -119,11 +121,28 @@ internal fun JobEditorDialog(
     onBookSeries: (SeriesDraft) -> Unit,
     onDelete: ((wholeSeries: Boolean) -> Unit)?,
     onEditSeries: (() -> Unit)? = null,
+    /** For a new booking started from a client, e.g. Home's "due again" list. */
+    initialClientId: String? = null,
+    /**
+     * A visit in a run, saved for "this and later visits": the time, length
+     * and notes for every remaining visit, and the new day of the week when
+     * the date moved to another weekday.
+     */
+    onSaveRun: ((time: String, minutes: Int, notes: String?, weekday: java.time.DayOfWeek?) -> Unit)? = null,
+    /** For "not on the rota yet" in the picker. */
+    jobs: List<ScheduledJob> = emptyList(),
+    /** Adds a new client typed into the picker and returns their id; null hides "add new". */
+    onCreateClient: (suspend (uk.co.jwgardenservices.crm.data.model.ClientDraft) -> String)? = null,
 ) {
     val starts = parseTimestamp(existing?.startsAt)
+    // No client picked for you: the first one on the list was a trap.
     var clientId by remember(existing?.id) {
-        mutableStateOf(existing?.clientId ?: clients.firstOrNull()?.id.orEmpty())
+        mutableStateOf(existing?.clientId ?: initialClientId.orEmpty())
     }
+    var newClient by remember(existing?.id) { mutableStateOf<NewClientFields?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var creatingClient by remember { mutableStateOf(false) }
+    var clientError by remember { mutableStateOf<String?>(null) }
     var date by remember(existing?.id, defaultDate) {
         mutableStateOf(starts?.localDate()?.toString() ?: defaultDate?.toString() ?: todayIso())
     }
@@ -138,23 +157,38 @@ internal fun JobEditorDialog(
     var frequency by remember { mutableStateOf(Frequency.FORTNIGHTLY) }
     var occurrences by remember { mutableStateOf("12") }
     var confirmDelete by remember { mutableStateOf<DeleteMode?>(null) }
+    // For a visit in a run: change just this one, or it and the rest of the run.
+    var wholeRun by remember(existing?.id) { mutableStateOf(false) }
 
     val durationValue = duration.toIntOrNull() ?: 0
     val dateValid = parseDate(date) != null
     val timeValid = runCatching { LocalTime.parse(time) }.isSuccess
-    val canSave = clientId.isNotBlank() && dateValid && timeValid && durationValue > 0 && !saving
     val creating = existing == null
+    val hasClient = clientId.isNotBlank() || (creating && newClient?.name?.isNotBlank() == true && onCreateClient != null)
+    val canSave = hasClient && dateValid && timeValid && durationValue > 0 && !saving && !creatingClient
 
     JwDialog(onDismissRequest = onDismiss, maxHeight = 760.dp) {
-                DialogTitle(if (creating) "Book a job" else "Edit job")
+                DialogTitle(if (creating) "Add to the rota" else "Edit job")
 
-                OptionPicker(
-                    options = clients,
-                    selected = clients.find { it.id == clientId },
-                    label = { it?.name ?: "Choose client" },
-                    enabled = true,
-                    onSelect = { clientId = it.id },
-                )
+                if (creating) {
+                    ClientChooser(
+                        clients = clients,
+                        jobs = jobs,
+                        selectedId = clientId,
+                        onSelect = { clientId = it },
+                        newClient = newClient,
+                        onNewClient = { newClient = it },
+                        canAddNew = onCreateClient != null,
+                    )
+                } else {
+                    OptionPicker(
+                        options = clients,
+                        selected = clients.find { it.id == clientId },
+                        label = { it?.name ?: "Choose client" },
+                        enabled = true,
+                        onSelect = { clientId = it.id },
+                    )
+                }
 
                 DateField(
                     value = date,
@@ -162,12 +196,30 @@ internal fun JobEditorDialog(
                     label = "Date",
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // One tap for the usual moves, no calendar needed.
+                run {
+                    val current = parseDate(date) ?: LocalDate.now()
+                    val presets = if (creating) {
+                        val today = LocalDate.now()
+                        listOf("Today" to today, "Tomorrow" to today.plusDays(1), today.plusDays(2).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.UK) to today.plusDays(2))
+                    } else {
+                        listOf("−1 day" to current.minusDays(1), "+1 day" to current.plusDays(1), "+1 week" to current.plusWeeks(1))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        presets.forEach { (label, day) ->
+                            androidx.compose.material3.FilterChip(
+                                selected = creating && date == day.toString(),
+                                onClick = { date = day.toString() },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                    TimeDropdown(
                         value = time,
                         onValueChange = { time = it },
-                        label = { Text("Start (HH:mm)") },
-                        singleLine = true,
+                        label = "Starts at",
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(12.dp))
@@ -176,6 +228,16 @@ internal fun JobEditorDialog(
                         modifier = Modifier.weight(1f),
                         onPick = { duration = it.toString() },
                     )
+                }
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(listOf(1, 2, 3, 4, 5, 8).size) { i ->
+                        val h = listOf(1, 2, 3, 4, 5, 8)[i]
+                        androidx.compose.material3.FilterChip(
+                            selected = durationValue == h * 60,
+                            onClick = { duration = (h * 60).toString() },
+                            label = { Text("$h h") },
+                        )
+                    }
                 }
 
                 OutlinedTextField(
@@ -188,67 +250,88 @@ internal fun JobEditorDialog(
                 )
 
                 if (creating) {
-                    SettingSwitchRow(
-                        title = "Repeats",
-                        description = "Books the whole run on the calendar at once.",
-                        checked = repeats,
-                        onCheckedChange = { repeats = it },
-                    )
+                    // How often, in one tap: a run is booked on the calendar all at once.
+                    Text("How often", style = MaterialTheme.typography.labelLarge)
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        androidx.compose.material3.FilterChip(
+                            selected = !repeats,
+                            onClick = { repeats = false },
+                            label = { Text("Just once") },
+                        )
+                        FREQUENCY_OPTIONS.forEach { (value, label) ->
+                            androidx.compose.material3.FilterChip(
+                                selected = repeats && frequency == value,
+                                onClick = {
+                                    repeats = true
+                                    frequency = value
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
 
                     if (repeats) {
-                        OptionPicker(
-                            options = FREQUENCY_OPTIONS.map { it.first },
-                            selected = frequency,
-                            label = { value ->
-                                value?.let { FREQUENCY_LABELS[it] ?: it.wire } ?: "Frequency"
-                            },
-                            enabled = true,
-                            onSelect = { frequency = it },
-                        )
-                        OutlinedTextField(
-                            value = occurrences,
-                            onValueChange = { occurrences = it },
-                            label = { Text("Number of visits (1–60)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                if (existing?.seriesId != null && onEditSeries != null) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(JwTokens.smallRadius),
-                        color = MaterialTheme.colorScheme.secondary,
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "Part of a repeating run",
-                                style = MaterialTheme.typography.titleSmall,
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = occurrences,
+                                onValueChange = { occurrences = it },
+                                label = { Text("Visits") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.width(110.dp),
                             )
+                            Spacer(Modifier.width(12.dp))
+                            val count = occurrences.toIntOrNull()?.coerceIn(1, 60)
+                            val start = parseDate(date)
                             Text(
-                                text = "Move the time or rhythm of every visit still to come, without touching the ones already done.",
+                                text = if (count != null && start != null) {
+                                    "Last one ${uk.co.jwgardenservices.crm.domain.RotaBooking.lastVisit(start, frequency, count).formatDayMonthYear()}"
+                                } else {
+                                    "1 to 60 visits"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            OutlinedButton(
-                                onClick = onEditSeries,
-                                enabled = !saving,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Edit the whole run")
-                            }
                         }
                     }
                 }
 
-                if (errorMessage != null) {
+                if (existing?.seriesId != null && onSaveRun != null) {
+                    Text("Apply to", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.FilterChip(
+                            selected = !wholeRun,
+                            onClick = { wholeRun = false },
+                            label = { Text("This visit") },
+                        )
+                        androidx.compose.material3.FilterChip(
+                            selected = wholeRun,
+                            onClick = { wholeRun = true },
+                            label = { Text("This and later visits") },
+                        )
+                    }
+                    if (wholeRun) {
+                        val original = starts?.localDate()
+                        val picked = parseDate(date)
+                        val dayMove = picked != null && original != null && picked.dayOfWeek != original.dayOfWeek
+                        Text(
+                            text = "Every remaining visit gets this time, length and notes" +
+                                (if (dayMove) ", and moves to ${picked!!.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)}s" else "") +
+                                ". Visits already done stay as they are.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (onEditSeries != null) {
+                        TextButton(onClick = onEditSeries, enabled = !saving) { Text("Change how often it repeats") }
+                    }
+                }
+
+                (clientError ?: errorMessage)?.let { message ->
                     Text(
-                        text = errorMessage,
+                        text = message,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -281,7 +364,39 @@ internal fun JobEditorDialog(
                     Spacer(Modifier.width(6.dp))
                     Button(
                         enabled = canSave,
-                        onClick = {
+                        onClick = book@{
+                            val pendingClient = newClient
+                            if (creating && clientId.isBlank() && pendingClient != null && onCreateClient != null) {
+                                // A new client first, then the booking for them.
+                                creatingClient = true
+                                scope.launch {
+                                    try {
+                                        val id = onCreateClient(pendingClient.draft())
+                                        clientId = id
+                                        newClient = null
+                                        val draft = JobDraft(
+                                            id = null, clientId = id, date = date, time = time,
+                                            durationMinutes = durationValue, notes = notes,
+                                        )
+                                        if (repeats) {
+                                            onBookSeries(
+                                                SeriesDraft(
+                                                    clientId = id, date = date, time = time,
+                                                    durationMinutes = durationValue, notes = notes,
+                                                    frequency = frequency, occurrences = occurrences.toIntOrNull() ?: 1,
+                                                ),
+                                            )
+                                        } else {
+                                            onSave(draft)
+                                        }
+                                    } catch (error: Exception) {
+                                        clientError = error.message ?: "Couldn't add the client"
+                                    } finally {
+                                        creatingClient = false
+                                    }
+                                }
+                                return@book
+                            }
                             val draft = JobDraft(
                                 id = existing?.id,
                                 clientId = clientId,
@@ -290,7 +405,16 @@ internal fun JobEditorDialog(
                                 durationMinutes = durationValue,
                                 notes = notes,
                             )
-                            if (creating && repeats) {
+                            if (!creating && wholeRun && existing?.seriesId != null && onSaveRun != null) {
+                                val original = starts?.localDate()
+                                val picked = parseDate(date)
+                                onSaveRun(
+                                    time,
+                                    durationValue,
+                                    notes.ifBlank { null },
+                                    picked?.dayOfWeek?.takeIf { original != null && it != original.dayOfWeek },
+                                )
+                            } else if (creating && repeats) {
                                 onBookSeries(
                                     SeriesDraft(
                                         clientId = clientId,
@@ -363,28 +487,31 @@ internal fun CompleteJobDialog(
         missed: Boolean,
         amount: Double,
     ) -> Unit,
+    /** Start with no hours, so the owner always says how long it really took. */
+    askHours: Boolean = false,
 ) {
     var hours by remember(job.id) {
-        mutableStateOf((job.durationMinutes / 60.0).toString())
+        mutableStateOf(if (askHours) "" else (job.durationMinutes / 60.0).toString())
     }
     var materials by remember(job.id) { mutableStateOf("0") }
     var materialsNote by remember(job.id) { mutableStateOf("") }
     var description by remember(job.id) { mutableStateOf(job.notes.orEmpty()) }
     var missed by remember(job.id) { mutableStateOf(false) }
     var enteringAnyway by remember(job.id) { mutableStateOf(false) }
+    // A one-off figure for this job instead of the client's saved rate.
+    var ownPrice by remember(job.id) { mutableStateOf(false) }
+    var price by remember(job.id) { mutableStateOf("") }
 
     val hoursValue = hours.toDoubleOrNull() ?: 0.0
     val materialsValue = materials.toDoubleOrNull() ?: 0.0
-    val amount = if (missed) {
-        0.0
-    } else {
-        client?.let {
-            priceVisit(
-                BillingSource(it.billingMode, it.hourlyRate, it.fixedPrice),
-                hoursValue,
-                materialsValue,
-            )
-        } ?: 0.0
+    val fromRate = client?.let {
+        priceVisit(BillingSource(it.billingMode, it.hourlyRate, it.fixedPrice), hoursValue, materialsValue)
+    } ?: 0.0
+    val priceValue = price.trim().removePrefix("£").toDoubleOrNull()
+    val amount = when {
+        missed -> 0.0
+        ownPrice -> uk.co.jwgardenservices.crm.domain.round2((priceValue ?: 0.0) + materialsValue)
+        else -> fromRate
     }
 
     JwDialog(onDismissRequest = onDismiss, maxHeight = 720.dp) {
@@ -442,12 +569,9 @@ internal fun CompleteJobDialog(
 
                     if (!missed) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(
+                            HoursDropdown(
                                 value = hours,
                                 onValueChange = { hours = it },
-                                label = { Text("Hours") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier.weight(1f),
                             )
                             if (!isStaff) {
@@ -469,6 +593,32 @@ internal fun CompleteJobDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        if (!isStaff) {
+                            SettingSwitchRow(
+                                title = "Set a price for this job",
+                                description = "One figure instead of the client's saved rate. Their rate isn't changed.",
+                                checked = ownPrice,
+                                onCheckedChange = { on ->
+                                    ownPrice = on
+                                    if (on && price.isBlank()) {
+                                        val labour = fromRate - materialsValue
+                                        if (labour > 0) price = String.format(java.util.Locale.UK, "%.2f", labour)
+                                    }
+                                },
+                                enabled = !saving,
+                            )
+                            if (ownPrice) {
+                                OutlinedTextField(
+                                    value = price,
+                                    onValueChange = { price = it },
+                                    label = { Text("Price for the work (£)") },
+                                    singleLine = true,
+                                    isError = priceValue == null,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
                     }
 
                     OutlinedTextField(
@@ -489,7 +639,8 @@ internal fun CompleteJobDialog(
                                 text = if (missed) {
                                     "Charge: nothing (this job did not happen)"
                                 } else {
-                                    "Visit total: ${money(amount)}"
+                                    "Visit total: ${money(amount)}" +
+                                        if (ownPrice) " (set price + materials)" else ""
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -515,7 +666,8 @@ internal fun CompleteJobDialog(
                         TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
                         Spacer(Modifier.width(6.dp))
                         Button(
-                            enabled = !saving,
+                            enabled = !saving && (missed || !askHours || hoursValue > 0) &&
+                                (missed || !ownPrice || priceValue != null),
                             onClick = {
                                 onComplete(
                                     hoursValue,
@@ -540,6 +692,7 @@ internal fun CompleteJobDialog(
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun MoveJobDialog(
     job: ScheduledJob,
@@ -548,79 +701,111 @@ internal fun MoveJobDialog(
     errorMessage: String?,
     onDismiss: () -> Unit,
     onMove: (date: String, time: String) -> Unit,
+    /**
+     * A visit in a run, moved for "this and all future visits": every
+     * remaining visit goes to the new day of the week and time.
+     */
+    onMoveRun: ((date: LocalDate, time: String) -> Unit)? = null,
 ) {
     val starts = parseTimestamp(job.startsAt)
-    val time = starts?.formatTime() ?: "09:00"
+    val fromTime = starts?.formatTime() ?: "09:00"
     val startDay = starts?.localDate() ?: LocalDate.now()
     var date by remember(job.id) { mutableStateOf(startDay.toString()) }
-
-    val presets = listOf(
-        "Next day" to startDay.plusDays(1),
-        "In 2 days" to startDay.plusDays(2),
-        "Next week" to startDay.plusDays(7),
-    )
-    val dateValid = parseDate(date) != null
+    var time by remember(job.id) { mutableStateOf(fromTime) }
+    val picked = parseDate(date)
+    val inRun = job.seriesId != null && onMoveRun != null
+    val moved = picked != null && (picked != startDay || time != fromTime)
+    val dayName = { d: java.time.DayOfWeek -> d.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK) }
 
     JwDialog(onDismissRequest = onDismiss) {
-                DialogTitle("Move ${clientName}'s job")
-                Text(
-                    text = "Currently ${startDay.formatDayMonthYear()} at $time. The time stays the same wherever it lands" +
-                        (if (job.seriesId != null) ", and only this visit moves — the rest of the run stays put." else "."),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        DialogTitle("Move $clientName", "Now ${startDay.formatDayMonthYear()} at $fromTime.")
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    presets.forEach { (label, day) ->
-                        OutlinedButton(
-                            onClick = { onMove(day.toString(), time) },
-                            enabled = !saving,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(label, style = MaterialTheme.typography.bodySmall)
-                                Text(
-                                    text = day.formatDayMonth(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                DateField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = "Or pick a day",
+        val presets = listOf(
+            "+1 day" to startDay.plusDays(1),
+            "+2 days" to startDay.plusDays(2),
+            "Next week" to startDay.plusDays(7),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            presets.forEach { (label, day) ->
+                androidx.compose.material3.FilterChip(
+                    selected = picked == day,
+                    onClick = { date = day.toString() },
                     enabled = !saving,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("$label · ${day.formatDayMonth()}", maxLines = 1, softWrap = false) },
                 )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            DateField(
+                value = date,
+                onValueChange = { date = it },
+                label = "New day",
+                enabled = !saving,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(10.dp))
+            TimeDropdown(
+                value = time,
+                onValueChange = { time = it },
+                label = "Time",
+                modifier = Modifier.weight(1f),
+            )
+        }
 
-                if (errorMessage != null) {
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+        if (errorMessage != null) {
+            Text(text = errorMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
 
-                HorizontalDivider()
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
+        if (inRun && moved && picked != null) {
+            // The question: just this one, or the rest of the run too?
+            val run = uk.co.jwgardenservices.crm.domain.RotaBooking.runMove(startDay, fromTime, picked, time)
+            HorizontalDivider()
+            Text("Move just this visit, or all future visits too?", style = MaterialTheme.typography.titleSmall)
+            Button(
+                onClick = { onMove(date, time) },
+                enabled = !saving,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Just this visit — ${picked.formatDayMonth()} at $time", maxLines = 1, softWrap = false)
+            }
+            OutlinedButton(
+                onClick = { onMoveRun?.invoke(picked, time) },
+                enabled = !saving && run.changes,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("This and all future visits", maxLines = 1, softWrap = false)
+            }
+            Text(
+                text = if (run.changes) {
+                    "All future: every ${dayName(startDay.dayOfWeek)} visit from now on moves to " +
+                        (run.weekday?.let { "${dayName(it)}s" } ?: "${dayName(startDay.dayOfWeek)}s") +
+                        " at $time. Visits already done stay put."
+                } else {
+                    "All future visits are already on ${dayName(startDay.dayOfWeek)}s at $fromTime. " +
+                        "To move the run, pick another day of the week or time."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
+                Spacer(Modifier.width(6.dp))
+                Button(
+                    enabled = moved && !saving,
+                    onClick = { onMove(date, time) },
                 ) {
-                    TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
-                    Spacer(Modifier.width(6.dp))
-                    Button(
-                        enabled = dateValid && !saving,
-                        onClick = { onMove(date, time) },
-                    ) {
-                        Text("Move")
-                    }
+                    Text(if (moved) "Move" else "Pick a new day")
                 }
+            }
+        }
     }
 }
 
@@ -674,20 +859,16 @@ internal fun SeriesDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                OutlinedTextField(
+                TimeDropdown(
                     value = startTime,
                     onValueChange = { startTime = it },
-                    label = { Text("Start time (HH:mm)") },
-                    singleLine = true,
+                    label = "Start time",
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = duration,
-                    onValueChange = { duration = it },
-                    label = { Text("Minutes per visit") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                DurationDropdown(
+                    selectedMinutes = duration.toIntOrNull() ?: 0,
                     modifier = Modifier.fillMaxWidth(),
+                    onPick = { duration = it.toString() },
                 )
 
                 OptionPicker(

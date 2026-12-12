@@ -22,7 +22,7 @@ import uk.co.jwgardenservices.crm.domain.parseDate
  * The native counterpart of the web app's jsPDF invoice.
  *
  * A4 at 72 points per inch, drawn with the platform PdfDocument so no third
- * party renderer or server is involved. Figures use a monospace face and are
+ * party renderer or server is involved. Figures use fixed-width digits and are
  * right-aligned so a £280 can never hide beside a £28.
  */
 object InvoicePdf {
@@ -50,7 +50,7 @@ object InvoicePdf {
         var canvas = page.canvas
         var y = MARGIN
 
-        val title = paint(20f, Typeface.BOLD, dark)
+        val title = paint(17f, Typeface.BOLD, dark)
         val heading = paint(13f, Typeface.BOLD, dark)
         val label = paint(8.5f, Typeface.BOLD, primary)
         val body = paint(9.5f, Typeface.NORMAL, dark)
@@ -86,17 +86,18 @@ object InvoicePdf {
         }
 
         // ---- Business header -------------------------------------------------
-        // The uploaded mark, if this business has one. Drawn above the name in
-        // a box that never grows taller than two name lines, so a wide logo
-        // cannot push the invoice table off the page.
-        val logo = uk.co.jwgardenservices.crm.core.Branding.load(context)
+        // The uploaded mark, if this business has one, above the name: trimmed of
+        // blank border and scaled to its box, which is capped so a tall or wide
+        // logo cannot push the invoice table off the page.
+        val logo = uk.co.jwgardenservices.crm.core.Branding.load(context)?.let(::trimMargins)
         if (logo != null) {
-            val maxWidth = 150f
-            val maxHeight = 54f
+            // Big enough to be the first thing seen; capped so a wide logo still
+            // leaves the invoice number its side of the page.
+            val maxWidth = 210f
+            val maxHeight = 80f
             val scale = minOf(
                 maxWidth / logo.width,
                 maxHeight / logo.height,
-                1f,
             )
             val width = logo.width * scale
             val height = logo.height * scale
@@ -108,8 +109,8 @@ object InvoicePdf {
             )
             y += height + 12f
         }
-        canvas.drawText(businessName, MARGIN, y + 16f, title)
-        y += 30f
+        canvas.drawText(businessName, MARGIN, y + 14f, title)
+        y += 27f
         val businessLines = buildList {
             settings?.address?.split("\n")?.forEach { add(it) }
             settings?.phone?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -151,13 +152,13 @@ object InvoicePdf {
         val descWidth = qtyRight - descX - 74f
 
         ensure(40f)
-        canvas.drawRect(MARGIN, y - 11f, right, y + 8f, band)
+        canvas.drawRect(MARGIN, y - 12f, right, y + 7f, band)
         canvas.drawText("DATE", dateX, y, label)
         canvas.drawText("WORK", descX, y, label)
         drawRight(canvas, "QTY", qtyRight, y, label)
         drawRight(canvas, "RATE", rateRight, y, label)
         drawRight(canvas, "AMOUNT", amountRight, y, label)
-        y += 19f
+        y += 22f
 
         items.forEach { item ->
             ensure(54f)
@@ -171,15 +172,21 @@ object InvoicePdf {
             drawRight(canvas, money(item.amount), amountRight, rowTop, mono)
             val descEnd = drawParagraph(
                 canvas = canvas,
-                text = item.description,
+                // Old lines may say how the visit was logged; the customer sees the work.
+                text = uk.co.jwgardenservices.crm.domain.InvoiceLines.customerText(item.description, client.billingMode == "fixed"),
                 x = descX,
                 startY = rowTop,
                 maxWidth = descWidth,
                 textPaint = body,
                 lineHeight = 12f,
             )
-            y = maxOf(descEnd, rowTop + 14f) + 7f
-            canvas.drawLine(MARGIN, y - 5f, right, y - 5f, rule)
+            // drawParagraph returns where the NEXT line would start, so the text's own
+            // bottom is a line height above it. The rule goes below the descenders
+            // with even space either side, and the next row starts under the rule.
+            val textBottom = maxOf(descEnd - 12f, rowTop)
+            val ruleY = textBottom + 7f
+            canvas.drawLine(MARGIN, ruleY, right, ruleY, rule)
+            y = ruleY + 14f
         }
 
         // ---- Totals ----------------------------------------------------------
@@ -246,10 +253,26 @@ object InvoicePdf {
     ): Paint = Paint().apply {
         isAntiAlias = true
         textSize = size
-        typeface = (if (mono) Typeface.MONOSPACE else Typeface.SANS_SERIF).let {
-            Typeface.create(it, style)
-        }
+        // Figures in the same face as the rest of the invoice, with fixed-width
+        // digits so the columns still line up: the old typewriter face for money
+        // beside a bold sans total read as two different documents.
+        typeface = Typeface.create(Typeface.SANS_SERIF, style)
+        if (mono) fontFeatureSettings = "tnum"
         this.color = color
+    }
+
+    /**
+     * The logo without the blank border many logo files carry (transparent or
+     * near-white), so the mark itself, not its padding, fills the space.
+     */
+    internal fun trimMargins(source: android.graphics.Bitmap): android.graphics.Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w < 3 || h < 3) return source
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        val box = LogoTrim.box(pixels, w, h) ?: return source
+        return android.graphics.Bitmap.createBitmap(source, box[0], box[1], box[2], box[3])
     }
 
     private fun drawRight(canvas: Canvas, text: String, rightX: Float, y: Float, paint: Paint) {
@@ -301,4 +324,36 @@ object InvoicePdf {
 
     private fun dateText(value: String?): String =
         parseDate(value)?.formatDayMonthYear() ?: (value ?: "")
+}
+
+/** Logo border trimming maths, kept free of Android classes so it is tested on the JVM. */
+internal object LogoTrim {
+    /**
+     * The part of an ARGB image worth drawing, as [left, top, width, height],
+     * with blank or transparent border cut away. Null when there is nothing
+     * to trim, or nothing would be left. Pure, so it is tested without Android.
+     */
+    fun box(pixels: IntArray, w: Int, h: Int): IntArray? {
+        if (w < 3 || h < 3) return null
+        fun blank(p: Int): Boolean {
+            val a = (p ushr 24) and 0xFF
+            if (a < 16) return true
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            return r > 245 && g > 245 && b > 245
+        }
+        var top = 0
+        var bottom = h - 1
+        var left = 0
+        var rightEdge = w - 1
+        while (top < bottom && (0 until w).all { blank(pixels[top * w + it]) }) top++
+        while (bottom > top && (0 until w).all { blank(pixels[bottom * w + it]) }) bottom--
+        while (left < rightEdge && (top..bottom).all { blank(pixels[it * w + left]) }) left++
+        while (rightEdge > left && (top..bottom).all { blank(pixels[it * w + rightEdge]) }) rightEdge--
+        if ((top == 0 && left == 0 && bottom == h - 1 && rightEdge == w - 1) || rightEdge - left < 2 || bottom - top < 2) {
+            return null
+        }
+        return intArrayOf(left, top, rightEdge - left + 1, bottom - top + 1)
+    }
 }

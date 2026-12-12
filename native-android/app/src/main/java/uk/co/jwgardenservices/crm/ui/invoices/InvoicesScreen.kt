@@ -31,6 +31,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import uk.co.jwgardenservices.crm.domain.annualRunningCosts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +58,11 @@ import uk.co.jwgardenservices.crm.data.model.Visit
 import uk.co.jwgardenservices.crm.domain.formatDateTime
 import uk.co.jwgardenservices.crm.domain.daysOverdue
 import uk.co.jwgardenservices.crm.domain.formatDayMonth
+import uk.co.jwgardenservices.crm.domain.hoursLabel
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import uk.co.jwgardenservices.crm.domain.formatDayMonthYear
 import uk.co.jwgardenservices.crm.core.TaxReservePrefs
 import uk.co.jwgardenservices.crm.domain.taxReserveAmount
@@ -82,7 +89,7 @@ import uk.co.jwgardenservices.crm.ui.common.SectionLabel
 import uk.co.jwgardenservices.crm.ui.common.StatusTile
 
 @Composable
-fun InvoicesScreen(viewModel: CrmViewModel) {
+fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -93,8 +100,31 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
     val clientNames = remember(state.clients) { state.clients.associate { it.id to it.name } }
     val warning = JwTheme.colors.attention
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
+    val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
+    val expectedProfit by TaxReservePrefs.expectedProfit.collectAsStateWithLifecycle()
+    val taxOnFullInvoice by TaxReservePrefs.fullInvoice.collectAsStateWithLifecycle()
+    val flatPot = remember(state.invoices, state.visits, taxRate, taxOnFullInvoice) {
+        uk.co.jwgardenservices.crm.domain.FlatTaxPot.work(
+            state.invoices,
+            state.visits,
+            taxRate,
+            if (taxOnFullInvoice) uk.co.jwgardenservices.crm.domain.FlatTaxPot.Basis.FullInvoice
+            else uk.co.jwgardenservices.crm.domain.FlatTaxPot.Basis.AfterExpenses,
+        )
+    }
+    // Each invoice's share of this year's tax.
+    val taxPot = remember(state.invoices, state.visits, state.runningCosts, expectedProfit) {
+        uk.co.jwgardenservices.crm.domain.TaxPot.work(
+            state.invoices,
+            state.visits,
+            state.runningCosts.annualRunningCosts(),
+            expectedAnnualProfit = expectedProfit.takeIf { it > 0 },
+            oneOffs = state.runningCosts,
+        )
+    }
 
     var creating by remember { mutableStateOf(false) }
+    var creatingOneOff by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<Invoice?>(null) }
     var editingDraft by remember { mutableStateOf<Invoice?>(null) }
@@ -110,8 +140,31 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
         else -> invoices.filter { it.status == statusFilter }
     }
 
+    val confirmTap = uk.co.jwgardenservices.crm.ui.common.rememberConfirmHaptic()
+
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+
+    var previewing by remember { mutableStateOf<Pair<Invoice, List<android.graphics.Bitmap>>?>(null) }
+    var sendQueue by remember { mutableStateOf<List<Invoice>>(emptyList()) }
+    fun previewPdf(invoice: Invoice) {
+        scope.launch {
+            busyId = invoice.id
+            try {
+                val client = state.clients.find { it.id == invoice.clientId }
+                    ?: error("This invoice's client is missing")
+                val items = viewModel.invoiceItems(invoice.id)
+                val pages = withContext(Dispatchers.IO) {
+                    InvoicePreview.render(InvoicePdf.build(context, invoice, client, items, state.settings))
+                }
+                previewing = invoice to pages
+            } catch (error: Exception) {
+                toast(error.message ?: "Could not build the PDF")
+            } finally {
+                busyId = null
+            }
+        }
     }
 
     fun sharePdf(invoice: Invoice) {
@@ -133,7 +186,31 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
         }
     }
 
-    fun shareViaWhatsApp(invoice: Invoice) {
+    // The usual message for an invoice: "Hi [name] … my invoice for [months] … Thanks Josh."
+    val ownerName by uk.co.jwgardenservices.crm.voice.AssistantPreferences.ownerNameFlow(context)
+        .collectAsStateWithLifecycle(initialValue = "")
+    fun defaultMessage(invoice: Invoice): String {
+        val client = state.clients.find { it.id == invoice.clientId } ?: return ""
+        val dates = state.visits.filter { it.invoiceId == invoice.id }.mapNotNull { parseDate(it.visitDate) }
+            .ifEmpty { listOfNotNull(parseDate(invoice.periodStart), parseDate(invoice.periodEnd)) }
+            .ifEmpty { listOfNotNull(parseDate(invoice.issueDate)) }
+        val owner = ownerName.trim().ifBlank { uk.co.jwgardenservices.crm.voice.VoiceLines.OWNER_NAME }
+        return uk.co.jwgardenservices.crm.domain.InvoiceMessage.forClient(client, dates, owner)
+    }
+    // Send / WhatsApp open the message first, to read and edit before it goes.
+    var composing by remember { mutableStateOf<Invoice?>(null) }
+    var composingMessage by remember { mutableStateOf<String?>(null) }
+    // The secretary's "check and send": open this invoice's Send screen, once it is loaded.
+    val pendingSend by uk.co.jwgardenservices.crm.ui.main.PendingNavigation.sendInvoice.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSend, state.invoices) {
+        val request = pendingSend ?: return@LaunchedEffect
+        val invoice = state.invoices.firstOrNull { it.id == request.invoiceId } ?: return@LaunchedEffect
+        composing = invoice
+        composingMessage = request.message
+        uk.co.jwgardenservices.crm.ui.main.PendingNavigation.sendInvoice.value = null
+    }
+
+    fun shareViaWhatsApp(invoice: Invoice, message: String? = null) {
         scope.launch {
             busyId = invoice.id
             try {
@@ -143,13 +220,20 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                 val file = withContext(Dispatchers.IO) {
                     InvoicePdf.build(context, invoice, client, items, state.settings)
                 }
-                val due = invoice.dueDate?.let { parseDate(it)?.formatDayMonth() }
-                val message = buildString {
-                    append("Hi ${client.name}, here's invoice ${invoice.number} for ${money(invoice.total)}")
-                    if (due != null) append(" — due $due")
-                    append(". Thanks!")
-                }
-                PdfSharing.shareViaWhatsApp(context, file, message)
+                val text = message ?: defaultMessage(invoice)
+                // WhatsApp keeps the PDF but drops the text: copy it to paste as the caption.
+                uk.co.jwgardenservices.crm.ui.common.Clipboard.copy(context, "Invoice message", text)
+                PdfSharing.shareViaWhatsApp(context, file, text, client.phone)
+                // Sent by WhatsApp: a draft becomes sent, today.
+                val marked = runCatching { viewModel.markInvoiceSent(invoice.id) }.getOrDefault(false)
+                toast(
+                    (if (marked) "${invoice.number} marked sent. " else "") +
+                        if (client.phone.isNullOrBlank()) {
+                            "Message copied — pick ${client.name}'s chat, hold the caption box, tap Paste"
+                        } else {
+                            "Message copied — hold the caption box and tap Paste"
+                        },
+                )
             } catch (error: Exception) {
                 toast(error.message ?: "Could not build the PDF")
             } finally {
@@ -158,7 +242,15 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
         }
     }
 
-    fun send(invoice: Invoice) {
+    fun send(invoice: Invoice, message: String? = null) {
+        // No signal: queue it, and it emails itself when the phone is back online.
+        if (!invoice.id.startsWith("local-") &&
+            !uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.online(context)
+        ) {
+            uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id, message ?: defaultMessage(invoice))
+            toast("No signal: ${invoice.number} will send itself when you're back online")
+            return
+        }
         scope.launch {
             busyId = invoice.id
             try {
@@ -171,12 +263,17 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                 val base64 = withContext(Dispatchers.IO) {
                     Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
                 }
-                val result = viewModel.sendInvoice(invoice.id, base64)
+                val result = viewModel.sendInvoice(invoice.id, base64, message ?: defaultMessage(invoice))
                 if (result.sent) {
+                    confirmTap()
                     toast("Invoice emailed to ${result.to ?: "the client"}")
                 } else {
                     toast(result.reason ?: "Email is not set up yet")
                 }
+            } catch (error: java.io.IOException) {
+                // The connection dropped mid-send: try again by itself later.
+                uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id, message ?: defaultMessage(invoice))
+                toast("Signal dropped: ${invoice.number} will send itself when you're back online")
             } catch (error: Exception) {
                 toast(error.message ?: "Could not send the invoice")
             } finally {
@@ -185,10 +282,78 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
         }
     }
 
+    // "Send all drafts": each draft's PDF in turn, to send or skip.
+    fun nextInQueue() {
+        val rest = sendQueue.drop(1)
+        sendQueue = rest
+        previewing = null
+        if (rest.isEmpty()) toast("That's all the drafts") else previewPdf(rest.first())
+    }
+
+    composing?.let { invoice ->
+        val client = state.clients.find { it.id == invoice.clientId }
+        if (client == null) {
+            composing = null
+        } else {
+            SendInvoiceDialog(
+                invoice = invoice,
+                client = client,
+                defaultMessage = defaultMessage(invoice),
+                initialMessage = composingMessage,
+                onDismiss = {
+                    composing = null
+                    composingMessage = null
+                },
+                onEmail = { message ->
+                    composing = null
+                    composingMessage = null
+                    send(invoice, message)
+                },
+                onWhatsApp = { message ->
+                    composing = null
+                    composingMessage = null
+                    shareViaWhatsApp(invoice, message)
+                },
+            )
+        }
+    }
+
+    previewing?.let { (invoice, pages) ->
+        val queued = sendQueue.firstOrNull()?.id == invoice.id
+        InvoicePdfPreviewDialog(
+            pages = pages,
+            title = "${invoice.number} · ${clientNames[invoice.clientId] ?: "Client"}" +
+                if (queued) "  (${sendQueue.size} left)" else "",
+            note = if (invoice.status == "draft") {
+                "This is the PDF that will be sent. Edit the draft first if anything needs changing."
+            } else {
+                "This is the PDF as sent."
+            },
+            confirmLabel = "Send",
+            dismissLabel = if (queued) "Skip" else null,
+            onDismiss = { if (queued) nextInQueue() else previewing = null },
+            onConfirm = if (invoice.status == "draft") {
+                {
+                    if (queued) {
+                        send(invoice)
+                        nextInQueue()
+                    } else {
+                        previewing = null
+                        composing = invoice
+                    }
+                }
+            } else {
+                null
+            },
+        )
+    }
+
+
     fun markPaid(invoice: Invoice) {
         scope.launch {
             try {
                 viewModel.markInvoicePaid(invoice.id)
+                confirmTap()
                 toast("${invoice.number} marked paid")
             } catch (error: Exception) {
                 toast(error.message ?: "Could not mark it paid")
@@ -218,9 +383,19 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
 
     Column(Modifier.fillMaxSize()) {
         CompactScreenHeader(
-            title = "Invoices",
-            subtitle = "Owed, sent and paid",
+            // Under the Billing tabs the page is "Billing", as the bottom bar calls it.
+            title = if (tabs != null) "Billing" else "Invoices",
+            subtitle = if (tabs != null) "Invoices and the visits behind them" else "Owed, sent and paid",
             actions = {
+                PillButton(
+                    label = "One-off",
+                    style = uk.co.jwgardenservices.crm.ui.common.PillStyle.OnForest,
+                    enabled = state.clients.isNotEmpty(),
+                    onClick = {
+                        createError = null
+                        creatingOneOff = true
+                    },
+                )
                 PillButton(
                     label = "New invoice",
                     enabled = state.clients.isNotEmpty(),
@@ -231,6 +406,7 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                 )
             },
         )
+        tabs?.invoke()
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -268,6 +444,8 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                 visits = state.visits,
                 clientNames = clientNames,
                 busy = state.saving,
+                vatRate = state.settings?.takeIf { it.vatRegistered }?.vatRate ?: 0.0,
+                settings = state.settings,
                 onCreate = { client, visitIds ->
                     scope.launch {
                         try {
@@ -281,6 +459,20 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                     }
                 },
             )
+        }
+
+        val drafts = invoices.filter { it.status == "draft" && !it.id.startsWith("local-") }
+        if (drafts.size >= 2) {
+            item {
+                Button(
+                    onClick = {
+                        sendQueue = drafts
+                        previewPdf(drafts.first())
+                    },
+                    enabled = busyId == null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Check and send all ${drafts.size} drafts") }
+            }
         }
 
         if (invoices.isEmpty()) {
@@ -310,6 +502,8 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                 clientName = clientNames[invoice.clientId] ?: "Client",
                 warning = warning,
                 taxRatePercent = taxRate,
+                taxToSave = if (taxFromProfit) taxPot.perInvoice[invoice.id] else null,
+                flatTax = if (taxFromProfit) null else flatPot.lines[invoice.id],
                 busy = busyId == invoice.id,
                 lastEvent = state.invoiceEmailEvents.firstOrNull { it.invoiceId == invoice.id },
                 events = state.invoiceEmailEvents.filter { it.invoiceId == invoice.id },
@@ -318,8 +512,9 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                     historyId = if (historyId == invoice.id) null else invoice.id
                 },
                 onPdf = { sharePdf(invoice) },
-                onWhatsApp = { shareViaWhatsApp(invoice) },
-                onSend = { send(invoice) },
+                onPreview = { previewPdf(invoice) },
+                onWhatsApp = { composing = invoice },
+                onSend = { composing = invoice },
                 onPaid = { markPaid(invoice) },
                 onEdit = {
                     draftError = null
@@ -359,6 +554,39 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
         )
     }
 
+    if (creatingOneOff) {
+        OneOffInvoiceDialog(
+            clients = state.clients,
+            vatRate = if (state.settings?.vatRegistered == true) state.settings!!.vatRate else 0.0,
+            saving = state.saving,
+            errorMessage = createError,
+            onDismiss = {
+                if (!state.saving) {
+                    creatingOneOff = false
+                    createError = null
+                }
+            },
+            onCreate = { input ->
+                scope.launch {
+                    createError = null
+                    try {
+                        val result = viewModel.createInvoice(input)
+                        creatingOneOff = false
+                        toast(
+                            if (result.invoiceId.startsWith("local-")) {
+                                "No signal: saved as a draft on the phone. It gets its number when you're online."
+                            } else {
+                                "Draft ${result.number} created"
+                            },
+                        )
+                    } catch (error: Exception) {
+                        createError = error.message ?: "Could not create the invoice"
+                    }
+                }
+            },
+        )
+    }
+
     editingDraft?.let { invoice ->
         DraftInvoiceDialog(
             invoice = invoice,
@@ -381,6 +609,28 @@ fun InvoicesScreen(viewModel: CrmViewModel) {
                         draftError = error.message ?: "Could not update the invoice"
                     }
                 }
+            },
+            onAddExtra = { note, amount ->
+                scope.launch {
+                    draftError = null
+                    try {
+                        val outcome = viewModel.addToDraft(invoice.id, amount, note)
+                        editingDraft = null
+                        toast(
+                            if (outcome.rebuilt && outcome.newTotal != null) {
+                                "Added ${money(amount)} for $note — ${invoice.number} is now ${money(outcome.newTotal)}"
+                            } else {
+                                "Added to the visit — tap Rebuild when you have signal"
+                            },
+                        )
+                    } catch (error: Exception) {
+                        draftError = error.message ?: "Could not add that"
+                    }
+                }
+            },
+            onUndraft = {
+                editingDraft = null
+                deleting = invoice
             },
             onRebuild = {
                 scope.launch {
@@ -471,7 +721,8 @@ private fun OwedBand(
                 label = "Overdue",
                 count = counts["overdue"] ?: 0,
                 icon = Icons.Outlined.ErrorOutline,
-                tint = MaterialTheme.colorScheme.errorContainer,
+                // The tile sits on forest in both themes: a light coral reads on it either way.
+                tint = androidx.compose.ui.graphics.Color(0xFFFF9A85),
                 active = filter == "overdue",
                 onClick = { onFilter("overdue") },
                 modifier = Modifier.weight(1f),
@@ -490,11 +741,15 @@ private fun OwedBand(
 }
 
 @Composable
-private fun InvoiceCard(
+internal fun InvoiceCard(
     invoice: Invoice,
     clientName: String,
     warning: androidx.compose.ui.graphics.Color,
     taxRatePercent: Double,
+    /** From the profit-based pot; null = use [taxRatePercent] of net. */
+    taxToSave: Double? = null,
+    /** The flat pot's line for this invoice; shown instead of [taxRatePercent] of net. */
+    flatTax: uk.co.jwgardenservices.crm.domain.FlatTaxPot.Line? = null,
     busy: Boolean,
     lastEvent: InvoiceEmailEvent?,
     events: List<InvoiceEmailEvent>,
@@ -503,6 +758,7 @@ private fun InvoiceCard(
     onPdf: () -> Unit,
     onWhatsApp: () -> Unit,
     onSend: () -> Unit,
+    onPreview: () -> Unit = {},
     onPaid: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -529,7 +785,51 @@ private fun InvoiceCard(
                 )
             }
 
-            if (invoice.status != "draft" && taxRatePercent > 0.0) {
+            if (invoice.status != "draft" && taxToSave != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (taxToSave > 0.0) "Save for tax: ~" + money(taxToSave) else "Save for tax: nothing so far",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (taxToSave > 0.0) {
+                            "${(taxToSave / invoice.subtotal.coerceAtLeast(0.01) * 100).toInt()}% of net"
+                        } else {
+                            "set expected profit in Settings"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (invoice.status != "draft" && flatTax != null && taxRatePercent > 0.0) {
+                // Paid: it is in the pot. Sent: what it will add once paid.
+                val pct = if (taxRatePercent % 1.0 == 0.0) taxRatePercent.toInt().toString() else taxRatePercent.toString()
+                Column {
+                    Text(
+                        text = if (flatTax.paid) {
+                            "In the tax pot: " + money(flatTax.toSave)
+                        } else {
+                            "Save for tax when paid: ~" + money(flatTax.toSave)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = when {
+                            flatTax.expenses > 0 && flatTax.base < invoice.subtotal ->
+                                "$pct% of ${money(flatTax.base)} profit (after ${money(flatTax.expenses)} job expenses)"
+                            flatTax.expenses > 0 -> "$pct% of the full invoice (${money(flatTax.expenses)} job expenses not taken off)"
+                            else -> "$pct% of ${money(flatTax.base)} (no job expenses logged)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (invoice.status != "draft" && taxRatePercent > 0.0) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "Save for tax: ~" + money(taxReserveAmount(invoice.subtotal, taxRatePercent)),
@@ -569,19 +869,26 @@ private fun InvoiceCard(
                     val color = if (invoice.status == "paid") {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        // Full-strength text on the stronger track: readable in dark mode too.
+                        MaterialTheme.colorScheme.onSurface
                     }
                     val container = if (invoice.status == "paid") {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                     } else {
-                        MaterialTheme.colorScheme.secondary
+                        JwTheme.colors.trackStrong
                     }
                     StatusChip(label = label, color = color, container = container)
                 }
             }
 
             val attempt = if (lastEvent == null) {
-                "Not sent yet"
+                // Sent another way (WhatsApp, by hand): say when, not "not sent".
+                val sentOn = parseTimestamp(invoice.sentAt)?.formatDateTime()
+                when {
+                    invoice.status == "draft" -> "Not sent yet"
+                    sentOn != null -> "Sent $sentOn"
+                    else -> "Sent"
+                }
             } else {
                 "Last email: ${eventLabel(lastEvent.status)}" +
                     (lastEvent.recipient?.let { " to $it" } ?: "") +
@@ -605,36 +912,52 @@ private fun InvoiceCard(
 
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
 
+            // Three buttons in one row left each too narrow ("WhatsAp / p"):
+            // the main action gets the full width, the two shares sit below it.
+            Button(
+                onClick = onSend,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    when {
+                        invoice.status == "draft" -> "Send"
+                        over > 0 -> "Send reminder"
+                        else -> "Resend"
+                    },
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // Three in a row, with tighter padding so "WhatsApp" does not wrap.
+                val compact = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                OutlinedButton(
+                    onClick = onPreview,
+                    enabled = !busy,
+                    contentPadding = compact,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Preview", maxLines = 1, softWrap = false)
+                }
                 OutlinedButton(
                     onClick = onPdf,
                     enabled = !busy,
+                    contentPadding = compact,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Share PDF")
+                    Text("Share", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = onWhatsApp,
                     enabled = !busy,
+                    contentPadding = compact,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("WhatsApp")
-                }
-                Button(
-                    onClick = onSend,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        when {
-                            invoice.status == "draft" -> "Send"
-                            over > 0 -> "Send reminder"
-                            else -> "Resend"
-                        },
-                    )
+                    Text("WhatsApp", maxLines = 1, softWrap = false)
                 }
             }
             Row(
@@ -742,14 +1065,14 @@ private fun NewInvoiceDialog(
 ) {
     val initialClient = remember {
         clients.firstOrNull { client ->
-            visits.any { it.clientId == client.id && !it.billed && !it.missed }
+            visits.any { it.clientId == client.id && !it.billed && it.invoiceId == null && !it.missed }
         } ?: clients.firstOrNull()
     }
     var clientId by remember { mutableStateOf(initialClient?.id.orEmpty()) }
     var selected by remember {
         mutableStateOf(
             visits
-                .filter { it.clientId == initialClient?.id && !it.billed && !it.missed }
+                .filter { it.clientId == initialClient?.id && !it.billed && it.invoiceId == null && !it.missed }
                 .map { it.id }
                 .toSet(),
         )
@@ -760,7 +1083,7 @@ private fun NewInvoiceDialog(
     var dueDate by remember { mutableStateOf(LocalDate.now().plusDays(14).toString()) }
 
     val available = visits
-        .filter { it.clientId == clientId && !it.billed && !it.missed }
+        .filter { it.clientId == clientId && !it.billed && it.invoiceId == null && !it.missed }
         .sortedBy { it.visitDate }
     val retainerValue = retainer.toDoubleOrNull() ?: 0.0
     val subtotal = available.filter { it.id in selected }.sumOf { it.amount } + retainerValue
@@ -783,7 +1106,7 @@ private fun NewInvoiceDialog(
                     onSelect = { client ->
                         clientId = client.id
                         selected = visits
-                            .filter { it.clientId == client.id && !it.billed && !it.missed }
+                            .filter { it.clientId == client.id && !it.billed && it.invoiceId == null && !it.missed }
                             .map { it.id }
                             .toSet()
                     },
@@ -936,7 +1259,11 @@ private fun DraftInvoiceDialog(
     onDismiss: () -> Unit,
     onSave: (dueDate: String?, notes: String?) -> Unit,
     onRebuild: () -> Unit,
+    onAddExtra: (note: String, amount: Double) -> Unit = { _, _ -> },
+    onUndraft: () -> Unit = {},
 ) {
+    var extraNote by remember(invoice.id) { mutableStateOf("") }
+    var extraAmount by remember(invoice.id) { mutableStateOf("") }
     var dueDate by remember(invoice.id) { mutableStateOf(invoice.dueDate.orEmpty()) }
     var notes by remember(invoice.id) { mutableStateOf(invoice.notes.orEmpty()) }
 
@@ -996,7 +1323,163 @@ private fun DraftInvoiceDialog(
                 ) {
                     Text("Rebuild from visits")
                 }
+
+                HorizontalDivider()
+
+                Text("Add to this invoice", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Plants, skip hire, a part — it goes on as its own line.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = extraNote,
+                    onValueChange = { extraNote = it },
+                    label = { Text("What for") },
+                    placeholder = { Text("Plants") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = extraAmount,
+                    onValueChange = { extraAmount = it.filter { c -> c.isDigit() || c == '.' } },
+                    label = { Text("Amount (£)") },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val extra = extraAmount.toDoubleOrNull()?.takeIf { it > 0 }
+                Button(
+                    onClick = { if (!saving && extra != null) onAddExtra(extraNote.trim().ifBlank { "Extras" }, extra) },
+                    enabled = !saving && extra != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (extra != null) "Add ${money(extra)} to ${invoice.number}" else "Add to invoice")
+                }
+
+                HorizontalDivider()
+
+                TextButton(
+                    onClick = { if (!saving) onUndraft() },
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Back to unbilled (take this draft apart)", color = MaterialTheme.colorScheme.error)
+                }
     }
+}
+
+/** The invoice Bill all would create: every visit, the totals, then confirm or back out. */
+@Composable
+internal fun BillPreviewDialog(
+    client: Client,
+    visits: List<Visit>,
+    vatRate: Double,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    settings: uk.co.jwgardenservices.crm.data.model.Settings? = null,
+) {
+    val subtotal = visits.sumOf { it.amount }
+    val vat = subtotal * vatRate / 100.0
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val previewScope = androidx.compose.runtime.rememberCoroutineScope()
+    var pdfPages by remember { mutableStateOf<List<android.graphics.Bitmap>?>(null) }
+    var building by remember { mutableStateOf(false) }
+    var pdfError by remember { mutableStateOf<String?>(null) }
+    pdfPages?.let { pages ->
+        InvoicePdfPreviewDialog(
+            pages = pages,
+            onDismiss = { pdfPages = null },
+            onConfirm = {
+                pdfPages = null
+                onConfirm()
+            },
+        )
+    }
+    JwAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Draft invoice for ${client.name}") },
+        text = {
+            // Dialog text defaults to the muted colour; the figures are the point, so full strength.
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+            ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                visits.forEach { visit ->
+                    Row(verticalAlignment = Alignment.Top) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = parseDate(visit.visitDate)?.formatDayMonth() ?: visit.visitDate,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            val detail = listOfNotNull(
+                                visit.hours.takeIf { it > 0 }?.let { hoursLabel(it) },
+                                visit.description?.takeIf { it.isNotBlank() },
+                                visit.materialsCost.takeIf { it > 0 }?.let { "materials ${money(it)}" },
+                            ).joinToString(" · ")
+                            if (detail.isNotEmpty()) {
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Text(money(visit.amount), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                HorizontalDivider()
+                if (vat > 0) {
+                    Row {
+                        Text("Subtotal", modifier = Modifier.weight(1f))
+                        Text(money(subtotal))
+                    }
+                    Row {
+                        Text("VAT ${vatRate}%", modifier = Modifier.weight(1f))
+                        Text(money(vat))
+                    }
+                }
+                Row {
+                    Text("Total", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text(money(subtotal + vat), style = MaterialTheme.typography.titleMedium)
+                }
+                Text(
+                    text = "This makes a draft. Nothing is sent to ${client.name} until you tap Send.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    enabled = !building,
+                    onClick = {
+                        building = true
+                        pdfError = null
+                        previewScope.launch {
+                            pdfPages = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    InvoicePreview.render(InvoicePreview.build(context, client, visits, settings))
+                                }
+                            }.onFailure { pdfError = it.message ?: "Could not build the preview" }.getOrNull()
+                            building = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (building) "Building the PDF…" else "Preview PDF") }
+                pdfError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Create draft") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /**
@@ -1005,16 +1488,33 @@ private fun DraftInvoiceDialog(
  * does not need a visit-by-visit picker.
  */
 @Composable
-private fun ReadyToBillCard(
+internal fun ReadyToBillCard(
     clients: List<Client>,
     visits: List<Visit>,
     clientNames: Map<String, String>,
     busy: Boolean,
+    vatRate: Double = 0.0,
+    settings: uk.co.jwgardenservices.crm.data.model.Settings? = null,
     onCreate: (Client, List<String>) -> Unit,
 ) {
+    // Bill all shows the invoice it would make first; nothing is created until Create draft.
+    var preview by remember { mutableStateOf<Pair<Client, List<Visit>>?>(null) }
+    preview?.let { (client, rows) ->
+        BillPreviewDialog(
+            client = client,
+            visits = rows,
+            vatRate = vatRate,
+            settings = settings,
+            onDismiss = { preview = null },
+            onConfirm = {
+                preview = null
+                onCreate(client, rows.map { it.id })
+            },
+        )
+    }
     val groups = remember(visits) {
         visits
-            .filter { !it.billed && !it.missed }
+            .filter { !it.billed && it.invoiceId == null && !it.missed }
             .groupBy { it.clientId }
             .map { (clientId, rows) ->
                 Triple(clientId, rows.sortedBy { it.visitDate }, rows.sumOf { it.amount })
@@ -1065,7 +1565,7 @@ private fun ReadyToBillCard(
                     }
                     PillButton(
                         label = "Bill all",
-                        onClick = { onCreate(client, rows.map { it.id }) },
+                        onClick = { preview = client to rows },
                         enabled = !busy,
                         style = PillStyle.Forest,
                     )
@@ -1073,7 +1573,7 @@ private fun ReadyToBillCard(
                 HorizontalDivider()
             }
             Text(
-                text = "Creates one invoice per client from all their unbilled visits. Drafts stay in the list below so you can adjust before sending.",
+                text = "You'll see the invoice before anything is made.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 10.dp),

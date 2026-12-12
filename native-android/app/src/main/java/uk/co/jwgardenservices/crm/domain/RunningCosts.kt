@@ -18,6 +18,8 @@ enum class CostFrequency(
     Monthly("monthly", "Monthly", 12.0),
     Quarterly("quarterly", "Quarterly", 4.0),
     Annual("annual", "Annual", 1.0),
+    /** Paid once (a new mower): not in the monthly figure; counted on its day. */
+    OneOff("one_off", "One-off", 0.0),
     ;
 
     companion object {
@@ -53,6 +55,13 @@ fun List<RunningCost>.annualRunningCosts(): Double = round2(monthlyRunningCosts(
 
 fun List<RunningCost>.dailyRunningCosts(): Double = round2(annualRunningCosts() / 365.0)
 
+/** One-off expenses paid between [from] and [to], inclusive. */
+fun List<RunningCost>.oneOffsBetween(from: java.time.LocalDate, to: java.time.LocalDate): Double = round2(
+    filter { CostFrequency.from(it.frequency) == CostFrequency.OneOff }
+        .filter { c -> parseDate(c.spentOn)?.let { !it.isBefore(from) && !it.isAfter(to) } == true }
+        .sumOf { it.amount },
+)
+
 data class CostBreakdown(
     val category: CostCategory,
     val monthly: Double,
@@ -77,14 +86,19 @@ fun costBreakdown(costs: List<RunningCost>): List<CostBreakdown> {
         .sortedWith(compareByDescending<CostBreakdown> { it.monthly }.thenBy { it.category.label })
 }
 
-/** £1.5k rather than £1,500.00 — for the one number that has to fit a card. */
+/**
+ * The money on a card: exact pounds, with pence only when there are some
+ * ("£1,080", "£1,080.50"), because "£1.1k" hides what is actually owed or
+ * earned. Only six-figure sums shorten ("£125k"), as they would not fit a card.
+ */
 fun moneyCompact(value: Double?): String {
     val amount = value ?: 0.0
     val abs = kotlin.math.abs(amount)
+    val pence = Math.round(abs * 100) % 100 != 0L
     return when {
         abs >= 1_000_000 -> String.format(java.util.Locale.UK, "£%.1fm", amount / 1_000_000)
-        abs >= 10_000 -> String.format(java.util.Locale.UK, "£%.0fk", amount / 1_000)
-        abs >= 1_000 -> String.format(java.util.Locale.UK, "£%.1fk", amount / 1_000)
-        else -> String.format(java.util.Locale.UK, "£%.0f", amount)
+        abs >= 100_000 -> String.format(java.util.Locale.UK, "£%.0fk", amount / 1_000)
+        abs >= 10_000 || !pence -> String.format(java.util.Locale.UK, "£%,.0f", amount)
+        else -> String.format(java.util.Locale.UK, "£%,.2f", amount)
     }
 }
