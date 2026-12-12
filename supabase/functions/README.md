@@ -22,6 +22,7 @@ the phone talks to Supabase directly, and nothing needs a web server.
 | `voice-speak`        | new — natural online voice (text in, MP3 out)                    | signed-in user                                            |
 | `business-profile`   | new — reads the business website and distils Secretary's profile | signed-in user                                            |
 | `enquiry-reply`      | new — Secretary's inbox: sorts an enquiry and drafts a reply     | signed-in user                                            |
+| `social-posts`       | new — Secretary's social desk: posts from recent jobs            | signed-in user                                            |
 
 `public-quote` is how the customer's accept page reaches a quote: the `quotes`
 table has no anon policy, so this function is the only way in and it returns
@@ -45,6 +46,13 @@ in Secretary → Inbox. It reads that one enquiry through the caller's RLS and t
 business profile from settings, and returns a sort (job type, urgency, spam) and
 a draft email. It never sends anything: the phone opens the draft in the
 owner's mail app. Deploy with `supabase functions deploy enquiry-reply`.
+
+`social-posts` is the fifth. It runs when the owner taps "Write posts" in
+Secretary → Social, reads the last three weeks of visit descriptions (dates,
+hours and what was done only: no client names, addresses or money) plus the
+business profile, and returns a few captions with hashtags and a photo idea. It
+posts nothing: the phone hands the caption and a photo to the share sheet.
+Deploy with `supabase functions deploy social-posts`.
 
 `create-invoice` has to run here rather than on the phone because
 `next_invoice_number()` is granted to `service_role` only — invoice numbers must

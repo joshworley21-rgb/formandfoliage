@@ -18,11 +18,12 @@ import uk.co.jwgardenservices.crm.ui.CrmViewModel
 import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
 
-private enum class SecretaryMode { Call, Inbox }
+private enum class SecretaryMode { Call, Inbox, Social }
 
 /**
- * Secretary, the assistant tab: the voice call, and the inbox where new
- * enquiries are sorted and replies drafted. The call sheet only binds the
+ * Secretary, the assistant tab: the voice call, the inbox where new
+ * enquiries are sorted and replies drafted, and the social desk that writes
+ * posts from recent jobs. The call sheet only binds the
  * voice service while Call is showing, so switching to Inbox frees the mic.
  */
 @Composable
@@ -44,6 +45,7 @@ fun SecretaryScreen(viewModel: CrmViewModel) {
                 when (it) {
                     SecretaryMode.Call -> "Call"
                     SecretaryMode.Inbox -> if (newCount > 0) "Inbox ($newCount)" else "Inbox"
+                    SecretaryMode.Social -> "Social"
                 }
             },
             modifier = Modifier.padding(
@@ -61,6 +63,15 @@ fun SecretaryScreen(viewModel: CrmViewModel) {
                 SecretaryMode.Call -> AssistantScreen()
                 SecretaryMode.Inbox -> SecretaryInbox(
                     viewModel = viewModel,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = JwTokens.screenPadding,
+                            end = JwTokens.screenPadding,
+                            top = JwTokens.sectionGap,
+                        ),
+                )
+                SecretaryMode.Social -> SecretarySocial(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
