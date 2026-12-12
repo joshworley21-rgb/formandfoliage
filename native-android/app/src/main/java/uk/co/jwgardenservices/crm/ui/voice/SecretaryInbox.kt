@@ -6,7 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,26 +23,44 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,19 +68,23 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import uk.co.jwgardenservices.crm.data.model.Enquiry
-import uk.co.jwgardenservices.crm.domain.formatDayMonthYear
 import uk.co.jwgardenservices.crm.domain.parseTimestamp
 import uk.co.jwgardenservices.crm.ui.CrmViewModel
-import uk.co.jwgardenservices.crm.ui.common.DialogTitle
-import uk.co.jwgardenservices.crm.ui.common.EmptyState
 import uk.co.jwgardenservices.crm.ui.common.JwCard
-import uk.co.jwgardenservices.crm.ui.common.JwDialog
 import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
 import uk.co.jwgardenservices.crm.ui.common.StatusChip
 import uk.co.jwgardenservices.crm.voice.EnquiryDraft
 import uk.co.jwgardenservices.crm.voice.EnquiryReplyClient
 import uk.co.jwgardenservices.crm.voice.InboxDrafts
+import uk.co.jwgardenservices.crm.voice.MAIL_FOLDER_LABELS
+import uk.co.jwgardenservices.crm.voice.MailMessage
+import uk.co.jwgardenservices.crm.voice.Mailbox
 import uk.co.jwgardenservices.crm.voice.ReplyTone
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val CATEGORY_LABELS = mapOf(
     "lawn" to "Lawn",
@@ -71,342 +98,722 @@ private val CATEGORY_LABELS = mapOf(
     "other" to "Other",
 )
 
+/** One row in the combined inbox: a website enquiry or an Outlook email. */
+private sealed interface InboxItem {
+    val key: String
+    val at: Instant
+    val sender: String
+    val title: String
+    val snippet: String
+    val unread: Boolean
+    val waiting: Boolean
+
+    data class Web(val enquiry: Enquiry, val draft: EnquiryDraft?) : InboxItem {
+        override val key = "web-${enquiry.id}"
+        override val at: Instant = parseTimestamp(enquiry.createdAt) ?: Instant.EPOCH
+        override val sender = enquiry.name
+        override val title = draft?.summary?.takeIf { it.isNotBlank() } ?: "Website enquiry"
+        override val snippet = enquiry.message.orEmpty()
+        override val unread = enquiry.status == "new"
+        override val waiting = enquiry.status == "new"
+    }
+
+    data class Mail(val message: MailMessage) : InboxItem {
+        override val key = "mail-${message.id}"
+        override val at: Instant = parseTimestamp(message.receivedAt) ?: Instant.EPOCH
+        override val sender = message.sender
+        override val title = message.subject?.takeIf { it.isNotBlank() } ?: "(no subject)"
+        override val snippet = message.summary?.takeIf { it.isNotBlank() } ?: message.preview.orEmpty()
+        override val unread = !message.isRead
+        override val waiting = message.waitingOnReply
+    }
+}
+
+private enum class InboxFilter(val label: String) {
+    All("All"),
+    Reply("Needs reply"),
+    Website("Website"),
+    Enquiries("Enquiries"),
+    Customers("Customers"),
+    Suppliers("Suppliers"),
+    Invoices("Invoices"),
+    Admin("Admin"),
+    Newsletters("Newsletters"),
+    Junk("Junk"),
+}
+
+private fun InboxItem.matches(filter: InboxFilter): Boolean = when (filter) {
+    InboxFilter.All -> !(this is InboxItem.Mail && message.category == "spam")
+    InboxFilter.Reply -> waiting
+    InboxFilter.Website -> this is InboxItem.Web
+    InboxFilter.Enquiries -> this is InboxItem.Web || (this is InboxItem.Mail && message.category == "enquiry")
+    InboxFilter.Customers -> this is InboxItem.Mail && message.category == "customer"
+    InboxFilter.Suppliers -> this is InboxItem.Mail && message.category == "supplier"
+    InboxFilter.Invoices -> this is InboxItem.Mail && message.category == "invoice"
+    InboxFilter.Admin -> this is InboxItem.Mail && message.category == "admin"
+    InboxFilter.Newsletters -> this is InboxItem.Mail && message.category == "newsletter"
+    InboxFilter.Junk -> (this is InboxItem.Mail && message.category == "spam") ||
+        (this is InboxItem.Web && draft?.spam == true)
+}
+
 /**
- * Secretary's inbox: the open website enquiries, sorted and answered.
- *
- * "Sort new" asks the `enquiry-reply` function about each unsorted new
- * enquiry, which tags it (job type, urgency, spam) and drafts a reply in the
- * same request. Urgent ones rise to the top and likely spam sinks. Opening an
- * enquiry shows the draft to edit; "Open in email" hands it to the mail app,
- * where the owner presses send. Nothing leaves the phone on its own.
+ * Secretary's inbox: website enquiries and Outlook email in one list, like a
+ * mail app. Tap a row to read the whole message; the reply is written
+ * underneath it, so the email is always there to read while replying.
  */
 @Composable
 fun SecretaryInbox(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    val drafts by InboxDrafts.drafts.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var working by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var sortingAll by remember { mutableStateOf(false) }
-    var open by remember { mutableStateOf<Enquiry?>(null) }
-    val links = LocalSecretaryLinks.current
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val drafts by InboxDrafts.drafts.collectAsStateWithLifecycle()
+    val mail by Mailbox.messages.collectAsStateWithLifecycle()
+    val status by Mailbox.status.collectAsStateWithLifecycle()
+    val syncing by Mailbox.syncing.collectAsStateWithLifecycle()
+    var filter by rememberSaveable { mutableStateOf(InboxFilter.All) }
+    var openKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var sortingWeb by remember { mutableStateOf(false) }
+    var sortingMail by remember { mutableStateOf(false) }
 
-    val openEnquiries = remember(state.enquiries, drafts) {
-        state.enquiries
-            .filter { it.status == "new" || it.status == "contacted" }
-            .sortedWith(
-                compareBy<Enquiry> { enquiry ->
-                    val draft = drafts[enquiry.id]
-                    when {
-                        draft?.spam == true -> 4
-                        enquiry.status == "contacted" -> 3
-                        draft?.urgency == "high" -> 0
-                        draft?.urgency == "low" -> 2
-                        else -> 1
-                    }
-                }.thenByDescending { it.createdAt.orEmpty() },
-            )
+    LaunchedEffect(Unit) {
+        Mailbox.refreshStatus()
+        if (Mailbox.status.value?.connected == true) {
+            Mailbox.loadMessages()
+            Mailbox.sync()
+        }
     }
-    val unsorted = openEnquiries.filter { it.status == "new" && drafts[it.id] == null }
 
-    suspend fun fetch(enquiry: Enquiry, tone: ReplyTone = ReplyTone.Friendly): Boolean {
-        working = working + enquiry.id
-        val result = EnquiryReplyClient.draft(enquiry.id, tone)
-        working = working - enquiry.id
-        result.onSuccess { InboxDrafts.put(it) }
-        result.onFailure { toast(context, it.message ?: "Could not draft a reply") }
-        return result.isSuccess
+    val items = remember(state.enquiries, drafts, mail) {
+        val web = state.enquiries
+            .filter { it.status == "new" || it.status == "contacted" }
+            .map { InboxItem.Web(it, drafts[it.id]) }
+        (web + mail.map { InboxItem.Mail(it) }).sortedByDescending { it.at }
+    }
+    val shown = items.filter { it.matches(filter) }
+    val unsortedWeb = state.enquiries.filter { it.status == "new" && drafts[it.id] == null }
+    val unsortedMail = mail.count { it.unsorted }
+
+    val opened = openKey?.let { key -> items.firstOrNull { it.key == key } }
+    if (opened != null) {
+        BackHandler { openKey = null }
+        MessageReader(
+            item = opened,
+            viewModel = viewModel,
+            onBack = { openKey = null },
+            modifier = modifier,
+        )
+        return
     }
 
     Column(modifier = modifier) {
-        if (openEnquiries.isEmpty()) {
-            EmptyState(
-                icon = Icons.Outlined.Inbox,
-                title = "Inbox clear",
-                body = "New website enquiries land here. Secretary sorts them and drafts your replies.",
-                modifier = Modifier.padding(top = 32.dp),
-            )
-            return@Column
-        }
+        OutlookBar(
+            connected = status?.connected == true,
+            configured = status?.configured != false,
+            email = status?.email,
+            autoSort = status?.autoSort == true,
+            syncing = syncing,
+            error = status?.lastSyncError,
+            onConnect = {
+                scope.launch {
+                    Mailbox.connectUrl()
+                        .onSuccess { url -> openUrl(context, url) }
+                        .onFailure { toast(context, it.message ?: "Couldn't start the Outlook sign-in") }
+                }
+            },
+            onSync = {
+                scope.launch {
+                    Mailbox.sync()
+                        .onSuccess { toast(context, it) }
+                        .onFailure { toast(context, it.message ?: "Couldn't fetch email") }
+                }
+            },
+            onAutoSort = { on -> scope.launch { Mailbox.setAutoSort(on) } },
+            onDisconnect = { scope.launch { Mailbox.disconnect() } },
+        )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .horizontalScroll(rememberScrollState())
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = when {
-                    unsorted.isEmpty() -> "${openEnquiries.size} open · all sorted"
-                    else -> "${openEnquiries.size} open · ${unsorted.size} to sort"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            if (unsorted.isNotEmpty()) {
-                Button(
-                    enabled = !sortingAll,
-                    onClick = {
-                        sortingAll = true
-                        scope.launch {
-                            // One at a time: a handful of enquiries, and a
-                            // failure (no signal) should stop the run, not
-                            // fire ten more doomed requests.
-                            for (enquiry in unsorted) {
-                                if (!fetch(enquiry)) break
+            InboxFilter.entries.forEach { option ->
+                val count = items.count { it.matches(option) && it.waiting }
+                FilterChip(
+                    selected = filter == option,
+                    onClick = { filter = option },
+                    label = {
+                        Text(if (option == InboxFilter.Reply && count > 0) "${option.label} $count" else option.label)
+                    },
+                )
+            }
+        }
+
+        if (unsortedWeb.isNotEmpty() || unsortedMail > 0) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp),
+            ) {
+                if (unsortedWeb.isNotEmpty()) {
+                    OutlinedButton(
+                        enabled = !sortingWeb,
+                        onClick = {
+                            sortingWeb = true
+                            scope.launch {
+                                for (enquiry in unsortedWeb) {
+                                    val result = EnquiryReplyClient.draft(enquiry.id)
+                                    result.onSuccess { InboxDrafts.put(it) }
+                                    if (result.isFailure) {
+                                        toast(context, result.exceptionOrNull()?.message ?: "Couldn't sort")
+                                        break
+                                    }
+                                }
+                                sortingWeb = false
                             }
-                            sortingAll = false
-                        }
-                    },
-                ) {
-                    if (sortingAll) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                    ) {
+                        if (sortingWeb) Spinner() else Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sort ${unsortedWeb.size} website")
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text("Sort new")
+                }
+                if (unsortedMail > 0) {
+                    Button(
+                        enabled = !sortingMail,
+                        onClick = {
+                            sortingMail = true
+                            scope.launch {
+                                Mailbox.sortAll()
+                                    .onSuccess { toast(context, it) }
+                                    .onFailure { toast(context, it.message ?: "Couldn't sort") }
+                                sortingMail = false
+                            }
+                        },
+                    ) {
+                        if (sortingMail) Spinner() else Icon(Icons.Outlined.DriveFileMove, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("File $unsortedMail into folders")
+                    }
                 }
             }
         }
 
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 24.dp),
-            modifier = Modifier.weight(1f),
-        ) {
-            items(openEnquiries, key = { it.id }) { enquiry ->
-                InboxCard(
-                    enquiry = enquiry,
-                    draft = drafts[enquiry.id],
-                    busy = enquiry.id in working,
-                    onOpen = {
-                        open = enquiry
-                        if (drafts[enquiry.id] == null && enquiry.id !in working) {
-                            scope.launch { fetch(enquiry) }
-                        }
-                    },
+        if (shown.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    Icons.Outlined.Inbox,
+                    null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(36.dp),
                 )
-            }
-        }
-    }
-
-    open?.let { enquiry ->
-        ReplyDialog(
-            enquiry = enquiry,
-            draft = drafts[enquiry.id],
-            busy = enquiry.id in working,
-            onRewrite = { tone -> scope.launch { fetch(enquiry, tone) } },
-            onEdit = { subject, body -> InboxDrafts.edit(enquiry.id, subject, body) },
-            onMakeQuote = {
-                open = null
-                viewModel.startQuoteFromEnquiry(enquiry)
-                links.open("quotes")
-            },
-            onSent = { markContacted ->
-                open = null
-                if (markContacted && enquiry.status == "new") {
-                    scope.launch {
-                        runCatching { viewModel.updateEnquiryStatus(enquiry.id, "contacted") }
-                            .onFailure { toast(context, it.message ?: "Could not update the enquiry") }
-                    }
-                }
-            },
-            onDismiss = { open = null },
-        )
-    }
-}
-
-@Composable
-private fun InboxCard(
-    enquiry: Enquiry,
-    draft: EnquiryDraft?,
-    busy: Boolean,
-    onOpen: () -> Unit,
-) {
-    JwCard(
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onOpen,
-        padding = PaddingValues(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
+                Spacer(Modifier.height(8.dp))
+                Text("Nothing here", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = enquiry.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = buildString {
-                        append(if (enquiry.status == "contacted") "Replied" else "New")
-                        parseTimestamp(enquiry.createdAt)?.let { append(" · ${it.formatDayMonthYear()}") }
-                    },
+                    "Website enquiries and email land here.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (busy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            return@Column
         }
 
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = draft?.summary?.takeIf { it.isNotBlank() }
-                ?: enquiry.message?.takeIf { it.isNotBlank() }
-                ?: "No message",
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        if (draft != null) {
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SortChips(draft)
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            items(shown, key = { it.key }) { item ->
+                InboxRow(item = item, onClick = {
+                    openKey = item.key
+                    if (item is InboxItem.Mail) scope.launch { Mailbox.markRead(item.message.id) }
+                })
+                HorizontalDivider()
             }
         }
     }
 }
 
 @Composable
-private fun SortChips(draft: EnquiryDraft) {
-    val scheme = MaterialTheme.colorScheme
-    if (draft.spam) {
-        StatusChip("Likely spam", scheme.onErrorContainer, scheme.errorContainer)
-        return
-    }
-    when (draft.urgency) {
-        "high" -> StatusChip("Urgent", scheme.onErrorContainer, scheme.errorContainer)
-        "low" -> StatusChip("No rush", scheme.onSurfaceVariant, scheme.surfaceVariant)
-        else -> Unit
-    }
-    StatusChip(
-        CATEGORY_LABELS[draft.category] ?: "Other",
-        scheme.onSecondaryContainer,
-        scheme.secondaryContainer,
-    )
-    StatusChip("Reply drafted", scheme.onPrimaryContainer, scheme.primaryContainer)
-}
-
-@Composable
-private fun ReplyDialog(
-    enquiry: Enquiry,
-    draft: EnquiryDraft?,
-    busy: Boolean,
-    onRewrite: (ReplyTone) -> Unit,
-    onEdit: (String, String) -> Unit,
-    onMakeQuote: () -> Unit,
-    onSent: (markContacted: Boolean) -> Unit,
-    onDismiss: () -> Unit,
+private fun OutlookBar(
+    connected: Boolean,
+    configured: Boolean,
+    email: String?,
+    autoSort: Boolean,
+    syncing: Boolean,
+    error: String?,
+    onConnect: () -> Unit,
+    onSync: () -> Unit,
+    onAutoSort: (Boolean) -> Unit,
+    onDisconnect: () -> Unit,
 ) {
-    val context = LocalContext.current
-    var tone by remember { mutableStateOf(ReplyTone.Friendly) }
-    var markContacted by remember { mutableStateOf(true) }
-    val subject = draft?.subject.orEmpty()
-    val body = draft?.body.orEmpty()
-    val email = enquiry.email?.trim()?.takeIf { it.isNotEmpty() }
-    val phone = enquiry.phone?.trim()?.takeIf { it.isNotEmpty() }
-
-    JwDialog(onDismissRequest = onDismiss) {
-        DialogTitle(
-            title = "Reply to ${enquiry.name}",
-            description = listOfNotNull(email, phone).joinToString(" · ").ifEmpty { null },
-        )
-
-        Text(
-            text = enquiry.message?.takeIf { it.isNotBlank() } ?: "No message",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 6,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        if (draft?.spam == true) {
+    var menu by remember { mutableStateOf(false) }
+    if (!connected) {
+        JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
+            Text("Connect Outlook", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(
-                text = "Secretary thinks this is spam. You probably don't need to reply.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-
-        SegmentedPillTabs(
-            options = ReplyTone.entries,
-            selected = tone,
-            onSelect = {
-                tone = it
-                onRewrite(it)
-            },
-            label = { it.label },
-        )
-
-        if (draft == null || busy) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 24.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(10.dp))
-                Text("Secretary is writing…", style = MaterialTheme.typography.bodyMedium)
-            }
-        } else {
-            OutlinedTextField(
-                value = subject,
-                onValueChange = { onEdit(it, body) },
-                label = { Text("Subject") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = body,
-                onValueChange = { onEdit(subject, it) },
-                label = { Text("Reply") },
-                minLines = 8,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = "Check prices and dates before sending. Secretary only knows what's in your business profile.",
+                if (configured) {
+                    "Read your email here, let Secretary sort it into folders (Enquiries, Customers, " +
+                        "Suppliers, Invoices…) and draft replies into Outlook. Nothing is sent for you."
+                } else {
+                    "Outlook needs a one-off setup on the server first (a Microsoft app registration)."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-
-            if (enquiry.status == "new") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = markContacted, onCheckedChange = { markContacted = it })
-                    Text("Mark as contacted", style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-
-            if (email != null) {
-                Button(
-                    onClick = {
-                        if (openEmail(context, email, subject, body)) onSent(markContacted)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Open in email") }
-            }
-            if (phone != null) {
-                OutlinedButton(
-                    onClick = {
-                        if (openText(context, phone, body)) onSent(markContacted)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (email == null) "Send as text" else "Send as text instead") }
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = { copy(context, body) }) { Text("Copy") }
-                TextButton(onClick = onMakeQuote) { Text("Make a quote") }
-                TextButton(onClick = onDismiss) { Text("Close") }
+            if (configured) {
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = onConnect) { Text("Sign in to Outlook") }
             }
         }
-
-        if (draft == null || busy) {
-            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Close") }
+        return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                email ?: "Outlook",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (error != null) {
+                Text(error, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2)
+            }
+        }
+        if (syncing) {
+            Spinner()
+        } else {
+            IconButton(onClick = onSync) { Icon(Icons.Outlined.Refresh, contentDescription = "Fetch email") }
+        }
+        Box {
+            TextButton(onClick = { menu = true }) { Text("Options") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("File new email automatically", modifier = Modifier.weight(1f))
+                            Spacer(Modifier.width(8.dp))
+                            Switch(checked = autoSort, onCheckedChange = { onAutoSort(it) })
+                        }
+                    },
+                    onClick = { onAutoSort(!autoSort) },
+                )
+                DropdownMenuItem(
+                    text = { Text("Disconnect Outlook", color = MaterialTheme.colorScheme.error) },
+                    onClick = {
+                        menu = false
+                        onDisconnect()
+                    },
+                )
+            }
         }
     }
 }
+
+@Composable
+private fun InboxRow(item: InboxItem, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 6.dp, end = 10.dp)
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (item.unread) MaterialTheme.colorScheme.primary else Color.Transparent),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    item.sender,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (item.unread) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    shortTime(item.at),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                item.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (item.unread) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                item.snippet,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Tags(item) }
+        }
+    }
+}
+
+@Composable
+private fun Tags(item: InboxItem) {
+    val scheme = MaterialTheme.colorScheme
+    when (item) {
+        is InboxItem.Web -> {
+            StatusChip("Website", scheme.onSecondaryContainer, scheme.secondaryContainer)
+            item.draft?.let { draft ->
+                if (draft.spam) StatusChip("Likely spam", scheme.onErrorContainer, scheme.errorContainer)
+                if (draft.urgency == "high") StatusChip("Urgent", scheme.onErrorContainer, scheme.errorContainer)
+                StatusChip(CATEGORY_LABELS[draft.category] ?: "Other", scheme.onSurfaceVariant, scheme.surfaceVariant)
+            }
+        }
+        is InboxItem.Mail -> {
+            val m = item.message
+            if (m.urgency == "high") StatusChip("Urgent", scheme.onErrorContainer, scheme.errorContainer)
+            if (m.waitingOnReply) StatusChip("Needs reply", scheme.onPrimaryContainer, scheme.primaryContainer)
+            val folderLabel = when {
+                m.folder != "inbox" -> MAIL_FOLDER_LABELS[m.folder] ?: m.folder
+                m.unsorted -> "→ ${MAIL_FOLDER_LABELS[m.category] ?: m.category}"
+                else -> "Inbox"
+            }
+            StatusChip(folderLabel, scheme.onSurfaceVariant, scheme.surfaceVariant)
+        }
+    }
+}
+
+/**
+ * The whole message, then the reply under it, in one scroll: the email is
+ * never hidden while writing back.
+ */
+@Composable
+private fun MessageReader(
+    item: InboxItem,
+    viewModel: CrmViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val links = LocalSecretaryLinks.current
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    var replyOpen by rememberSaveable(item.key) { mutableStateOf(false) }
+    var replyBody by rememberSaveable(item.key) { mutableStateOf("") }
+    var replySubject by rememberSaveable(item.key) { mutableStateOf("") }
+    var writing by remember { mutableStateOf(false) }
+    var tone by remember { mutableStateOf(ReplyTone.Friendly) }
+    var moveMenu by remember { mutableStateOf(false) }
+    var markContacted by remember { mutableStateOf(true) }
+    var savedLink by remember(item.key) { mutableStateOf<String?>(null) }
+
+    fun startReply(newTone: ReplyTone) {
+        replyOpen = true
+        writing = true
+        scope.launch {
+            when (item) {
+                is InboxItem.Web -> {
+                    val existing = InboxDrafts.drafts.value[item.enquiry.id]
+                    val result = if (existing != null && newTone == ReplyTone.Friendly && replyBody.isEmpty()) {
+                        Result.success(existing)
+                    } else {
+                        EnquiryReplyClient.draft(item.enquiry.id, newTone).onSuccess { InboxDrafts.put(it) }
+                    }
+                    result.onSuccess {
+                        replyBody = it.body
+                        replySubject = it.subject
+                    }.onFailure { toast(context, it.message ?: "Couldn't draft a reply") }
+                }
+                is InboxItem.Mail -> {
+                    val instruction = when (newTone) {
+                        ReplyTone.Friendly -> ""
+                        ReplyTone.Formal -> "Make it polite and a little more formal."
+                        ReplyTone.Brief -> "Keep it very short, three or four sentences."
+                    }
+                    Mailbox.draftReply(item.message.id, instruction)
+                        .onSuccess {
+                            replyBody = it.body
+                            replySubject = it.subject
+                        }
+                        .onFailure { toast(context, it.message ?: "Couldn't draft a reply") }
+                }
+            }
+            writing = false
+        }
+    }
+
+    Column(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to inbox")
+            }
+            Text(
+                item.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Who and when.
+            Column {
+                Text(item.sender, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                val contact = when (item) {
+                    is InboxItem.Web -> listOfNotNull(item.enquiry.email, item.enquiry.phone, item.enquiry.address)
+                    is InboxItem.Mail -> listOfNotNull(item.message.fromEmail)
+                }
+                if (contact.isNotEmpty()) {
+                    Text(
+                        contact.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    longTime(item.at),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Tags(item) }
+            }
+
+            // The message itself, in full.
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = when (item) {
+                            is InboxItem.Web -> item.enquiry.message?.takeIf { it.isNotBlank() } ?: "(No message)"
+                            is InboxItem.Mail -> item.message.bodyText?.takeIf { it.isNotBlank() }
+                                ?: item.message.preview ?: "(No text)"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            }
+
+            // What to do with it.
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!replyOpen) Button(onClick = { startReply(tone) }) { Text("Reply") }
+                when (item) {
+                    is InboxItem.Web -> {
+                        OutlinedButton(onClick = {
+                            viewModel.startQuoteFromEnquiry(item.enquiry)
+                            links.open("quotes")
+                        }) { Text("Make a quote") }
+                        item.enquiry.phone?.takeIf { it.isNotBlank() }?.let { phone ->
+                            OutlinedButton(onClick = {
+                                launchIntent(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")), "No phone app found")
+                            }) { Text("Call") }
+                        }
+                    }
+                    is InboxItem.Mail -> {
+                        Box {
+                            OutlinedButton(onClick = { moveMenu = true }) { Text("Move to…") }
+                            DropdownMenu(expanded = moveMenu, onDismissRequest = { moveMenu = false }) {
+                                MAIL_FOLDER_LABELS.forEach { (key, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            moveMenu = false
+                                            scope.launch {
+                                                Mailbox.move(item.message.id, key)
+                                                    .onSuccess { toast(context, "Moved to $label") }
+                                                    .onFailure { toast(context, it.message ?: "Couldn't move it") }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        val enquiryId = item.message.enquiryId
+                        if (enquiryId == null) {
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    Mailbox.addAsEnquiry(item.message.id)
+                                        .onSuccess {
+                                            viewModel.refresh()
+                                            toast(context, "Added to enquiries")
+                                        }
+                                        .onFailure { toast(context, it.message ?: "Couldn't add it") }
+                                }
+                            }) { Text("Add as enquiry") }
+                        } else {
+                            OutlinedButton(onClick = {
+                                val enquiry = state.enquiries.firstOrNull { it.id == enquiryId }
+                                if (enquiry != null) {
+                                    viewModel.startQuoteFromEnquiry(enquiry)
+                                    links.open("quotes")
+                                } else {
+                                    viewModel.refresh()
+                                    toast(context, "Fetching the enquiry — try again in a moment")
+                                }
+                            }) { Text("Make a quote") }
+                        }
+                        item.message.webLink?.let { link ->
+                            TextButton(onClick = { openUrl(context, link) }) { Text("Open in Outlook") }
+                        }
+                    }
+                }
+            }
+
+            // The reply, under the message.
+            if (replyOpen) {
+                HorizontalDivider()
+                Text("Your reply", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                SegmentedPillTabs(
+                    options = ReplyTone.entries,
+                    selected = tone,
+                    onSelect = {
+                        tone = it
+                        startReply(it)
+                    },
+                    label = { it.label },
+                )
+                if (writing) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 16.dp)) {
+                        Spinner()
+                        Spacer(Modifier.width(10.dp))
+                        Text("Secretary is writing…", style = MaterialTheme.typography.bodyMedium)
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = replyBody,
+                        onValueChange = {
+                            replyBody = it
+                            if (item is InboxItem.Web) InboxDrafts.edit(item.enquiry.id, replySubject, it)
+                        },
+                        minLines = 8,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "Check prices and dates before sending — Secretary only knows what's in your business profile.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    when (item) {
+                        is InboxItem.Web -> WebReplyActions(
+                            enquiry = item.enquiry,
+                            subject = replySubject,
+                            body = replyBody,
+                            markContacted = markContacted,
+                            onMarkContacted = { markContacted = it },
+                            onSent = {
+                                if (markContacted && item.enquiry.status == "new") {
+                                    scope.launch {
+                                        runCatching { viewModel.updateEnquiryStatus(item.enquiry.id, "contacted") }
+                                    }
+                                }
+                            },
+                        )
+                        is InboxItem.Mail -> {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        Mailbox.saveDraft(item.message.id, replyBody)
+                                            .onSuccess { link ->
+                                                savedLink = link
+                                                toast(context, "Saved in Outlook Drafts — send it from Outlook")
+                                            }
+                                            .onFailure { toast(context, it.message ?: "Couldn't save the draft") }
+                                    }
+                                },
+                                enabled = replyBody.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Save to Outlook drafts") }
+                            savedLink?.let { link ->
+                                OutlinedButton(onClick = { openUrl(context, link) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Open the draft in Outlook")
+                                }
+                            }
+                        }
+                    }
+                    TextButton(onClick = { copy(context, replyBody) }) { Text("Copy reply") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebReplyActions(
+    enquiry: Enquiry,
+    subject: String,
+    body: String,
+    markContacted: Boolean,
+    onMarkContacted: (Boolean) -> Unit,
+    onSent: () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (enquiry.status == "new") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = markContacted, onCheckedChange = onMarkContacted)
+                Text("Mark as contacted", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        enquiry.email?.takeIf { it.isNotBlank() }?.let { email ->
+            Button(
+                onClick = { if (openEmail(context, email, subject.ifBlank { "Re: your enquiry" }, body)) onSent() },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Open in email") }
+        }
+        enquiry.phone?.takeIf { it.isNotBlank() }?.let { phone ->
+            OutlinedButton(
+                onClick = {
+                    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phone")).putExtra("sms_body", body)
+                    if (launchIntent(context, intent, "No messaging app found")) onSent()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Send as text") }
+        }
+    }
+}
+
+@Composable
+private fun Spinner() {
+    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+}
+
+private val TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)
+private val DAY = DateTimeFormatter.ofPattern("d MMM", Locale.UK)
+private val LONG = DateTimeFormatter.ofPattern("EEE d MMM yyyy, HH:mm", Locale.UK)
+
+private fun shortTime(at: Instant): String {
+    val local = at.atZone(ZoneId.systemDefault())
+    return if (local.toLocalDate() == LocalDate.now()) local.format(TIME) else local.format(DAY)
+}
+
+private fun longTime(at: Instant): String = at.atZone(ZoneId.systemDefault()).format(LONG)
 
 private fun openEmail(context: Context, to: String, subject: String, body: String): Boolean {
     val intent = Intent(Intent.ACTION_SENDTO).apply {
@@ -415,32 +822,25 @@ private fun openEmail(context: Context, to: String, subject: String, body: Strin
         putExtra(Intent.EXTRA_SUBJECT, subject)
         putExtra(Intent.EXTRA_TEXT, body)
     }
-    return try {
-        context.startActivity(Intent.createChooser(intent, "Send reply"))
-        true
-    } catch (error: ActivityNotFoundException) {
-        toast(context, "No email app found")
-        false
-    }
+    return launchIntent(context, Intent.createChooser(intent, "Send reply"), "No email app found")
 }
 
-private fun openText(context: Context, phone: String, body: String): Boolean {
-    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phone")).apply {
-        putExtra("sms_body", body)
-    }
-    return try {
-        context.startActivity(intent)
-        true
-    } catch (error: ActivityNotFoundException) {
-        toast(context, "No messaging app found")
-        false
-    }
+private fun openUrl(context: Context, url: String) {
+    launchIntent(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)), "No browser found")
+}
+
+private fun launchIntent(context: Context, intent: Intent, missing: String): Boolean = try {
+    context.startActivity(intent)
+    true
+} catch (error: ActivityNotFoundException) {
+    toast(context, missing)
+    false
 }
 
 private fun copy(context: Context, text: String) {
     context.getSystemService(android.content.ClipboardManager::class.java)
         ?.setPrimaryClip(ClipData.newPlainText("Reply", text))
-    toast(context, "Reply copied")
+    toast(context, "Copied")
 }
 
 private fun toast(context: Context, message: String) {

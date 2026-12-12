@@ -140,6 +140,7 @@ object SecretaryStore {
         InboxDrafts.clear()
         SocialDrafts.clear()
         SecretaryChat.clearMemory()
+        Mailbox.clear()
         _quoteFollowups.value = emptyMap()
         _missedCalls.value = emptyMap()
     }

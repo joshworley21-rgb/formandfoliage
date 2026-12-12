@@ -63,6 +63,15 @@ verify_jwt = true
 [functions.secretary-chat]
 verify_jwt = true
 
+# Secretary's Outlook inbox: sync, sort into folders, drafts. Signed in only.
+[functions.outlook]
+verify_jwt = true
+
+# Public: Microsoft sends the browser back here after sign-in, with no JWT.
+# Protected by the signed OAuth state, like monzo-callback.
+[functions.outlook-callback]
+verify_jwt = false
+
 # Public: the customer-facing enquiry form posts here from any website, so there
 # is no JWT to verify. Protected by the owner's enquiry_key and a honeypot field.
 [functions.public-enquiry]
