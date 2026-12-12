@@ -60,6 +60,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         handleDeepLink(intent)
         handleOpenHome(intent)
+        handleOpenTeam(intent)
         handleSendInvoice(intent)
         handleForward(intent)
         startApp()
@@ -78,6 +79,7 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         handleDeepLink(intent)
         handleOpenHome(intent)
+        handleOpenTeam(intent)
         handleSendInvoice(intent)
         handleForward(intent)
     }
@@ -96,6 +98,14 @@ class MainActivity : FragmentActivity() {
 
 
     /** The evening reminder opens on Home, wherever the app was left. */
+    /** A team notification opens that helper's thread. */
+    private fun handleOpenTeam(intent: Intent?) {
+        val helper = intent?.getStringExtra(uk.co.jwgardenservices.crm.voice.TeamWorker.EXTRA_HELPER) ?: return
+        intent.removeExtra(uk.co.jwgardenservices.crm.voice.TeamWorker.EXTRA_HELPER)
+        uk.co.jwgardenservices.crm.voice.TeamNav.requested.value =
+            uk.co.jwgardenservices.crm.voice.TeamTarget(uk.co.jwgardenservices.crm.voice.Helper.of(helper))
+    }
+
     private fun handleOpenHome(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_OPEN_HOME, false) == true) {
             uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openHome.value = true

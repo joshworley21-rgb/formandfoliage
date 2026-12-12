@@ -69,11 +69,9 @@ import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
 import uk.co.jwgardenservices.crm.ui.visits.VisitsScreen
 import uk.co.jwgardenservices.crm.ui.voice.LocalSecretaryLinks
-import uk.co.jwgardenservices.crm.ui.voice.SecretaryChatBubble
-import uk.co.jwgardenservices.crm.ui.voice.SecretaryChatSheet
 import uk.co.jwgardenservices.crm.ui.voice.SecretaryLinks
-import uk.co.jwgardenservices.crm.ui.voice.SecretaryNav
-import uk.co.jwgardenservices.crm.ui.voice.SecretaryScreen
+import uk.co.jwgardenservices.crm.ui.voice.TeamScreen
+import uk.co.jwgardenservices.crm.voice.TeamNav
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
@@ -144,9 +142,6 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     var moreOpen by remember { mutableStateOf(false) }
-    // The Secretary chat floats over every owner screen. The Secretary tab
-    // holds the assistant (Chat) with Inbox, Chase and Social.
-    var chatOpen by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState()
     val barItems = if (isStaff) {
         listOf(AppDestination.Schedule, AppDestination.Clients)
@@ -165,13 +160,12 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
         }
     }
 
-    // One way to get anywhere Secretary mentions: the chat cards, the
-    // microphones and the links between the Secretary views all use it.
+    // One way to get anywhere the team mentions: their cards, the Home and
+    // Business microphones, and the links between the team's desks.
     val secretaryLinks = SecretaryLinks { screen ->
-        chatOpen = false
-        val mode = SecretaryNav.modeFor(screen)
-        if (mode != null) {
-            SecretaryNav.requested.value = mode
+        val target = TeamNav.targetFor(screen)
+        if (target != null) {
+            TeamNav.requested.value = target
             navigate(AppDestination.Secretary)
         } else {
             when (screen) {
@@ -182,6 +176,14 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                 "enquiries" -> navigate(AppDestination.Enquiries)
                 "visits" -> navigate(AppDestination.Visits)
             }
+        }
+    }
+
+    // A team notification (or anything else) asking for a thread opens the Team tab.
+    val teamRequest by TeamNav.requested.collectAsStateWithLifecycle()
+    LaunchedEffect(teamRequest) {
+        if (teamRequest != null && !isStaff && currentRoute != AppDestination.Secretary.route) {
+            navigate(AppDestination.Secretary)
         }
     }
 
@@ -303,7 +305,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                         )
                     }
                     composable(AppDestination.Secretary.route) {
-                        SecretaryScreen(
+                        TeamScreen(
                             viewModel = crmViewModel,
                             onOpenSettings = { navController.navigate("assistant-settings") },
                         )
@@ -319,27 +321,9 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                     }
                 }
             }
-            // Not on the Secretary tab itself, which has its own chat.
-            if (!isStaff && !chatOpen && currentRoute != AppDestination.Secretary.route) {
-                SecretaryChatBubble(
-                    badge = crmState.enquiries.count { it.status == "new" },
-                    onClick = { chatOpen = true },
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = JwTokens.screenPadding, bottom = JwTokens.screenPadding),
-                )
-            }
             }
         }
     }
-    }
-
-    if (chatOpen) {
-        SecretaryChatSheet(
-            viewModel = crmViewModel,
-            onOpen = { secretaryLinks.open(it) },
-            onDismiss = { chatOpen = false },
-        )
     }
 
     if (moreOpen) {

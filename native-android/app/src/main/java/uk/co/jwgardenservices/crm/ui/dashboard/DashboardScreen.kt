@@ -272,6 +272,11 @@ fun DashboardScreen(
             TodayCard(jobs = todayJobs, clients = state.clients, onOpenSchedule = onOpenSchedule)
         }
 
+        // What the team is waiting on you for: replies to send, quotes to nudge.
+        item {
+            uk.co.jwgardenservices.crm.ui.voice.TeamWaitingCard()
+        }
+
         item {
             ReminderBanner(
                 reminders = reminders,
