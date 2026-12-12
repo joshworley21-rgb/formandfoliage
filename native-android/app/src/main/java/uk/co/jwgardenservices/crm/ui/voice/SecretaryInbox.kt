@@ -166,7 +166,14 @@ private fun InboxItem.matches(filter: InboxFilter): Boolean = when (filter) {
  * underneath it, so the email is always there to read while replying.
  */
 @Composable
-fun SecretaryInbox(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
+fun SecretaryInbox(
+    viewModel: CrmViewModel,
+    modifier: Modifier = Modifier,
+    /** Open this message straight away ("mail-<id>", "web-<id>"), e.g. from a card in Ivy's thread. */
+    openFirst: String? = null,
+    /** And start the reply under it. */
+    replyOnOpen: Boolean = false,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -175,7 +182,8 @@ fun SecretaryInbox(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
     val status by Mailbox.status.collectAsStateWithLifecycle()
     val syncing by Mailbox.syncing.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf(InboxFilter.All) }
-    var openKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var openKey by rememberSaveable(openFirst) { mutableStateOf(openFirst) }
+    var autoReplyKey by rememberSaveable(openFirst) { mutableStateOf(if (replyOnOpen) openFirst else null) }
     var sortingWeb by remember { mutableStateOf(false) }
     var sortingMail by remember { mutableStateOf(false) }
 
@@ -203,8 +211,12 @@ fun SecretaryInbox(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
         MessageReader(
             item = opened,
             viewModel = viewModel,
-            onBack = { openKey = null },
+            onBack = {
+                openKey = null
+                autoReplyKey = null
+            },
             modifier = modifier,
+            autoReply = autoReplyKey == opened.key,
         )
         return
     }
@@ -594,6 +606,7 @@ private fun MessageReader(
     viewModel: CrmViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    autoReply: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -641,6 +654,10 @@ private fun MessageReader(
             }
             writing = false
         }
+    }
+
+    LaunchedEffect(item.key, autoReply) {
+        if (autoReply && !replyOpen) startReply(tone)
     }
 
     Column(modifier = modifier) {
