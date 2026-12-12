@@ -96,6 +96,37 @@ CREATE POLICY "service role manages mail" ON public.mail_messages
 CREATE TRIGGER t_mail_messages_updated BEFORE UPDATE ON public.mail_messages
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
+-- ---------- 20261212170000_mail_imap.sql ----------
+
+-- Secretary's mailbox over IMAP, for mail hosted anywhere (Hostinger first).
+--
+-- The first version spoke Microsoft Graph, which only reaches mailboxes that
+-- Microsoft hosts. The business's mail lives at Hostinger and is read in the
+-- Outlook app over IMAP, so Secretary connects the same way: the mailbox
+-- address, its password and the IMAP server.
+--
+-- The password is stored encrypted (AES-GCM, key held by the Edge Functions,
+-- never in the database) in `secret`, in a table only service_role can read.
+-- Microsoft token columns stay for now but are no longer required.
+
+ALTER TABLE public.mail_connections
+  ALTER COLUMN provider SET DEFAULT 'imap',
+  ALTER COLUMN access_token DROP NOT NULL,
+  ALTER COLUMN refresh_token DROP NOT NULL,
+  ALTER COLUMN expires_at DROP NOT NULL,
+  ADD COLUMN IF NOT EXISTS imap_host text,
+  ADD COLUMN IF NOT EXISTS imap_port integer NOT NULL DEFAULT 993,
+  ADD COLUMN IF NOT EXISTS imap_user text,
+  ADD COLUMN IF NOT EXISTS secret text;
+
+-- Where a message is now, so it can be moved or answered. IMAP ids (UIDs) are
+-- per folder and change when a message moves; provider_id is the Message-ID
+-- header, which does not.
+ALTER TABLE public.mail_messages
+  ADD COLUMN IF NOT EXISTS imap_folder text,
+  ADD COLUMN IF NOT EXISTS imap_uid bigint,
+  ADD COLUMN IF NOT EXISTS message_id_header text;
+
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;
 CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
   version text PRIMARY KEY,
@@ -105,5 +136,7 @@ CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
 
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261212150000', 'outlook_mail') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261212170000', 'mail_imap') ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

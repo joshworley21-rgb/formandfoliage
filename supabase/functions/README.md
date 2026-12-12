@@ -24,8 +24,7 @@ the phone talks to Supabase directly, and nothing needs a web server.
 | `enquiry-reply`      | new — Secretary's inbox: sorts an enquiry and drafts a reply     | signed-in user                                            |
 | `social-posts`       | new — Secretary's social desk: posts from recent jobs            | signed-in user                                            |
 | `secretary-chat`     | new — the Secretary chat button, linked to all of the above      | signed-in user                                            |
-| `outlook`            | new — Outlook inbox: sync, sort into folders, reply drafts       | signed-in user                                            |
-| `outlook-callback`   | new — where Microsoft returns the browser after sign-in          | anyone (a browser mid-OAuth)                              |
+| `mailbox`            | new — email inbox over IMAP: sync, sort into folders, drafts     | signed-in user                                            |
 
 `public-quote` is how the customer's accept page reaches a quote: the `quotes`
 table has no anon policy, so this function is the only way in and it returns
@@ -234,25 +233,22 @@ curl -X POST https://<project-ref>.supabase.co/functions/v1/monzo-connect \
 
 Logs for every function are in the dashboard under Edge Functions → Logs.
 
-## Outlook
+## Email (IMAP)
 
-`outlook` and `outlook-callback` connect Secretary to the owner's Outlook or
-Microsoft 365 mailbox through Microsoft Graph (`Mail.ReadWrite`, `User.Read`,
-`offline_access`). Secretary reads new Inbox mail, sorts it (Enquiries,
-Customers, Suppliers, Invoices & receipts, Admin, Newsletters, Junk), files it
-into folders under the Inbox when asked (or automatically with auto-sort on),
-and saves reply drafts into Outlook's Drafts folder. It never sends email.
+`mailbox` connects Secretary to the business mailbox over IMAP, the way the
+Outlook app does. It is set up for Hostinger (`imap.hostinger.com`, port 993)
+but takes any IMAP host. The owner enters the mailbox address and password in
+Secretary → Inbox; the function logs in once to check them, then stores the
+password encrypted (AES-GCM, key from `MAIL_ENCRYPTION_KEY` or derived from the
+service-role key) in `mail_connections`, which only the service role can read.
 
-Setup, once:
+Secretary reads new Inbox mail, sorts it (Enquiries, Customers, Suppliers,
+Invoices & receipts, Admin, Newsletters, Junk), moves it into folders under the
+Inbox when asked (or automatically with auto-sort on) and saves reply drafts
+into the mailbox's Drafts folder, so they appear in Outlook. It never sends
+email. No extra secrets are needed.
 
-1. In the Azure portal (portal.azure.com → App registrations → New
-   registration), name it "Form & Foliage Secretary" and choose **Accounts in
-   any organizational directory and personal Microsoft accounts**.
-2. Redirect URI: **Web**, `https://<project-ref>.supabase.co/functions/v1/outlook-callback`.
-3. Certificates & secrets → New client secret; copy the value.
-4. API permissions → Microsoft Graph → Delegated: `Mail.ReadWrite`,
-   `User.Read`, `offline_access`.
-5. `supabase secrets set OUTLOOK_CLIENT_ID=<Application (client) ID> OUTLOOK_CLIENT_SECRET=<secret value>`.
-
-Tokens live in `mail_connections` (service role only). Secretary's copy of the
-mail is in `mail_messages` (owner can read); disconnecting deletes both.
+The earlier Microsoft Graph version (`outlook`, `outlook-callback`) is gone:
+Graph only reaches mailboxes Microsoft hosts. If those functions were deployed,
+they can be deleted from the Supabase dashboard, along with the
+`OUTLOOK_CLIENT_ID` and `OUTLOOK_CLIENT_SECRET` secrets.

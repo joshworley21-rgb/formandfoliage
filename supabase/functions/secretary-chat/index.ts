@@ -194,7 +194,7 @@ const TOOLS = [
   {
     name: "list_emails",
     description:
-      "The owner's Outlook email (if connected): which need a reply, which are still unsorted in the Inbox, or the most recent.",
+      "The owner's business email (if connected): which need a reply, which are still unsorted in the Inbox, or the most recent.",
     parameters: {
       type: "object",
       properties: { filter: { type: "string", enum: MAIL_FILTERS } },
@@ -212,7 +212,7 @@ const TOOLS = [
   {
     name: "draft_email_reply",
     description:
-      "Draft a reply to an Outlook email. Shown as a card with the original email above; the owner can save it to Outlook Drafts.",
+      "Draft a reply to an email. Shown as a card with the original email above; the owner can save it to the Drafts folder.",
     parameters: {
       type: "object",
       properties: {
@@ -225,7 +225,7 @@ const TOOLS = [
   {
     name: "offer_sort_emails",
     description:
-      "Offer a button that files every sorted email still in the Outlook Inbox into its folder (Enquiries, Customers, Suppliers, Invoices & receipts, Admin, Newsletters, Junk). The owner taps it.",
+      "Offer a button that files every sorted email still in the email Inbox into its folder (Enquiries, Customers, Suppliers, Invoices & receipts, Admin, Newsletters, Junk). The owner taps it.",
     parameters: { type: "object", properties: {} },
   },
   {
@@ -257,8 +257,8 @@ How to work:
 - You cannot send, post, or change records yourself. The owner taps send on
   each card. For logging hours, marking jobs done or invoices paid, tell them
   to use the Talk view (voice) or the right screen, and offer open_screen.
-- Email: if Outlook is connected you can list and read emails, draft replies
-  (the owner saves them to Outlook Drafts) and offer to sort the Inbox into
+- Email: if the mailbox is connected you can list and read emails, draft replies
+  (the owner saves them to the Drafts folder, then sends from Outlook) and offer to sort the Inbox into
   folders. If it isn't connected, say they can connect it in Secretary → Inbox.
 - For a morning brief or "what needs doing", call overview, then offer the
   next useful step (e.g. "Want me to draft replies to the two new enquiries?").
@@ -304,7 +304,7 @@ async function runTool(
         overdueTotal: money(overdue.reduce((sum, row) => sum + Number(row.total ?? 0), 0)),
         today: jobsToday,
         tomorrow: jobsTomorrow,
-        email: (await mailSummary(ctx.userId)) ?? "Outlook not connected",
+        email: (await mailSummary(ctx.userId)) ?? "Email not connected",
       };
     }
 
@@ -537,7 +537,7 @@ async function runTool(
     }
 
     case "list_emails": {
-      if (!(await loadConnection(ctx.userId))) return { error: "Outlook isn't connected." };
+      if (!(await loadConnection(ctx.userId))) return { error: "Email isn't connected." };
       const filter = clean(args.filter, 20) || "needs_reply";
       let query = adminClient()
         .from("mail_messages")
@@ -603,7 +603,7 @@ async function runTool(
 
     case "offer_sort_emails": {
       const summary = await mailSummary(ctx.userId);
-      if (!summary) return { error: "Outlook isn't connected." };
+      if (!summary) return { error: "Email isn't connected." };
       if (summary.unsortedInInbox === 0) return { nothingToSort: true };
       addAction({
         type: "sort_emails",
