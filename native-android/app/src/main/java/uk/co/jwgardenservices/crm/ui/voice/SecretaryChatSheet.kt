@@ -627,12 +627,12 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
                                 .onSuccess {
                                     link = it
                                     onDone()
-                                    toast(context, "Saved in Outlook Drafts")
+                                    toast(context, "Saved in Drafts — send it from Outlook")
                                 }
                                 .onFailure { toast(context, it.message ?: "Couldn't save the draft") }
                         }
                     },
-                ) { Text("Save to Outlook drafts") }
+                ) { Text("Save to Drafts") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { copyText(context, body) }) { Text("Copy") }
             }
@@ -640,7 +640,7 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
                 link?.let { url ->
                     TextButton(onClick = {
                         launchIntent(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)), "No browser found")
-                    }) { Text("Open in Outlook") }
+                    }) { Text("Open the draft") }
                 }
                 TextButton(onClick = { onOpen("inbox") }) { Text("Open Inbox") }
             }

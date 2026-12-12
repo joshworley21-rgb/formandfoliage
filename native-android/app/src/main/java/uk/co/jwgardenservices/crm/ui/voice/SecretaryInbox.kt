@@ -65,6 +65,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import uk.co.jwgardenservices.crm.data.model.Enquiry
@@ -98,7 +102,7 @@ private val CATEGORY_LABELS = mapOf(
     "other" to "Other",
 )
 
-/** One row in the combined inbox: a website enquiry or an Outlook email. */
+/** One row in the combined inbox: a website enquiry or an email. */
 private sealed interface InboxItem {
     val key: String
     val at: Instant
@@ -157,7 +161,7 @@ private fun InboxItem.matches(filter: InboxFilter): Boolean = when (filter) {
 }
 
 /**
- * Secretary's inbox: website enquiries and Outlook email in one list, like a
+ * Secretary's inbox: website enquiries and business email in one list, like a
  * mail app. Tap a row to read the whole message; the reply is written
  * underneath it, so the email is always there to read while replying.
  */
@@ -206,20 +210,12 @@ fun SecretaryInbox(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
     }
 
     Column(modifier = modifier) {
-        OutlookBar(
+        MailboxBar(
             connected = status?.connected == true,
-            configured = status?.configured != false,
             email = status?.email,
             autoSort = status?.autoSort == true,
             syncing = syncing,
             error = status?.lastSyncError,
-            onConnect = {
-                scope.launch {
-                    Mailbox.connectUrl()
-                        .onSuccess { url -> openUrl(context, url) }
-                        .onFailure { toast(context, it.message ?: "Couldn't start the Outlook sign-in") }
-                }
-            },
             onSync = {
                 scope.launch {
                     Mailbox.sync()
@@ -340,44 +336,138 @@ fun SecretaryInbox(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Connect the business mailbox the way the Outlook app does: the address, its
+ * password and the mail server (Hostinger by default). The details are checked
+ * against the server before anything is saved.
+ */
 @Composable
-private fun OutlookBar(
+private fun ConnectMailboxCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var address by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(false) }
+    var host by rememberSaveable { mutableStateOf("imap.hostinger.com") }
+    var port by rememberSaveable { mutableStateOf("993") }
+    var working by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
+    JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
+        Text("Connect your email", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Text(
+            "Read your business email here, let Secretary sort it into folders (Enquiries, Customers, " +
+                "Suppliers, Invoices…) and save reply drafts that you send from Outlook. Nothing is sent for you.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        if (!open) {
+            Button(onClick = { open = true }) { Text("Connect email") }
+            return@JwCard
+        }
+        OutlinedTextField(
+            value = address,
+            onValueChange = { address = it.trim() },
+            label = { Text("Email address") },
+            placeholder = { Text("info@yourbusiness.co.uk") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Mailbox password") },
+            singleLine = true,
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                TextButton(onClick = { showPassword = !showPassword }) { Text(if (showPassword) "Hide" else "Show") }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            "The same password your Outlook app uses for this mailbox. Forgotten it? Set a new one in " +
+                "Hostinger hPanel → Emails, then update Outlook too. It's stored encrypted on your server, not on this phone.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = { advanced = !advanced }) {
+            Text(if (advanced) "Hide server settings" else "Server settings (Hostinger is set already)")
+        }
+        if (advanced) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = host,
+                    onValueChange = { host = it.trim() },
+                    label = { Text("IMAP server") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = port,
+                    onValueChange = { port = it.filter(Char::isDigit).take(4) },
+                    label = { Text("Port") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.width(90.dp),
+                )
+            }
+        }
+        problem?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                enabled = !working && address.contains("@") && password.isNotEmpty(),
+                onClick = {
+                    working = true
+                    problem = null
+                    scope.launch {
+                        Mailbox.connect(address, password, host, port.toIntOrNull() ?: 993)
+                            .onSuccess {
+                                password = ""
+                                toast(context, "Email connected — fetching your inbox")
+                                Mailbox.sync()
+                            }
+                            .onFailure { problem = it.message ?: "Couldn't connect" }
+                        working = false
+                    }
+                },
+            ) { Text(if (working) "Checking…" else "Connect") }
+            Spacer(Modifier.width(8.dp))
+            if (working) Spinner()
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { open = false }) { Text("Cancel") }
+        }
+    }
+}
+
+@Composable
+private fun MailboxBar(
     connected: Boolean,
-    configured: Boolean,
     email: String?,
     autoSort: Boolean,
     syncing: Boolean,
     error: String?,
-    onConnect: () -> Unit,
     onSync: () -> Unit,
     onAutoSort: (Boolean) -> Unit,
     onDisconnect: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     if (!connected) {
-        JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
-            Text("Connect Outlook", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(
-                if (configured) {
-                    "Read your email here, let Secretary sort it into folders (Enquiries, Customers, " +
-                        "Suppliers, Invoices…) and draft replies into Outlook. Nothing is sent for you."
-                } else {
-                    "Outlook needs a one-off setup on the server first (a Microsoft app registration)."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (configured) {
-                Spacer(Modifier.height(8.dp))
-                Button(onClick = onConnect) { Text("Sign in to Outlook") }
-            }
-        }
+        ConnectMailboxCard()
         return
     }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                email ?: "Outlook",
+                email ?: "Email",
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -405,7 +495,7 @@ private fun OutlookBar(
                     onClick = { onAutoSort(!autoSort) },
                 )
                 DropdownMenuItem(
-                    text = { Text("Disconnect Outlook", color = MaterialTheme.colorScheme.error) },
+                    text = { Text("Disconnect email", color = MaterialTheme.colorScheme.error) },
                     onClick = {
                         menu = false
                         onDisconnect()
@@ -742,17 +832,17 @@ private fun MessageReader(
                                         Mailbox.saveDraft(item.message.id, replyBody)
                                             .onSuccess { link ->
                                                 savedLink = link
-                                                toast(context, "Saved in Outlook Drafts — send it from Outlook")
+                                                toast(context, "Saved in Drafts — open Outlook to check and send it")
                                             }
                                             .onFailure { toast(context, it.message ?: "Couldn't save the draft") }
                                     }
                                 },
                                 enabled = replyBody.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
-                            ) { Text("Save to Outlook drafts") }
+                            ) { Text("Save to Drafts") }
                             savedLink?.let { link ->
                                 OutlinedButton(onClick = { openUrl(context, link) }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Open the draft in Outlook")
+                                    Text("Open the draft")
                                 }
                             }
                         }
