@@ -84,7 +84,7 @@ fun buildBusinessSnapshot(
     val outstandingInvoices = invoices.filter { it.status == "sent" }
     val outstanding = round2(outstandingInvoices.sumOf { it.total })
     val overdue = overdueInvoices(invoices, today)
-    val unbilled = visits.filter { !it.billed && !it.missed }
+    val unbilled = visits.filter { !it.billed && it.invoiceId == null && !it.missed }
 
     val weekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     val weekEnd = weekStart.plusDays(6)

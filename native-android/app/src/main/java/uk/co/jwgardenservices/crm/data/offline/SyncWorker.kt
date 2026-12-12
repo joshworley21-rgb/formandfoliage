@@ -49,17 +49,22 @@ object SyncScheduler {
 
     /** A slow sweep for when the app is left closed after a reconnect. */
     fun ensurePeriodic(context: Context) {
-        val request = PeriodicWorkRequestBuilder<SyncWorker>(30, TimeUnit.MINUTES)
+        // Hourly, and not when the battery is low: every change made on the phone
+        // already syncs straight away, so this only picks up changes made elsewhere,
+        // and pulling down on Home does the same on demand.
+        val request = PeriodicWorkRequestBuilder<SyncWorker>(60, TimeUnit.MINUTES)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true)
                     .build(),
             )
             .build()
 
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             PERIODIC,
-            ExistingPeriodicWorkPolicy.KEEP,
+            // UPDATE so phones already on the old 30-minute schedule move to this one.
+            ExistingPeriodicWorkPolicy.UPDATE,
             request,
         )
     }

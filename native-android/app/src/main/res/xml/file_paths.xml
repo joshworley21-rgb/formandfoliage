@@ -3,4 +3,5 @@
     <cache-path name="invoices" path="invoices/" />
     <cache-path name="exports" path="exports/" />
     <cache-path name="social" path="social/" />
+    <cache-path name="receipts" path="receipts/" />
 </paths>

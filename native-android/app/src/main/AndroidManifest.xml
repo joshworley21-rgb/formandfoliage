@@ -34,6 +34,10 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.JWGardenServices">
+        <!-- The on-device chat model can use the phone's graphics chip through OpenCL.
+             Optional: phones without it fall back to the processor. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
 
         <!-- Sentry's own kill-switch, and a removal of its auto-init
              providers: 7.14.0's provider startup killed the app before our

@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import uk.co.jwgardenservices.crm.data.model.Settings
 import uk.co.jwgardenservices.crm.data.model.TeamMember
@@ -164,12 +165,21 @@ fun SettingsScreen(
 
     var appLockOn by remember { mutableStateOf(AppLock.isEnabled(context)) }
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
+    val taxFromProfit by TaxReservePrefs.fromProfit.collectAsStateWithLifecycle()
+    val expectedProfit by TaxReservePrefs.expectedProfit.collectAsStateWithLifecycle()
+    val taxOnFullInvoice by TaxReservePrefs.fullInvoice.collectAsStateWithLifecycle()
+    val paymentsOnAccount by TaxReservePrefs.paymentsOnAccount.collectAsStateWithLifecycle()
     val themeMode = LocalThemeMode.current
     val setThemeMode = LocalSetThemeMode.current
+
+    // Saved as you go: there is no Save button to forget before leaving.
+    var lastSaved by remember { mutableStateOf<SettingsForm?>(null) }
+    var saveNote by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(state.settings) {
         if (!initialised && state.settings != null) {
             form = formOf(state.settings)
+            lastSaved = form
             initialised = true
         }
     }
@@ -260,37 +270,54 @@ fun SettingsScreen(
         }
     }
 
-    fun save() {
-        scope.launch {
+    fun draftOf(form: SettingsForm) = SettingsDraft(
+        businessName = form.businessName,
+        address = form.address,
+        phone = form.phone,
+        email = form.email,
+        replyToEmail = form.replyToEmail,
+        publicSiteUrl = form.publicSiteUrl,
+        labourRate = form.labourRate.toDoubleOrNull() ?: 0.0,
+        vatRegistered = form.vatRegistered,
+        vatNumber = form.vatNumber,
+        vatRate = form.vatRate.toDoubleOrNull() ?: 0.0,
+        invoicePrefix = form.invoicePrefix,
+        paymentTerms = form.paymentTerms,
+        bankDetails = form.bankDetails,
+        quoteValidityDays = form.quoteValidityDays.toIntOrNull() ?: 30,
+        quoteTerms = form.quoteTerms,
+        emailSubjectTemplate = form.emailSubjectTemplate,
+        emailBodyTemplate = form.emailBodyTemplate,
+    )
+
+    // A short pause after the last keystroke, then save quietly.
+    LaunchedEffect(form) {
+        if (!initialised || form == lastSaved) return@LaunchedEffect
+        saveNote = "Unsaved changes…"
+        kotlinx.coroutines.delay(1_200)
+        val saving = form
+        try {
+            viewModel.saveSettings(draftOf(saving))
+            lastSaved = saving
+            saveNote = "Saved"
             error = null
-            try {
-                viewModel.saveSettings(
-                    SettingsDraft(
-                        businessName = form.businessName,
-                        address = form.address,
-                        phone = form.phone,
-                        email = form.email,
-                        replyToEmail = form.replyToEmail,
-                        publicSiteUrl = form.publicSiteUrl,
-                        labourRate = form.labourRate.toDoubleOrNull() ?: 0.0,
-                        vatRegistered = form.vatRegistered,
-                        vatNumber = form.vatNumber,
-                        vatRate = form.vatRate.toDoubleOrNull() ?: 0.0,
-                        invoicePrefix = form.invoicePrefix,
-                        paymentTerms = form.paymentTerms,
-                        bankDetails = form.bankDetails,
-                        quoteValidityDays = form.quoteValidityDays.toIntOrNull() ?: 30,
-                        quoteTerms = form.quoteTerms,
-                        emailSubjectTemplate = form.emailSubjectTemplate,
-                        emailBodyTemplate = form.emailBodyTemplate,
-                    ),
-                )
-                Toast.makeText(context, "Settings saved", Toast.LENGTH_SHORT).show()
-            } catch (failure: Exception) {
-                error = failure.message ?: "Could not save settings"
+        } catch (failure: Exception) {
+            saveNote = null
+            error = failure.message ?: "Could not save settings"
+        }
+    }
+    // Leaving before the pause is up still saves what was typed.
+    val latestForm by androidx.compose.runtime.rememberUpdatedState(form)
+    val latestSaved by androidx.compose.runtime.rememberUpdatedState(lastSaved)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            val pending = latestForm
+            if (initialised && pending != latestSaved) {
+                viewModel.viewModelScope.launch { runCatching { viewModel.saveSettings(draftOf(pending)) } }
             }
         }
     }
+
 
     if (state.loading) {
         Column(Modifier.fillMaxSize()) {
@@ -305,11 +332,14 @@ fun SettingsScreen(
             title = "Settings",
             subtitle = "Business details and preferences",
             actions = {
-                PillButton(
-                    label = if (state.saving) "Saving…" else "Save",
-                    enabled = !state.saving,
-                    onClick = ::save,
-                )
+                saveNote?.let {
+                    Text(
+                        text = if (state.saving) "Saving…" else it,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                }
             },
         )
         LazyColumn(
@@ -874,13 +904,60 @@ fun SettingsScreen(
                     modifier = Modifier.padding(JwTokens.cardPadding),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = "How much of each invoice to put aside for self-assessment tax. " +
-                            "Tax is on profit, so set this after your running costs — 25-30% is typical.",
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Work it out from my profit", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Off: a set % of every invoice (below). On: an estimate from this year's " +
+                                    "profit and the tax bands instead.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = taxFromProfit,
+                            onCheckedChange = { TaxReservePrefs.setFromProfit(context, it) },
+                        )
+                    }
+                    if (taxFromProfit) {
+                        var expectedText by remember(expectedProfit) {
+                            mutableStateOf(if (expectedProfit > 0) expectedProfit.toLong().toString() else "")
+                        }
+                        OutlinedTextField(
+                            value = expectedText,
+                            onValueChange = { text ->
+                                expectedText = text.filter { it.isDigit() }
+                                TaxReservePrefs.setExpectedProfit(context, expectedText.toDoubleOrNull() ?: 0.0)
+                            },
+                            label = { Text("Expected profit this tax year (£)") },
+                            placeholder = { Text("e.g. 26000") },
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            ),
+                            supportingText = {
+                                val e = expectedProfit
+                                Text(
+                                    if (e > 0) {
+                                        val tax = uk.co.jwgardenservices.crm.domain.estimateSelfAssessmentTax(e)
+                                        "About £${String.format(java.util.Locale.UK, "%,.0f", tax.total)} tax on that — " +
+                                            "${(tax.total / e * 100).toInt()}% of each invoice's profit."
+                                    } else {
+                                        "6 April to 5 April, after costs. Leave blank and it's worked out from the invoices in the app."
+                                    },
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (!taxFromProfit) Text(
+                        text = "A set share of each invoice, kept aside as a buffer for your tax bill " +
+                            "and payments on account. It goes into the Home tax pot when the invoice is paid.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     var rateText by remember(taxRate) { mutableStateOf(taxRate.toString()) }
+                    if (!taxFromProfit) 
                     OutlinedTextField(
                         value = rateText,
                         onValueChange = { text ->
@@ -890,10 +967,71 @@ fun SettingsScreen(
                         label = { Text("Set aside %") },
                         singleLine = true,
                         supportingText = {
-                            Text("Shown on every invoice and as a tax-year pot on the dashboard.")
+                            Text("26% is the default. Raise it if you'd rather have more put by.")
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (!taxFromProfit) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(20.0, 26.0, 30.0).forEach { preset ->
+                            androidx.compose.material3.FilterChip(
+                                selected = taxRate == preset,
+                                onClick = {
+                                    TaxReservePrefs.set(context, preset)
+                                    rateText = preset.toInt().toString()
+                                },
+                                label = { Text("${preset.toInt()}%") },
+                            )
+                        }
+                    }
+                    if (!taxFromProfit) {
+                        Text("Take it from", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            androidx.compose.material3.FilterChip(
+                                selected = !taxOnFullInvoice,
+                                onClick = { TaxReservePrefs.setFullInvoice(context, false) },
+                                label = { Text("After job expenses") },
+                            )
+                            androidx.compose.material3.FilterChip(
+                                selected = taxOnFullInvoice,
+                                onClick = { TaxReservePrefs.setFullInvoice(context, true) },
+                                label = { Text("Full invoice amount") },
+                            )
+                        }
+                        Text(
+                            text = if (taxOnFullInvoice) {
+                                "The % of the whole invoice, materials and all: puts more by."
+                            } else {
+                                "The % of each invoice less its job expenses (materials, plants, skip hire — " +
+                                    "whatever is logged on the visits). With none logged, it's the whole invoice."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        var poaText by remember(paymentsOnAccount) {
+                            mutableStateOf(if (paymentsOnAccount > 0) paymentsOnAccount.toString().removeSuffix(".0") else "")
+                        }
+                        OutlinedTextField(
+                            value = poaText,
+                            onValueChange = { text ->
+                                poaText = text.filter { it.isDigit() || it == '.' }
+                                TaxReservePrefs.setPaymentsOnAccount(context, poaText.toDoubleOrNull() ?: 0.0)
+                            },
+                            label = { Text("Payments on account already paid (£)") },
+                            placeholder = { Text("0") },
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                            ),
+                            supportingText = {
+                                Text(
+                                    "For this tax year (" + uk.co.jwgardenservices.crm.domain.ukTaxYearLabel(
+                                        uk.co.jwgardenservices.crm.domain.ukTaxYearContaining(java.time.LocalDate.now()),
+                                    ) + "). Taken off what the pot should hold. Starts at nothing each new tax year.",
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }
@@ -1045,13 +1183,11 @@ fun SettingsScreen(
         }
 
         item {
-            Button(
-                onClick = ::save,
-                enabled = !state.saving,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (state.saving) "Saving…" else "Save changes")
-            }
+            Text(
+                text = "Changes save on their own a moment after you stop typing.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         item {

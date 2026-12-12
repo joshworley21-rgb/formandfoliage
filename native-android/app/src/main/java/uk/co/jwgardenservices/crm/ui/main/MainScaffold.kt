@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -78,7 +79,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import uk.co.jwgardenservices.crm.ui.voice.AssistantSettingsScreen
 import uk.co.jwgardenservices.crm.ui.common.AppBottomBar
+import uk.co.jwgardenservices.crm.ui.common.glassBackdrop
 import uk.co.jwgardenservices.crm.ui.common.BottomBarEntry
+import uk.co.jwgardenservices.crm.ui.common.glassBackdropFoot
 import uk.co.jwgardenservices.crm.ui.common.SectionLabel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,6 +92,9 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     val crmState by crmViewModel.state.collectAsStateWithLifecycle()
     val failedWrites by crmViewModel.failedWrites.collectAsStateWithLifecycle()
     var failedOpen by remember { mutableStateOf(false) }
+    var pendingOpen by remember { mutableStateOf(false) }
+    val pendingList by crmViewModel.pendingWriteList.collectAsStateWithLifecycle()
+    val pendingErrors by uk.co.jwgardenservices.crm.data.offline.SyncEngine.lastErrors.collectAsStateWithLifecycle()
     var signOutWarning by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -100,14 +106,46 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
         }
     }
     val unsynced = crmState.pendingWrites + failedWrites.size
+    val openHome by PendingNavigation.openHome.collectAsStateWithLifecycle()
+    LaunchedEffect(openHome) {
+        if (openHome && !isStaff) {
+            navController.navigate(AppDestination.Dashboard.route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+            }
+            PendingNavigation.openHome.value = false
+        }
+    }
+    val openBilling by PendingNavigation.openBilling.collectAsStateWithLifecycle()
+    LaunchedEffect(openBilling) {
+        if (openBilling && !isStaff) {
+            navController.navigate(AppDestination.Invoices.route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+            }
+            PendingNavigation.openBilling.value = false
+        }
+    }
+    val pendingSend by PendingNavigation.sendInvoice.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingSend) {
+        if (pendingSend != null && !isStaff) {
+            navController.navigate(AppDestination.Invoices.route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+            }
+        }
+    }
+    val markingCount = remember(crmState.jobs) {
+        uk.co.jwgardenservices.crm.ui.dashboard.jobsNeedingMarking(crmState.jobs).size
+    }
     val requestSignOut: () -> Unit = {
         if (unsynced > 0) signOutWarning = true else onSignOut()
     }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     var moreOpen by remember { mutableStateOf(false) }
-    // The Secretary chat floats over every owner screen. The Secretary page
-    // (Talk, Inbox, Chase, Social) lives in More.
+    // The Secretary chat floats over every owner screen. The Secretary tab
+    // holds the assistant (Chat) with Inbox, Chase and Social.
     var chatOpen by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState()
     val barItems = if (isStaff) {
@@ -149,7 +187,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
 
     CompositionLocalProvider(LocalSecretaryLinks provides secretaryLinks) {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = glassBackdropFoot(),
         // The forest header draws behind the status bar; the content itself
         // still clears the navigation bar and the bottom bar.
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -161,8 +199,10 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                 BottomBarEntry(
                     label = destination.label,
                     icon = destination.icon,
-                    selected = currentRoute == destination.route,
+                    selected = currentRoute == destination.route ||
+                        (destination == AppDestination.Invoices && currentRoute == AppDestination.Visits.route),
                     onClick = { navigate(destination) },
+                    badge = if (destination == AppDestination.Schedule && !isStaff) markingCount else 0,
                 )
             } + if (moreItems.isNotEmpty()) {
                 listOf(
@@ -170,6 +210,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                         label = "More",
                         icon = Icons.Outlined.MoreHoriz,
                         selected = moreItems.any { it.route == currentRoute } ||
+                            currentRoute == AppDestination.Quotes.route ||
                             currentRoute == "assistant-settings",
                         onClick = { moreOpen = true },
                     ),
@@ -186,9 +227,14 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                // The bottom bar's space is already given: a screen's imePadding
+                // must only add what the keyboard covers beyond it, not the whole
+                // keyboard on top (that left a bar-high gap above the keyboard).
+                .consumeWindowInsets(padding)
                 .background(JwTheme.colors.forest)
                 .statusBarsPadding()
-                .background(MaterialTheme.colorScheme.background),
+                // One brand-colour wash behind every page, for the glass cards to sit on.
+                .glassBackdrop(),
         ) {
             if (failedWrites.isNotEmpty()) {
                 FailedWritesBanner(
@@ -200,6 +246,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                 PendingWritesBanner(
                     count = crmState.pendingWrites,
                     offline = crmState.offline,
+                    onClick = { pendingOpen = true },
                 )
             }
             Box(modifier = Modifier.weight(1f)) {
@@ -237,25 +284,29 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                         )
                     }
                     composable(AppDestination.Invoices.route) {
-                        InvoicesScreen(viewModel = crmViewModel)
+                        BillingPages(viewModel = crmViewModel)
                     }
                     composable(AppDestination.Visits.route) {
-                        VisitsScreen(viewModel = crmViewModel)
+                        BillingPages(viewModel = crmViewModel, startOnVisits = true)
                     }
                     composable(AppDestination.Enquiries.route) {
-                        EnquiriesScreen(
+                        WorkInPages(
                             viewModel = crmViewModel,
-                            onStartQuote = { enquiry ->
-                                crmViewModel.startQuoteFromEnquiry(enquiry)
-                                navigate(AppDestination.Quotes)
-                            },
+                            onStartQuote = { enquiry -> crmViewModel.startQuoteFromEnquiry(enquiry) },
                         )
                     }
                     composable(AppDestination.Quotes.route) {
-                        QuotesScreen(viewModel = crmViewModel)
+                        WorkInPages(
+                            viewModel = crmViewModel,
+                            startOnQuotes = true,
+                            onStartQuote = { enquiry -> crmViewModel.startQuoteFromEnquiry(enquiry) },
+                        )
                     }
                     composable(AppDestination.Secretary.route) {
-                        SecretaryScreen(viewModel = crmViewModel)
+                        SecretaryScreen(
+                            viewModel = crmViewModel,
+                            onOpenSettings = { navController.navigate("assistant-settings") },
+                        )
                     }
                     composable(AppDestination.Settings.route) {
                         SettingsScreen(
@@ -268,7 +319,8 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                     }
                 }
             }
-            if (!isStaff && !chatOpen) {
+            // Not on the Secretary tab itself, which has its own chat.
+            if (!isStaff && !chatOpen && currentRoute != AppDestination.Secretary.route) {
                 SecretaryChatBubble(
                     badge = crmState.enquiries.count { it.status == "new" },
                     onClick = { chatOpen = true },
@@ -356,6 +408,55 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
         )
     }
 
+    if (pendingOpen) {
+        if (pendingList.isEmpty()) pendingOpen = false
+        val format = remember { java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.UK) }
+        JwAlertDialog(
+            onDismissRequest = { pendingOpen = false },
+            title = { Text("Waiting to sync") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = if (crmState.offline) {
+                            "No connection: these go up by themselves when you're back online."
+                        } else {
+                            "These go up in order. One that keeps failing is set aside after " +
+                                "${uk.co.jwgardenservices.crm.data.offline.SyncEngine.MAX_TRIES} tries so the rest can carry on."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    pendingList.forEach { entry ->
+                        Column {
+                            Text(entry.label, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Saved ${format.format(java.util.Date(entry.createdAt))}" +
+                                    if (entry.attempts > 0) " · ${entry.attempts} ${if (entry.attempts == 1) "try" else "tries"}" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            pendingErrors[entry.id]?.let { error ->
+                                Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                            TextButton(onClick = { crmViewModel.discardFailedWrite(entry.id) }) {
+                                Text("Discard", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { crmViewModel.syncNowFromUser() }) { Text("Sync now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingOpen = false }) { Text("Close") }
+            },
+        )
+    }
+
     if (failedOpen) {
         if (failedWrites.isEmpty()) failedOpen = false
         JwAlertDialog(
@@ -415,9 +516,9 @@ private fun FailedWritesBanner(count: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PendingWritesBanner(count: Int, offline: Boolean) {
+private fun PendingWritesBanner(count: Int, offline: Boolean, onClick: () -> Unit = {}) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         color = JwTheme.colors.forestRecessed,
         contentColor = JwTheme.colors.onForestMuted,
     ) {
@@ -425,10 +526,21 @@ private fun PendingWritesBanner(count: Int, offline: Boolean) {
             text = if (offline) {
                 "$count ${if (count == 1) "change" else "changes"} saved — will sync when you are back online"
             } else {
-                "$count ${if (count == 1) "change" else "changes"} waiting to sync"
+                "$count ${if (count == 1) "change" else "changes"} waiting to sync — tap to see"
             },
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = JwTokens.screenPadding, vertical = 8.dp),
         )
     }
+}
+
+/** A request from outside the screens (a notification) to show a page. */
+object PendingNavigation {
+    val openHome = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val openBilling = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /** An invoice the secretary has ready: open its Send screen with this message. */
+    data class SendInvoice(val invoiceId: String, val message: String?)
+
+    val sendInvoice = kotlinx.coroutines.flow.MutableStateFlow<SendInvoice?>(null)
 }

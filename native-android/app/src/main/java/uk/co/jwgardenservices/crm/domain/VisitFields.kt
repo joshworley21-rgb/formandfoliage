@@ -9,7 +9,8 @@ package uk.co.jwgardenservices.crm.domain
  * the two disagreeing with nothing to say so.
  */
 
-enum class PayMode { HOURLY, DAY }
+/** HOURLY and DAY use a rate (from the client unless changed); SET_PRICE is one figure for this visit. */
+enum class PayMode { HOURLY, DAY, SET_PRICE }
 
 data class VisitMoneyInput(
     val locked: Boolean,
@@ -34,10 +35,11 @@ private fun num(value: String): Double = value.toDoubleOrNull() ?: 0.0
 /** Labour plus materials, or nothing at all when the visit did not happen. */
 fun visitAmount(input: VisitMoneyInput): Double {
     if (input.missed) return 0.0
-    val labour = if (input.payMode == PayMode.DAY) {
-        num(input.rate) * num(input.days)
-    } else {
-        num(input.rate) * num(input.hours)
+    val labour = when (input.payMode) {
+        PayMode.DAY -> num(input.rate) * num(input.days)
+        PayMode.HOURLY -> num(input.rate) * num(input.hours)
+        // One figure for the work, whatever the hours: the hours stay a record.
+        PayMode.SET_PRICE -> num(input.rate)
     }
     return round2(labour + num(input.materials))
 }
@@ -54,4 +56,21 @@ fun visitMoneyFields(input: VisitMoneyInput): VisitMoneyFields {
         amount = visitAmount(input),
         missed = input.missed,
     )
+}
+
+/**
+ * How an existing visit opens in the editor: a visit whose labour doesn't
+ * come from the client's rate was given its own price, so it opens on Set
+ * price with that figure rather than being quietly re-priced at today's rate.
+ */
+fun startingPrice(
+    amount: Double,
+    materials: Double,
+    hours: Double,
+    client: BillingSource?,
+): Pair<PayMode, Double>? {
+    val labour = round2(amount - materials)
+    if (labour <= 0.0) return null
+    val fromRate = client?.let { priceVisit(it, hours, 0.0) }
+    return if (fromRate == null || kotlin.math.abs(fromRate - labour) > 0.005) PayMode.SET_PRICE to labour else null
 }

@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.business
 
+import uk.co.jwgardenservices.crm.ui.common.PullToSync
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.HomeWork
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.LocalGasStation
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Shield
@@ -85,6 +85,7 @@ import uk.co.jwgardenservices.crm.domain.CostBreakdown
 import uk.co.jwgardenservices.crm.domain.CostCategory
 import uk.co.jwgardenservices.crm.domain.CostFrequency
 import uk.co.jwgardenservices.crm.domain.annualRunningCosts
+import uk.co.jwgardenservices.crm.domain.oneOffsBetween
 import uk.co.jwgardenservices.crm.domain.buildBusinessSnapshot
 import uk.co.jwgardenservices.crm.domain.coachInsights
 import uk.co.jwgardenservices.crm.domain.coachScore
@@ -102,7 +103,6 @@ import uk.co.jwgardenservices.crm.ui.common.LoadingState
 import uk.co.jwgardenservices.crm.ui.common.SectionCard
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
-import uk.co.jwgardenservices.crm.ui.voice.LocalSecretaryLinks
 import androidx.compose.ui.draw.clip
 import uk.co.jwgardenservices.crm.ui.common.CompactScreenHeader
 import uk.co.jwgardenservices.crm.ui.common.FilterPill
@@ -118,6 +118,7 @@ import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
 private enum class BusinessTab(val label: String, val subtitle: String) {
     Overview("Overview", "Costs, profit and the next useful move."),
     Costs("Costs", "Vehicles, fuel, insurance, tools."),
+    Prices("Prices", "Supplier prices, checked monthly."),
     Coach("Coach", "What needs attention, what is an opportunity."),
 }
 
@@ -152,14 +153,14 @@ private fun CostFrequency.suffix(): String = when (this) {
     CostFrequency.Monthly -> "/mo"
     CostFrequency.Quarterly -> "/qtr"
     CostFrequency.Annual -> "/yr"
+    CostFrequency.OneOff -> ""
 }
 
 /**
  * The old Assistant tab, reworked into the business's money page.
  *
- * Three views: what the month looks like (Overview), what it costs to run
- * (Costs) and what deserves attention next (Coach). Secretary has its own
- * page (More → Secretary); the microphone here opens it.
+ * What the month looks like (Overview), what it costs to run (Costs), what
+ * deserves attention next (Coach) and the price list. Secretary has its own tab.
  */
 @Composable
 fun BusinessRunningScreen(
@@ -171,7 +172,6 @@ fun BusinessRunningScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(BusinessTab.Overview) }
-    val secretaryLinks = LocalSecretaryLinks.current
     var editing by remember { mutableStateOf<RunningCost?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<RunningCost?>(null) }
@@ -233,7 +233,7 @@ fun BusinessRunningScreen(
         return
     }
 
-    // One header and one tab strip for all four views, so switching tabs
+    // One header and one tab strip for all three views, so switching tabs
     // changes the content and nothing else.
     Column(modifier = Modifier.fillMaxSize()) {
         CompactScreenHeader(
@@ -241,18 +241,7 @@ fun BusinessRunningScreen(
             subtitle = tab.subtitle,
             actions = {
                 when (tab) {
-                    BusinessTab.Overview -> {
-                        HeaderIconAction(
-                            icon = Icons.Outlined.Mic,
-                            contentDescription = "Call Secretary",
-                            onClick = { secretaryLinks.open("talk") },
-                        )
-                        HeaderIconAction(
-                            icon = Icons.Outlined.Refresh,
-                            contentDescription = "Refresh",
-                            onClick = viewModel::refresh,
-                        )
-                    }
+                    BusinessTab.Overview -> Unit
                     BusinessTab.Costs -> PillButton(
                         label = "+ Add",
                         onClick = {
@@ -260,11 +249,8 @@ fun BusinessRunningScreen(
                             editorOpen = true
                         },
                     )
-                    BusinessTab.Coach -> HeaderIconAction(
-                        icon = Icons.Outlined.Refresh,
-                        contentDescription = "Refresh",
-                        onClick = viewModel::refresh,
-                    )
+                    BusinessTab.Coach -> Unit
+                    BusinessTab.Prices -> Unit
                 }
             },
         )
@@ -286,10 +272,13 @@ fun BusinessRunningScreen(
             bottom = 32.dp,
         )
         when (tab) {
-            BusinessTab.Overview -> LazyColumn(
+            BusinessTab.Overview -> PullToSync(
+                onRefresh = { viewModel.refreshNow() },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+            LazyColumn(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxSize(),
                 contentPadding = listPadding,
                 verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
             ) {
@@ -313,12 +302,19 @@ fun BusinessRunningScreen(
                     )
                 }
                 item {
+                    val quarters = remember(state.invoices, state.visits, costs) {
+                        uk.co.jwgardenservices.crm.domain.MtdQuarters.quarters(state.invoices, state.visits, costs, today)
+                    }
+                    MtdQuartersCard(quarters, today)
+                }
+                item {
                     InsightPreview(
                         insights = insights,
                         onAction = ::handleAction,
                         onOpenCoach = { tab = BusinessTab.Coach },
                     )
                 }
+            }
             }
             BusinessTab.Costs -> RunningCostsTab(
                 monthly = monthly,
@@ -338,6 +334,13 @@ fun BusinessRunningScreen(
                 onDelete = { cost -> pendingDelete = cost },
                 modifier = Modifier.weight(1f),
             )
+            BusinessTab.Prices -> LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = listPadding,
+                verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
+            ) {
+                item { PriceListCard() }
+            }
             BusinessTab.Coach -> BusinessCoachTab(
                 score = score,
                 scoreParts = scoreParts,
@@ -353,6 +356,8 @@ fun BusinessRunningScreen(
     if (editorOpen) {
         RunningCostDialog(
             existing = editing,
+            uploadReceipt = { bytes -> viewModel.uploadReceipt(bytes) },
+            receiptLink = { path -> viewModel.receiptUrl(path) },
             onDismiss = { editorOpen = false },
             onSave = { draft ->
                 editorOpen = false
@@ -614,6 +619,17 @@ private fun RunningCostsTab(
                     ForestFigure("Daily", moneyCompact(daily), Modifier.weight(1f))
                     ForestFigure("Annual", moneyCompact(annual), Modifier.weight(1f))
                 }
+                // One-offs this tax year, separate from the monthly picture.
+                val year = uk.co.jwgardenservices.crm.domain.ukTaxYearContaining(LocalDate.now())
+                val oneOffs = costs.oneOffsBetween(year.start, year.end)
+                if (oneOffs > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    ForestFigure(
+                        "One-offs ${uk.co.jwgardenservices.crm.domain.ukTaxYearLabel(year)}",
+                        moneyCompact(oneOffs),
+                        Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
         item {
@@ -735,7 +751,13 @@ private fun CostItemRow(cost: RunningCost, onEdit: () -> Unit, onDelete: () -> U
         Column(modifier = Modifier.weight(1f)) {
             Text(text = cost.name, style = MaterialTheme.typography.titleSmall)
             Text(
-                text = frequency.label,
+                text = if (frequency == CostFrequency.OneOff) {
+                    "One-off" + (uk.co.jwgardenservices.crm.domain.parseDate(cost.spentOn)?.let {
+                        " · " + it.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", Locale.UK))
+                    } ?: "")
+                } else {
+                    frequency.label
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -776,9 +798,16 @@ private fun NetBand(snapshot: BusinessSnapshot) {
         ) {
             val ink = JwTheme.colors.onForestMuted
             ForestFigure("Work", moneyCompact(snapshot.monthIncome), Modifier.weight(1f), ink)
-            ForestFigure("Labour", moneyCompact(snapshot.monthLabour), Modifier.weight(1f), ink)
-            ForestFigure("Materials", moneyCompact(snapshot.monthMaterials), Modifier.weight(1f), ink)
-            ForestFigure("Running", moneyCompact(snapshot.monthlyCosts), Modifier.weight(1f), ink)
+            if (snapshot.monthLabour > 0.0) {
+                ForestFigure("Labour", moneyCompact(snapshot.monthLabour), Modifier.weight(1f), ink)
+            }
+            // Only what there is: £0 boxes before any costs are added say nothing.
+            if (snapshot.monthMaterials > 0.0) {
+                ForestFigure("Materials", moneyCompact(snapshot.monthMaterials), Modifier.weight(1f), ink)
+            }
+            if (snapshot.monthlyCosts > 0.0) {
+                ForestFigure("Running", moneyCompact(snapshot.monthlyCosts), Modifier.weight(1f), ink)
+            }
         }
         if (snapshot.monthInvoiced > 0.0) {
             Spacer(Modifier.height(10.dp))
@@ -1130,7 +1159,10 @@ private fun RunningCostDialog(
     existing: RunningCost?,
     onDismiss: () -> Unit,
     onSave: (RunningCostDraft) -> Unit,
+    uploadReceipt: (suspend (ByteArray) -> String)? = null,
+    receiptLink: (suspend (String) -> String)? = null,
 ) {
+    var receipt by remember(existing) { mutableStateOf(existing?.receiptPath) }
     var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
     var amount by remember(existing) {
         mutableStateOf(existing?.amount?.let { String.format(Locale.UK, "%.2f", it) } ?: "")
@@ -1142,13 +1174,16 @@ private fun RunningCostDialog(
         mutableStateOf(CostFrequency.from(existing?.frequency))
     }
     var notes by remember(existing) { mutableStateOf(existing?.notes ?: "") }
+    var spentOn by remember(existing) { mutableStateOf(existing?.spentOn ?: LocalDate.now().toString()) }
 
     val parsed = amount.replace(",", "").toDoubleOrNull() ?: 0.0
-    val valid = name.isNotBlank() && parsed > 0.0
+    val oneOff = frequency == CostFrequency.OneOff
+    val valid = name.isNotBlank() && parsed > 0.0 &&
+        (!oneOff || uk.co.jwgardenservices.crm.domain.parseDate(spentOn) != null)
 
     JwAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Add a running cost" else "Edit running cost") },
+        title = { Text(if (existing == null) "Add a cost" else "Edit cost") },
         text = {
             Column(
                 modifier = Modifier
@@ -1160,7 +1195,7 @@ private fun RunningCostDialog(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("What is it?") },
-                    placeholder = { Text("Van finance, public liability, fuel") },
+                    placeholder = { Text("Van finance, insurance, a new mower") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1189,6 +1224,12 @@ private fun RunningCostDialog(
                     text = "How often is it paid?",
                     style = MaterialTheme.typography.labelLarge,
                 )
+                Text(
+                    text = "One-off for things bought once — a mower, a trailer repair. It comes off " +
+                        "profit in the tax year it was paid, not every month.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(CostFrequency.entries) { option ->
                         FilterPill(
@@ -1198,6 +1239,14 @@ private fun RunningCostDialog(
                         )
                     }
                 }
+                if (oneOff) {
+                    uk.co.jwgardenservices.crm.ui.common.DateField(
+                        value = spentOn,
+                        onValueChange = { spentOn = it },
+                        label = "Date paid",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -1206,7 +1255,15 @@ private fun RunningCostDialog(
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (parsed > 0.0 && frequency != CostFrequency.Monthly) {
+                if (uploadReceipt != null && receiptLink != null) {
+                    uk.co.jwgardenservices.crm.ui.common.ReceiptField(
+                        path = receipt,
+                        onPath = { receipt = it },
+                        upload = uploadReceipt,
+                        linkFor = receiptLink,
+                    )
+                }
+                if (parsed > 0.0 && frequency != CostFrequency.Monthly && !oneOff) {
                     Text(
                         text = "That is ${money(parsed * frequency.perYear / 12.0)} a month.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1225,6 +1282,8 @@ private fun RunningCostDialog(
                             amount = parsed,
                             frequency = frequency.key,
                             notes = notes.ifBlank { null },
+                            spentOn = if (oneOff) spentOn else null,
+                            receiptPath = receipt,
                         ),
                     )
                 },

@@ -54,7 +54,7 @@ object SecretaryNav {
 }
 
 /**
- * The Secretary page: talk to the voice assistant, the inbox where new enquiries are
+ * The Secretary tab: the assistant (type or talk), the inbox where new enquiries are
  * sorted and replies drafted, the chase list (quiet quotes and missed calls),
  * and the social desk that writes posts from recent jobs. The call sheet only
  * binds the voice service while Talk is showing, so other views free the mic.
@@ -63,6 +63,7 @@ object SecretaryNav {
 fun SecretaryScreen(
     viewModel: CrmViewModel,
     initialMode: SecretaryMode = SecretaryMode.Talk,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -105,7 +106,7 @@ fun SecretaryScreen(
             onSelect = { mode = it },
             label = {
                 when (it) {
-                    SecretaryMode.Talk -> "Talk"
+                    SecretaryMode.Talk -> "Chat"
                     SecretaryMode.Inbox -> if (newCount > 0) "Inbox $newCount" else "Inbox"
                     SecretaryMode.Chase -> if (chaseCount > 0) "Chase $chaseCount" else "Chase"
                     SecretaryMode.Social -> "Social"
@@ -123,7 +124,7 @@ fun SecretaryScreen(
                 .fillMaxWidth(),
         ) {
             when (mode) {
-                SecretaryMode.Talk -> AssistantScreen()
+                SecretaryMode.Talk -> AssistantScreen(onOpenSettings = onOpenSettings)
                 SecretaryMode.Inbox -> SecretaryInbox(viewModel = viewModel, modifier = contentModifier)
                 SecretaryMode.Chase -> SecretaryChase(viewModel = viewModel, modifier = contentModifier)
                 SecretaryMode.Social -> SecretarySocial(modifier = contentModifier)

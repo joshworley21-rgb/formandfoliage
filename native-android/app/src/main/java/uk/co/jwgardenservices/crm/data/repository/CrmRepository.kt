@@ -120,6 +120,7 @@ class CrmRepository(
     fun observeSettings(): Flow<Settings?> = settings.observe()
     fun observePendingWrites(): Flow<Int> = outbox.observeCount()
     fun observeFailedWrites(): Flow<List<OutboxEntry>> = outbox.observeFailed()
+    fun observePendingWriteList(): Flow<List<OutboxEntry>> = outbox.observePending()
     suspend fun unsyncedWriteCount(): Int = outbox.totalCount()
     suspend fun retryFailedWrite(id: String?) {
         if (id == null) outbox.retryAll() else outbox.retry(id)
@@ -174,7 +175,11 @@ class CrmRepository(
         val uid = userId()
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
-        val from = today.minusDays(30).atStartOfDay(zone).toInstant()
+        // Back to the start of the tax year (or 30 days, if that is earlier):
+        // a run booked from a past date — 18 September — must show its earlier
+        // visits too, not just the ones from last month on.
+        val taxYearStart = uk.co.jwgardenservices.crm.domain.ukTaxYearContaining(today).start
+        val from = minOf(today.minusDays(30), taxYearStart).atStartOfDay(zone).toInstant()
         // A year ahead: enough to cover a repeating run being retimed, while
         // still bounded.
         val to = today.plusDays(365).atStartOfDay(zone).toInstant()
@@ -327,18 +332,32 @@ class CrmRepository(
             // sync round-trip.
             if (outbox.pendingCount() > 0) return@withTransaction
 
+            // Drafts made with no signal exist only here until they are promoted
+            // through the server; a refresh must not wipe them first.
+            val localInvoices = invoices.localOnly()
+            val localInvoiceLines = localInvoices.flatMap { invoiceLines.forInvoice(it.id) }
+            val localQuotes = quotes.localOnly()
+            val localQuoteLines = localQuotes.flatMap { quoteLines.forQuote(it.id) }
+            val localVisitBilling = localInvoices.map { it.id }.toSet()
+            val stillBilledLocally = visits.allNow().filter { it.invoiceId in localVisitBilling }
+
             clients.clear()
             clients.upsertAll(snapshot.clients)
             visits.clear()
             visits.upsertAll(snapshot.visits)
+            // Visits on an offline draft stay marked billed, so they aren't billed twice.
+            if (stillBilledLocally.isNotEmpty()) {
+                val ids = stillBilledLocally.associateBy { it.id }
+                visits.upsertAll(snapshot.visits.mapNotNull { v -> ids[v.id]?.let { local -> v.copy(billed = true, invoiceId = local.invoiceId) } })
+            }
             invoices.clear()
-            invoices.upsertAll(snapshot.invoices)
+            invoices.upsertAll(snapshot.invoices + localInvoices)
             invoiceLines.clear()
-            invoiceLines.upsertAll(snapshot.invoiceItems)
+            invoiceLines.upsertAll(snapshot.invoiceItems + localInvoiceLines)
             quotes.clear()
-            quotes.upsertAll(snapshot.quotes)
+            quotes.upsertAll(snapshot.quotes + localQuotes)
             quoteLines.clear()
-            quoteLines.upsertAll(snapshot.quoteItems)
+            quoteLines.upsertAll(snapshot.quoteItems + localQuoteLines)
             if (snapshot.runningCostsAvailable) {
                 runningCosts.clear()
                 runningCosts.upsertAll(snapshot.runningCosts)
@@ -370,7 +389,8 @@ class CrmRepository(
         }
     }
 
-    suspend fun createClient(draft: ClientDraft) {
+    /** Adds the client (queued for the server) and returns its id. */
+    suspend fun createClient(draft: ClientDraft): String {
         val row = draft.toClient(id = UUID.randomUUID().toString(), userId = userId())
         database.withTransaction {
             clients.upsert(row)
@@ -386,6 +406,7 @@ class CrmRepository(
             )
         }
         onQueued()
+        return row.id
     }
 
     suspend fun updateClient(existing: Client, draft: ClientDraft) {
@@ -400,6 +421,7 @@ class CrmRepository(
             hourlyRate = draft.hourlyRate,
             fixedPrice = draft.fixedPrice,
             paymentReminders = draft.paymentReminders,
+            greetingName = draft.greetingName.clean(),
             updatedAt = null,
         )
         database.withTransaction {
@@ -646,6 +668,25 @@ class CrmRepository(
         }
     }
 
+    /** A receipt photo, stored beside the job photos; returns its storage path. Needs signal. */
+    suspend fun uploadReceipt(bytes: ByteArray): String {
+        val owner = workspaceOwnerId()
+        val path = "$owner/receipts/${UUID.randomUUID()}.jpg"
+        try {
+            client.storage.from("job-photos").upload(path, bytes) {
+                upsert = false
+                contentType = ContentType.parse("image/jpeg")
+            }
+        } catch (failure: IOException) {
+            throw IllegalStateException("Adding a receipt needs a connection. Try again when you have signal.", failure)
+        }
+        return path
+    }
+
+    /** A link to look at a receipt for the next hour. */
+    suspend fun receiptUrl(path: String): String =
+        client.storage.from("job-photos").createSignedUrl(path, 3600.seconds)
+
     suspend fun uploadJobPhoto(
         jobId: String,
         bytes: ByteArray,
@@ -726,9 +767,16 @@ class CrmRepository(
                 draft.materialsNote.clean()
             },
             amount = if (locked) existing!!.amount else if (draft.missed) 0.0 else round2(draft.amount),
-            billed = existing?.billed ?: false,
+            // On an invoice is billed, whatever this copy's flag says: a stale
+            // "false" saved back would let the visit be invoiced twice.
+            billed = existing?.billed == true || existing?.invoiceId != null,
             invoiceId = existing?.invoiceId,
             missed = if (locked) existing!!.missed else draft.missed,
+            receiptPath = when {
+                draft.receiptPath == null -> existing?.receiptPath
+                draft.receiptPath.isBlank() -> null
+                else -> draft.receiptPath
+            },
             createdAt = existing?.createdAt,
             updatedAt = null,
         )
@@ -953,24 +1001,40 @@ class CrmRepository(
         val editable = editableVisits(domainJobs, Instant.now())
         if (editable.isEmpty()) error("Nothing left to move in this run")
 
-        val retimed = retimedVisits(
-            visits = editable,
-            startTime = input.startTime,
-            // Ignored when not respacing; the first visit's own day is kept.
-            frequency = input.frequency ?: Frequency.WEEKLY,
-            respace = input.frequency != null,
-        )
-
         val byId = rows.associateBy { it.id }
         val duration = input.durationMinutes.coerceIn(15, 24 * 60)
         val notes = input.notes.clean()
-        val updated = retimed.mapNotNull { visit ->
-            byId[visit.id]?.copy(
-                startsAt = visit.startsAt.toString(),
-                durationMinutes = duration,
-                notes = notes,
-                updatedAt = null,
+        val updated = if (input.weekday != null) {
+            // The whole run to another day: only the dates move.
+            val shifted = uk.co.jwgardenservices.crm.domain.shiftedToWeekday(editable, input.weekday, java.time.LocalDate.now())
+            if (input.alsoRetime) {
+                // New day and new time/length/notes in one go (one fetch, one write).
+                val zone = java.time.ZoneId.systemDefault()
+                val clock = runCatching { java.time.LocalTime.parse(input.startTime) }.getOrNull()
+                shifted.mapNotNull { visit ->
+                    val day = visit.startsAt.atZone(zone).toLocalDate()
+                    val at = clock?.let { day.atTime(it).atZone(zone).toInstant() } ?: visit.startsAt
+                    byId[visit.id]?.copy(startsAt = at.toString(), durationMinutes = duration, notes = notes, updatedAt = null)
+                }
+            } else {
+                shifted.mapNotNull { visit -> byId[visit.id]?.copy(startsAt = visit.startsAt.toString(), updatedAt = null) }
+            }
+        } else {
+            val retimed = retimedVisits(
+                visits = editable,
+                startTime = input.startTime,
+                // Ignored when not respacing; the first visit's own day is kept.
+                frequency = input.frequency ?: Frequency.WEEKLY,
+                respace = input.frequency != null,
             )
+            retimed.mapNotNull { visit ->
+                byId[visit.id]?.copy(
+                    startsAt = visit.startsAt.toString(),
+                    durationMinutes = duration,
+                    notes = notes,
+                    updatedAt = null,
+                )
+            }
         }
         if (updated.isEmpty()) error("Nothing left to move in this run")
 
@@ -987,7 +1051,8 @@ class CrmRepository(
                     match = idMatch(row.id),
                 )
             }.toMutableList()
-            ops += QueuedOpDto(
+            // A day move leaves the run's own time, length and notes as they are.
+            if (input.weekday == null || input.alsoRetime) ops += QueuedOpDto(
                 kind = QueuedOpDto.UPDATE,
                 table = "job_series",
                 payload = buildJsonObject {
@@ -1113,6 +1178,7 @@ class CrmRepository(
         hourlyRate = hourlyRate,
         fixedPrice = fixedPrice,
         paymentReminders = paymentReminders,
+        greetingName = greetingName.clean(),
     )
 
     internal fun idMatch(id: String) = buildJsonObject { put("id", id) }

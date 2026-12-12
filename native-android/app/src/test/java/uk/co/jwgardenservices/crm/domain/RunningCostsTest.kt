@@ -56,8 +56,10 @@ class RunningCostsTest {
     @Test
     fun `compact money keeps the card readable`() {
         assertEquals("£950", moneyCompact(950.0))
-        assertEquals("£1.5k", moneyCompact(1500.0))
-        assertEquals("£18k", moneyCompact(18_000.0))
+        assertEquals("£1,500", moneyCompact(1500.0))
+        assertEquals("£1,080.50", moneyCompact(1080.5))
+        assertEquals("£18,000", moneyCompact(18_000.0))
+        assertEquals("£125k", moneyCompact(125_000.0))
         assertTrue(moneyCompact(1_200_000.0).endsWith("m"))
     }
 }

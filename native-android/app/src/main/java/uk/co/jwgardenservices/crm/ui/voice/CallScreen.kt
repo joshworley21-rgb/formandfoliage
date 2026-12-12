@@ -183,7 +183,8 @@ private fun CallClock(connectedAt: Long) {
         }
         while (true) {
             seconds = (System.currentTimeMillis() - connectedAt) / 1000
-            delay(250)
+            // Once a second is all a seconds counter needs.
+            delay(1_000 - (System.currentTimeMillis() - connectedAt) % 1_000)
         }
     }
     Text(

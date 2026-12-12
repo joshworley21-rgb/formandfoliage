@@ -1,5 +1,8 @@
 package uk.co.jwgardenservices.crm.ui.common
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -167,4 +170,35 @@ fun StatusChip(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
         )
     }
+}
+
+
+/**
+ * Pull down to sync with the server: the gesture every phone app uses, in place
+ * of a refresh button in the header.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun PullToSync(
+    onRefresh: suspend () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
+) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var refreshing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            refreshing = true
+            scope.launch {
+                try {
+                    onRefresh()
+                } finally {
+                    refreshing = false
+                }
+            }
+        },
+        modifier = modifier,
+        content = content,
+    )
 }

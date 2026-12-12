@@ -54,6 +54,7 @@ import uk.co.jwgardenservices.crm.data.model.JobPhoto
 import uk.co.jwgardenservices.crm.data.model.JobPhotoWithUrl
 import uk.co.jwgardenservices.crm.data.model.JobTask
 import uk.co.jwgardenservices.crm.data.model.NewInvoiceInput
+import uk.co.jwgardenservices.crm.data.model.OneOffLine
 import uk.co.jwgardenservices.crm.data.model.RebuildInvoiceResult
 import uk.co.jwgardenservices.crm.data.model.Quote
 import uk.co.jwgardenservices.crm.data.model.QuoteDraft
@@ -105,15 +106,17 @@ suspend fun CrmRepository.createLocalInvoice(
     val user = userId()
     val rows = input.visitIds.mapNotNull { visits.findById(it) }
         .filter { !it.billed && it.invoiceId == null }
-    if (rows.isEmpty()) return null
+    // A one-off invoice's typed lines are held too, with no visit behind them.
+    val typed = input.lines
+    if (rows.isEmpty() && typed.isEmpty()) return null
     val id = "local-${UUID.randomUUID()}"
-    val subtotal = rows.sumOf { it.amount }
+    val subtotal = rows.sumOf { it.amount } + typed.sumOf { round2(it.quantity * it.unitPrice) } + input.retainerAmount
     val vatRate = settings?.vatRate ?: 0.0
     val vat = if (settings?.vatRegistered == true) subtotal * vatRate / 100.0 else 0.0
     val total = subtotal + vat
     val issued = LocalDate.now()
     val due = input.dueDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        ?: issued.plusDays(input.dueInDays.toLong())
+        ?: issued.plusDays(dueDaysFor(input, settings).toLong())
     val prefix = settings?.invoicePrefix ?: "DRAFT-"
     val number = "${prefix}DRAFT-${System.currentTimeMillis() % 1_000_000}"
     val invoice = Invoice(
@@ -123,8 +126,8 @@ suspend fun CrmRepository.createLocalInvoice(
         number = number,
         issueDate = issued.toString(),
         dueDate = due.toString(),
-        periodStart = rows.minOfOrNull { it.visitDate },
-        periodEnd = rows.maxOfOrNull { it.visitDate },
+        periodStart = (rows.map { it.visitDate } + typed.mapNotNull { it.date }).minOrNull(),
+        periodEnd = (rows.map { it.visitDate } + typed.mapNotNull { it.date }).maxOrNull(),
         subtotal = round2(subtotal),
         vatAmount = round2(vat),
         total = round2(total),
@@ -132,19 +135,45 @@ suspend fun CrmRepository.createLocalInvoice(
         notes = input.notes,
         createdAt = Instant.now().toString(),
     )
-    val items = rows.mapIndexed { index, visit ->
-        val quantity = if (visit.hours > 0.0) visit.hours else 1.0
+    // The server's line rules (materials split, rate only when it explains the
+    // figure, repeat visits grouped), so an offline draft reads like an online one.
+    val client = clients.findById(input.clientId)
+    val lines = uk.co.jwgardenservices.crm.domain.InvoiceLines.groupLines(
+        rows.sortedBy { it.visitDate }.flatMap { visit ->
+            uk.co.jwgardenservices.crm.domain.InvoiceLines.linesForVisit(
+                uk.co.jwgardenservices.crm.domain.InvoiceLines.VisitIn(
+                    visit.id, visit.visitDate, visit.hours, visit.description,
+                    visit.materialsCost, visit.materialsNote, visit.amount,
+                ),
+                fixedPrice = client?.billingMode == "fixed",
+                hourlyRate = client?.hourlyRate ?: 0.0,
+            )
+        },
+    )
+    val typedLines = typed.map { line ->
+        uk.co.jwgardenservices.crm.domain.InvoiceLines.Line(
+            visitId = null,
+            itemDate = line.date ?: issued.toString(),
+            description = line.description,
+            quantity = line.quantity,
+            unitPrice = line.unitPrice,
+            amount = round2(line.quantity * line.unitPrice),
+            grouped = false,
+        )
+    }
+    val items = (lines + typedLines).mapIndexed { index, line ->
         InvoiceItem(
             id = UUID.randomUUID().toString(),
             userId = user,
             invoiceId = id,
-            visitId = visit.id,
-            itemDate = visit.visitDate,
-            description = visit.description ?: "Visit on ${visit.visitDate}",
-            quantity = quantity,
-            unitPrice = if (quantity > 0.0) round2(visit.amount / quantity) else 0.0,
-            amount = visit.amount,
+            visitId = line.visitId,
+            itemDate = line.itemDate,
+            description = line.description,
+            quantity = line.quantity,
+            unitPrice = line.unitPrice,
+            amount = line.amount,
             createdAt = Instant.now().toString(),
+            grouped = line.grouped,
             position = index,
         )
     }
@@ -164,8 +193,13 @@ suspend fun CrmRepository.reconcileLocalInvoices(): Int {
     val pending = observeInvoices().first().filter { it.id.startsWith("local-") }
     var promoted = 0
     for (invoice in pending) {
-        val visitIds = invoiceLines.forInvoice(invoice.id).mapNotNull { it.visitId }
-        if (visitIds.isEmpty()) {
+        val held = invoiceLines.forInvoice(invoice.id)
+        val visitIds = held.mapNotNull { it.visitId }.distinct()
+        // Typed lines (a one-off invoice made with no signal) go up as they were written.
+        val typed = held.filter { it.visitId == null }.map {
+            OneOffLine(it.description, it.quantity, it.unitPrice, it.itemDate)
+        }
+        if (visitIds.isEmpty() && typed.isEmpty()) {
             database.withTransaction {
                 invoices.deleteById(invoice.id)
                 invoiceLines.deleteByInvoice(invoice.id)
@@ -173,7 +207,15 @@ suspend fun CrmRepository.reconcileLocalInvoices(): Int {
             continue
         }
         val created = runCatching {
-            createInvoice(NewInvoiceInput(clientId = invoice.clientId, visitIds = visitIds))
+            createInvoice(
+                NewInvoiceInput(
+                    clientId = invoice.clientId,
+                    visitIds = visitIds,
+                    lines = typed,
+                    notes = invoice.notes,
+                    dueDate = invoice.dueDate,
+                ),
+            )
         }.getOrNull() ?: continue
         database.withTransaction {
             invoices.deleteById(invoice.id)
@@ -186,6 +228,14 @@ suspend fun CrmRepository.reconcileLocalInvoices(): Int {
     return promoted
 }
 
+/**
+ * Days until an invoice is due: what was asked for, else what the payment terms
+ * printed on the invoice say, so "Payment due within 7 days" is never printed
+ * above a due date a fortnight away.
+ */
+internal fun dueDaysFor(input: NewInvoiceInput, settings: Settings?): Int =
+    input.dueInDays ?: uk.co.jwgardenservices.crm.domain.InvoiceLines.dueDaysFromTerms(settings?.paymentTerms) ?: 14
+
 suspend fun CrmRepository.createInvoice(input: NewInvoiceInput): CreateInvoiceResult {
         val body = buildJsonObject {
             put("clientId", input.clientId)
@@ -194,7 +244,24 @@ suspend fun CrmRepository.createInvoice(input: NewInvoiceInput): CreateInvoiceRe
             put("retainerAmount", input.retainerAmount)
             input.notes?.let { put("notes", it) }
             input.dueDate?.let { put("dueDate", it) }
-            put("dueInDays", input.dueInDays)
+            put("dueInDays", dueDaysFor(input, settings.get()))
+            if (input.lines.isNotEmpty()) {
+                put(
+                    "lines",
+                    buildJsonArray {
+                        input.lines.forEach { line ->
+                            add(
+                                buildJsonObject {
+                                    put("description", line.description)
+                                    put("quantity", line.quantity)
+                                    put("unitPrice", line.unitPrice)
+                                    line.date?.let { put("date", it) }
+                                },
+                            )
+                        }
+                    },
+                )
+            }
         }
         val result = OfflineJson.decodeFromString<CreateInvoiceResult>(
             invokeFunction("create-invoice", body),
@@ -259,6 +326,36 @@ suspend fun CrmRepository.rebuildInvoice(invoiceId: String): RebuildInvoiceResul
         )
         runCatching { refreshAll() }
         return result
+    }
+
+/**
+ * Sent outside the email function (WhatsApp): mark it sent now, so it shows
+ * as sent and its due-date clock starts. Only a draft changes; an invoice
+ * already sent or paid is left as it is. Returns true when it changed.
+ */
+suspend fun CrmRepository.markInvoiceSent(id: String): Boolean {
+        val invoice = invoices.findById(id) ?: return false
+        if (invoice.status != "draft" || id.startsWith("local-")) return false
+        val updated = invoice.copy(status = "sent", sentAt = Instant.now().toString(), updatedAt = null)
+        database.withTransaction {
+            invoices.upsert(updated)
+            enqueue(
+                label = "Invoice ${invoice.number} sent on WhatsApp",
+                ops = listOf(
+                    QueuedOpDto(
+                        kind = QueuedOpDto.UPDATE,
+                        table = "invoices",
+                        payload = buildJsonObject {
+                            put("status", "sent")
+                            put("sent_at", updated.sentAt)
+                        },
+                        match = idMatch(id),
+                    ),
+                ),
+            )
+        }
+        onQueued()
+        return true
     }
 
 suspend fun CrmRepository.markInvoicePaid(id: String) {
@@ -336,6 +433,19 @@ suspend fun CrmRepository.deleteInvoice(id: String) {
         onQueued()
     }
 
+/**
+ * Create on the server; with no signal, a one-off invoice is held on the
+ * phone as a draft and created properly by [reconcileLocalInvoices] once
+ * there is signal. A refusal from the server is still an error.
+ */
+suspend fun CrmRepository.createInvoiceOrHold(input: NewInvoiceInput): CreateInvoiceResult =
+    try {
+        createInvoice(input)
+    } catch (error: Exception) {
+        if (input.lines.isEmpty() || !isNetworkFailure(error)) throw error
+        createLocalInvoice(input, settings.get()) ?: throw error
+    }
+
 internal suspend fun CrmRepository.invokeFunction(name: String, body: JsonObject): String {
         val response = try {
             client.functions.invoke(name, body)
@@ -359,7 +469,18 @@ internal suspend fun CrmRepository.invokeFunction(name: String, body: JsonObject
 
 suspend fun CrmRepository.quoteItems(quoteId: String): List<QuoteItem> = quoteLines.forQuote(quoteId)
 
-suspend fun CrmRepository.createQuote(draft: QuoteDraft): String {
+/** A failure that means "no signal", as opposed to the server saying no. */
+internal fun isNetworkFailure(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(6).any { cause ->
+        cause is IOException || cause::class.simpleName.orEmpty().let { "Timeout" in it || "HttpRequest" in it || "UnresolvedAddress" in it }
+    }
+
+/**
+ * [allowLocal]: with no signal the quote is kept on the phone as a draft
+ * (number ending DRAFT) and given its real number by [reconcileLocalQuotes]
+ * once the phone is back online.
+ */
+suspend fun CrmRepository.createQuote(draft: QuoteDraft, allowLocal: Boolean = true): String {
         val uid = userId()
         val settingsRow = settings.get()
         val vatRegistered = settingsRow?.vatRegistered
@@ -372,10 +493,15 @@ suspend fun CrmRepository.createQuote(draft: QuoteDraft): String {
         val validUntil = draft.validUntil?.takeIf { it.isNotBlank() }
             ?: LocalDate.now().plusDays((settingsRow?.quoteValidityDays ?: 30).toLong()).toString()
         val terms = draft.terms?.clean() ?: settingsRow?.quoteTerms
-        val number = client.postgrest.rpc(
-            "next_quote_number",
-            buildJsonObject { put("_user_id", uid) },
-        ).decodeAs<String>()
+        val number = try {
+            client.postgrest.rpc(
+                "next_quote_number",
+                buildJsonObject { put("_user_id", uid) },
+            ).decodeAs<String>()
+        } catch (failure: Exception) {
+            if (!allowLocal || !isNetworkFailure(failure)) throw failure
+            return createLocalQuote(draft, uid, totals, today, validUntil, terms, settingsRow?.quotePrefix ?: "Q-")
+        }
 
         val quoteId = UUID.randomUUID().toString()
         val quotePayload = buildJsonObject {
@@ -425,6 +551,92 @@ suspend fun CrmRepository.createQuote(draft: QuoteDraft): String {
         runCatching { refreshAll() }
         return quoteId
     }
+
+private suspend fun CrmRepository.createLocalQuote(
+    draft: QuoteDraft,
+    uid: String,
+    totals: uk.co.jwgardenservices.crm.domain.QuoteTotals,
+    today: String,
+    validUntil: String,
+    terms: String?,
+    prefix: String,
+): String {
+    val id = "local-${UUID.randomUUID()}"
+    val now = Instant.now().toString()
+    val quote = Quote(
+        id = id,
+        userId = uid,
+        clientId = draft.clientId,
+        enquiryId = draft.enquiryId,
+        number = "${prefix}DRAFT",
+        contactName = draft.contactName.trim(),
+        contactEmail = draft.contactEmail.clean(),
+        contactPhone = draft.contactPhone.clean(),
+        contactAddress = draft.contactAddress.clean(),
+        issueDate = today,
+        validUntil = validUntil,
+        subtotal = totals.subtotal,
+        vatAmount = totals.vatAmount,
+        total = totals.total,
+        status = "draft",
+        notes = draft.notes.clean(),
+        terms = terms,
+        publicKey = UUID.randomUUID().toString(),
+        createdAt = now,
+    )
+    val items = draft.items
+        .filter { it.description.isNotBlank() || lineAmount(QuoteLine(it.quantity, it.unitPrice)) != 0.0 }
+        .mapIndexed { index, item ->
+            QuoteItem(
+                id = UUID.randomUUID().toString(),
+                userId = uid,
+                quoteId = id,
+                description = item.description.trim().ifBlank { "Garden work" },
+                quantity = item.quantity,
+                unitPrice = item.unitPrice,
+                amount = lineAmount(QuoteLine(item.quantity, item.unitPrice)),
+                sortOrder = index,
+                createdAt = now,
+            )
+        }
+    database.withTransaction {
+        quotes.upsert(quote)
+        quoteLines.upsertAll(items)
+    }
+    return id
+}
+
+/** Give offline quote drafts their real numbers once there is signal. */
+suspend fun CrmRepository.reconcileLocalQuotes(): Int {
+    var promoted = 0
+    for (quote in quotes.localOnly()) {
+        val items = quoteLines.forQuote(quote.id).map { QuoteItemDraft(it.description, it.quantity, it.unitPrice) }
+        val created = runCatching {
+            createQuote(
+                QuoteDraft(
+                    clientId = quote.clientId,
+                    enquiryId = quote.enquiryId,
+                    contactName = quote.contactName,
+                    contactEmail = quote.contactEmail,
+                    contactPhone = quote.contactPhone,
+                    contactAddress = quote.contactAddress,
+                    validUntil = quote.validUntil,
+                    notes = quote.notes,
+                    terms = quote.terms,
+                    items = items,
+                ),
+                allowLocal = false,
+            )
+        }.getOrNull() ?: continue
+        database.withTransaction {
+            quotes.deleteById(quote.id)
+            quoteLines.deleteByQuote(quote.id)
+        }
+        android.util.Log.i("CrmRepository", "Promoted offline quote to $created")
+        promoted++
+    }
+    return promoted
+}
 
     /**
      * Copy a quote into a fresh draft with its own number, keeping the contact
@@ -751,3 +963,63 @@ suspend fun CrmRepository.removeMember(id: String) {
 internal suspend fun CrmRepository.workspaceOwnerId(): String =
         client.postgrest.rpc("my_workspace").decodeList<WorkspaceRow>().firstOrNull()?.ownerId
             ?: userId()
+
+
+/**
+ * Clears the "Completed by voice" style notes older versions saved as a visit's
+ * description, from visits not yet on a sent invoice, so they stop printing on
+ * invoices. Runs after a sync; does nothing once they are gone.
+ */
+/**
+ * Visits linked to an invoice but flagged unbilled (a stale copy saved back
+ * over the server's): flag them billed again, so they stop showing as ready
+ * to bill and can never go on a second invoice. Returns how many.
+ */
+suspend fun CrmRepository.repairInvoicedVisits(): Int {
+    val known = observeInvoices().first().map { it.id }.toSet()
+    val broken = observeVisits().first().filter { !it.billed && it.invoiceId != null && it.invoiceId in known }
+    if (broken.isEmpty()) return 0
+    database.withTransaction {
+        visits.upsertAll(broken.map { it.copy(billed = true, updatedAt = null) })
+        enqueue(
+            label = "Re-link ${broken.size} invoiced visits",
+            ops = broken.map { v ->
+                QueuedOpDto(
+                    kind = QueuedOpDto.UPDATE,
+                    table = "visits",
+                    payload = buildJsonObject { put("billed", true) },
+                    match = idMatch(v.id),
+                )
+            },
+        )
+    }
+    onQueued()
+    return broken.size
+}
+
+suspend fun CrmRepository.clearLoggingNotes(): Int {
+    var cleared = 0
+    for (visit in observeVisits().first()) {
+        val note = visit.description ?: continue
+        if (!uk.co.jwgardenservices.crm.domain.InvoiceLines.isLoggingNote(note)) continue
+        val invoiceStatus = visit.invoiceId?.let { invoices.findById(it)?.status }
+        if (visit.billed && invoiceStatus != "draft") continue
+        runCatching {
+            saveVisit(
+                VisitDraft(
+                    id = visit.id,
+                    clientId = visit.clientId,
+                    visitDate = visit.visitDate,
+                    hours = visit.hours,
+                    materialsCost = visit.materialsCost,
+                    materialsNote = visit.materialsNote,
+                    description = null,
+                    amount = visit.amount,
+                    missed = visit.missed,
+                ),
+            )
+            cleared++
+        }
+    }
+    return cleared
+}

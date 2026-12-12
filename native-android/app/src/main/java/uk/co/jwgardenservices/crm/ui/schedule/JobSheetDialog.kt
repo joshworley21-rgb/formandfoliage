@@ -75,6 +75,13 @@ fun JobSheetDialog(
     clientAddress: String? = null,
     viewModel: CrmViewModel,
     onClose: () -> Unit,
+    /** Mark it done (hours, materials, or missed): the same as the list view's button. */
+    onMarkDone: (() -> Unit)? = null,
+    onMove: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
+    /** A run with earlier visits not marked: how many, and the action. */
+    pastUnmarkedInRun: Int = 0,
+    onMarkRunDone: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -150,6 +157,51 @@ fun JobSheetDialog(
                     clientName = clientName,
                     defaultMessage = "Hi $clientName, I'm on my way and should be with you shortly.",
                 )
+                // What to do with the visit, first: the main reason to open it.
+                if (job.status == "done") {
+                    Text(
+                        text = "Marked done.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else if (onMarkDone != null || onMove != null || onEdit != null) {
+                    androidx.compose.foundation.layout.Row(
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        onMarkDone?.let {
+                            androidx.compose.material3.Button(
+                                onClick = it,
+                                modifier = Modifier.weight(1.4f),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            ) { Text("Mark done", maxLines = 1, softWrap = false) }
+                        }
+                        onMove?.let {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = it,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            ) { Text("Move", maxLines = 1, softWrap = false) }
+                        }
+                        onEdit?.let {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = it,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            ) { Text("Change", maxLines = 1, softWrap = false) }
+                        }
+                    }
+                }
+                if (pastUnmarkedInRun > 0 && onMarkRunDone != null) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onMarkRunDone,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Mark $pastUnmarkedInRun past ${if (pastUnmarkedInRun == 1) "visit" else "visits"} in this run done",
+                        )
+                    }
+                }
                 Text(
                     text = "Tick off tasks and attach photos of completed work.",
                     style = MaterialTheme.typography.bodySmall,

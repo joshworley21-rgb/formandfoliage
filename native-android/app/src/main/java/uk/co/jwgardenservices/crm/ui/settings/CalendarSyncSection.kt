@@ -80,15 +80,27 @@ fun CalendarSyncSection() {
             modifier = Modifier.padding(JwTokens.cardPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // One line up front; the detail only for whoever wants it.
+            var howOpen by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
             Text(
-                text = "Calendar is read-only. Tag a whole calendar once: Business reads " +
-                    "titles, Personal becomes anonymous busy blocks, and Mixed keeps a single " +
-                    "calendar for both — prefix personal events with \"Personal:\" or " +
-                    "\"Private:\" and leave business titles unprefixed. Google edits appear " +
-                    "live, with no sync to wait for.",
+                text = "Shows your Google Calendar beside the round. Read-only.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            androidx.compose.material3.TextButton(
+                onClick = { howOpen = !howOpen },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+            ) { Text(if (howOpen) "Hide how it works" else "How it works") }
+            if (howOpen) {
+                Text(
+                    text = "Tag each calendar once. Business shows event titles; Personal shows " +
+                        "anonymous busy blocks; Mixed is both in one calendar, where events starting " +
+                        "\"Personal:\" or \"Private:\" are kept private. Changes made in Google " +
+                        "appear straight away.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             if (!granted) {
                 OutlinedButton(onClick = { permission.launch(Manifest.permission.READ_CALENDAR) }) {

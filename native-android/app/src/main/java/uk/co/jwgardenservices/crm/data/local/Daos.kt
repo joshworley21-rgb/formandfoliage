@@ -57,6 +57,9 @@ interface VisitDao {
     @Query("SELECT * FROM visits WHERE id = :id")
     suspend fun findById(id: String): Visit?
 
+    @Query("SELECT * FROM visits")
+    suspend fun allNow(): List<Visit>
+
     @Query("DELETE FROM visits WHERE id = :id")
     suspend fun deleteById(id: String)
 
@@ -122,6 +125,10 @@ interface InvoiceDao {
 
     @Query("DELETE FROM invoices")
     suspend fun clear()
+
+    /** Drafts made with no signal, not yet on the server. */
+    @Query("SELECT * FROM invoices WHERE id LIKE 'local-%'")
+    suspend fun localOnly(): List<Invoice>
 }
 
 @Dao
@@ -180,6 +187,13 @@ interface OutboxDao {
     @Query("SELECT * FROM outbox WHERE failedReason IS NOT NULL ORDER BY createdAt ASC, id ASC")
     fun observeFailed(): Flow<List<OutboxEntry>>
 
+    @Query("SELECT * FROM outbox WHERE failedReason IS NULL ORDER BY createdAt ASC, id ASC")
+    fun observePending(): Flow<List<OutboxEntry>>
+
+    /** A try that failed for a reason worth retrying: counted, still waiting. */
+    @Query("UPDATE outbox SET attempts = attempts + 1 WHERE id = :id")
+    suspend fun bumpAttempts(id: String)
+
     @Query("DELETE FROM outbox WHERE id = :id")
     suspend fun delete(id: String)
 
@@ -230,6 +244,10 @@ interface QuoteDao {
 
     @Query("DELETE FROM quotes")
     suspend fun clear()
+
+    /** Drafts made with no signal, not yet on the server. */
+    @Query("SELECT * FROM quotes WHERE id LIKE 'local-%'")
+    suspend fun localOnly(): List<Quote>
 }
 
 @Dao

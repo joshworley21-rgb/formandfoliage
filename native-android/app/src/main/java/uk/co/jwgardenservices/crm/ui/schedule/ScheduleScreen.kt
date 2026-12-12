@@ -1,5 +1,10 @@
 package uk.co.jwgardenservices.crm.ui.schedule
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.outlined.WaterDrop
+import uk.co.jwgardenservices.crm.domain.RainPlan
+import uk.co.jwgardenservices.crm.domain.DayRain
+import uk.co.jwgardenservices.crm.data.weather.RainForecast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,6 +61,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.widget.Toast
@@ -105,6 +111,8 @@ import uk.co.jwgardenservices.crm.ui.common.ForestCard
 import uk.co.jwgardenservices.crm.ui.common.ForestFigure
 import uk.co.jwgardenservices.crm.ui.common.HeaderStepper
 import uk.co.jwgardenservices.crm.ui.common.JwCard
+import uk.co.jwgardenservices.crm.ui.common.PillStyle
+import uk.co.jwgardenservices.crm.ui.common.PillButton
 import uk.co.jwgardenservices.crm.ui.common.SectionLabel
 import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
 
@@ -125,6 +133,8 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     var recurringOnly by remember { mutableStateOf(false) }
     var hideMoney by remember { mutableStateOf(false) }
     var selectedDay by remember { mutableStateOf(LocalDate.now()) }
+    // The week view's tapped day: its jobs listed under the board. Null = the whole week.
+    var focusDay by remember { mutableStateOf<LocalDate?>(null) }
     // Tapping a day in the calendar focuses the agenda on just that day;
     // null shows the running round again.
     var focusedDay by remember { mutableStateOf<LocalDate?>(null) }
@@ -172,6 +182,10 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
 
     val weekStart = weekCursor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     val weekDays = (0..6).map { weekStart.plusDays(it.toLong()) }
+    val rainContext = androidx.compose.ui.platform.LocalContext.current
+    val rain by RainForecast.days.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { RainForecast.refresh(rainContext) }
+    var rainMove by remember { mutableStateOf<Pair<LocalDate, LocalDate>?>(null) }
     val weekJobs = state.jobs.filter { job ->
         job.status != "cancelled" &&
             parseTimestamp(job.startsAt)?.localDate()?.let {
@@ -242,6 +256,15 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     var movingJob by remember { mutableStateOf<ScheduledJob?>(null) }
     var pendingSeriesMove by remember { mutableStateOf<Pair<ScheduledJob, LocalDate>?>(null) }
     var sheetJob by remember { mutableStateOf<ScheduledJob?>(null) }
+    // A run's earlier visits to mark done together.
+    var markingRun by remember { mutableStateOf<ScheduledJob?>(null) }
+    fun pastUnmarked(job: ScheduledJob): List<ScheduledJob> {
+        val now = java.time.Instant.now()
+        return state.jobs.filter { other ->
+            other.seriesId == job.seriesId && other.status == "scheduled" &&
+                parseTimestamp(other.startsAt)?.isBefore(now) == true
+        }.sortedBy { it.startsAt }
+    }
     var saveError by remember { mutableStateOf<String?>(null) }
     var route by remember { mutableStateOf<Pair<String, List<RouteStop>>?>(null) }
     val listState = rememberLazyListState()
@@ -395,26 +418,73 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                     net = weekNet,
                     materials = weekMaterials,
                     hideMoney = hideMoney,
+                    done = totals.visitIncome,
+                    booked = totals.scheduledIncome,
+                )
+            }
+            if (!isStaff) {
+                // The first wet day this week (from today) with work booked, and the
+                // first dry day after it in the forecast.
+                val wet = weekDays.firstOrNull { day ->
+                    !day.isBefore(today) && RainPlan.isWet(rain[day]) &&
+                        jobsByDay[day].orEmpty().any { it.status == "scheduled" }
+                }
+                val dry = wet?.let { RainPlan.nextDryDay(it, rain) }
+                if (wet != null) {
+                    item {
+                        RainBanner(
+                            day = wet,
+                            rain = rain.getValue(wet),
+                            jobCount = jobsByDay[wet].orEmpty().count { it.status == "scheduled" },
+                            moveTo = dry,
+                            today = today,
+                            onMove = { if (dry != null) rainMove = wet to dry },
+                        )
+                    }
+                }
+            }
+            // A day strip, the chosen day in full, then the rest of the week.
+            val shownDay = focusDay?.takeIf { it in weekDays } ?: today.takeIf { it in weekDays } ?: weekDays.first()
+            item {
+                WeekStrip(
+                    days = weekDays,
+                    jobsByDay = jobsByDay.mapValues { (_, list) -> list.filter { !recurringOnly || it.seriesId != null } },
+                    rain = rain,
+                    today = today,
+                    selected = shownDay,
+                    onSelect = { focusDay = it },
                 )
             }
             item {
-                WeekBoard(
-                    days = weekDays,
-                    jobsByDay = jobsByDay,
+                DayAgenda(
+                    day = shownDay,
                     today = today,
+                    jobs = jobsByDay[shownDay].orEmpty().filter { !recurringOnly || it.seriesId != null },
                     clients = state.clients,
-                    clientNames = clientNames,
+                    wet = RainPlan.isWet(rain[shownDay]),
                     isStaff = isStaff,
-                    recurringOnly = recurringOnly,
                     onOpenJob = { sheetJob = it },
-                    onAdd = { day ->
+                    onMarkDone = { job ->
                         saveError = null
-                        bookingDate = day
+                        completing = job
+                    },
+                    onAdd = { d ->
+                        saveError = null
+                        bookingDate = d
                         booking = true
                     },
                 )
             }
             item {
+                LaterThisWeek(
+                    days = weekDays.filter { it != shownDay && !it.isBefore(minOf(today, shownDay)) },
+                    jobsByDay = jobsByDay.mapValues { (_, list) -> list.filter { !recurringOnly || it.seriesId != null } },
+                    clients = state.clients,
+                    onSelectDay = { focusDay = it },
+                )
+            }
+            // Working alone, a staff summary is a list of one: shown once there is a team.
+            if (state.team.isNotEmpty()) item {
                 StaffSummary(
                     staffNames = state.team.mapNotNull {
                         it.name?.takeIf { name -> name.isNotBlank() } ?: it.email
@@ -495,77 +565,55 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             }
         }
 
+        // Month and List: a card per day, the same as the Week view's day.
         agendaDays.forEach { day ->
             val jobs = jobsByDay[day].orEmpty().sortedBy { it.startsAt }
             val events = eventsByDay[day].orEmpty()
             if (day == selectedDay || jobs.isNotEmpty() || events.isNotEmpty()) {
-                item(key = "day-$day") { DayHeading(day = day, isToday = day == today) }
-                if (day == selectedDay && jobs.isNotEmpty()) {
-                    val stops = jobs.map { job ->
-                        val client = state.clients.firstOrNull { it.id == job.clientId }
-                        RouteStop(
-                            time = parseTimestamp(job.startsAt),
-                            client = client?.name ?: clientNames[job.clientId] ?: "Client",
-                            address = client?.address,
-                            phone = client?.phone,
-                        )
-                    }
-                    if (stops.any { !it.address.isNullOrBlank() }) {
-                        item(key = "route-$day") {
-                            TextButton(
-                                onClick = { route = day.formatDayMonthYear() to stops },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Navigation,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Route")
-                            }
-                        }
-                    }
+                val stops = jobs.map { job ->
+                    val client = state.clients.firstOrNull { it.id == job.clientId }
+                    RouteStop(
+                        time = parseTimestamp(job.startsAt),
+                        client = client?.name ?: clientNames[job.clientId] ?: "Client",
+                        address = client?.address,
+                        phone = client?.phone,
+                    )
                 }
-                if (jobs.isEmpty() && events.isEmpty()) {
-                    item(key = "empty-$day") {
-                        Text(
-                            text = "Nothing booked on this day.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                        )
-                    }
-                } else {
-                    items(events, key = { "cal-${it.eventId}-${it.start.epochSecond}" }) { event ->
-                        CalendarEventRow(event)
-                    }
-                    items(jobs, key = { it.id }) { job ->
-                        JobRow(
-                            job = job,
-                            clientName = clientNames[job.clientId] ?: "Client",
-                            isStaff = isStaff,
-                            onSheet = { sheetJob = job },
-                            onEdit = {
-                                saveError = null
-                                editing = job
-                            },
-                            onMove = {
-                                saveError = null
-                                movingJob = job
-                            },
-                            onComplete = {
-                                saveError = null
-                                completing = job
-                            },
-                        )
-                    }
+                item(key = "day-$day") {
+                    DayAgenda(
+                        day = day,
+                        today = today,
+                        jobs = jobs,
+                        clients = state.clients,
+                        wet = RainPlan.isWet(rain[day]),
+                        isStaff = isStaff,
+                        onOpenJob = { sheetJob = it },
+                        onMarkDone = { job ->
+                            saveError = null
+                            completing = job
+                        },
+                        onAdd = { d ->
+                            saveError = null
+                            bookingDate = d
+                            booking = true
+                        },
+                        extra = if (events.isEmpty()) null else ({
+                            events.forEach { CalendarEventRow(it) }
+                        }),
+                        onRoute = if (stops.any { !it.address.isNullOrBlank() }) ({
+                            route = day.formatDayMonthYear() to stops
+                        }) else null,
+                        // Month and List have the + button in the corner.
+                        showAdd = false,
+                    )
                 }
             }
         }
     }
     }
 
-    if (!isStaff) {
+    // The week view has a + under every day; a second add button there was the same thing twice.
+    if (!isStaff && rotaView != RotaView.Week) {
         GoldFab(
             onClick = {
                 saveError = null
@@ -594,6 +642,8 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             existing = null,
             defaultDate = bookingDate,
             clients = state.clients,
+            jobs = state.jobs,
+            onCreateClient = { draft -> viewModel.addClientForBooking(draft) },
             saving = state.saving,
             errorMessage = saveError,
             onDismiss = { if (!state.saving) closeDialogs() },
@@ -646,6 +696,27 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                 editing = null
                 saveError = null
                 seriesJob = job
+            },
+            onSaveRun = job.seriesId?.let { seriesId ->
+                { time: String, minutes: Int, notes: String?, weekday: java.time.DayOfWeek? ->
+                    scope.launch {
+                        saveError = null
+                        try {
+                            // One change: a new day (if any) plus time, length and notes.
+                            viewModel.editSeries(
+                                uk.co.jwgardenservices.crm.data.model.SeriesEditInput(
+                                    seriesId = seriesId, startTime = time, frequency = null,
+                                    durationMinutes = minutes, notes = notes,
+                                    weekday = weekday, alsoRetime = weekday != null,
+                                ),
+                            )
+                            closeDialogs()
+                            android.widget.Toast.makeText(calendarContext, "Run updated", android.widget.Toast.LENGTH_SHORT).show()
+                        } catch (error: Exception) {
+                            saveError = error.message ?: "Could not change the run"
+                        }
+                    }
+                }
             },
             onDelete = { wholeSeries ->
                 scope.launch {
@@ -734,6 +805,55 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
         )
     }
 
+    rainMove?.let { (from, to) ->
+        val moving = jobsByDay[from].orEmpty().filter { it.status == "scheduled" }
+        JwAlertDialog(
+            onDismissRequest = { if (!state.saving) rainMove = null },
+            title = { Text("Move ${moving.size} ${if (moving.size == 1) "job" else "jobs"} to ${to.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.UK))}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    moving.forEach { job ->
+                        Text("${parseTimestamp(job.startsAt)?.formatTime() ?: ""}  ${clientNames[job.clientId] ?: "Client"}")
+                    }
+                    Text(
+                        text = "Same times, on the next dry day in the forecast. Clients are not told automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.saving,
+                    onClick = {
+                        scope.launch {
+                            saveError = null
+                            try {
+                                moving.forEach { job ->
+                                    val start = parseTimestamp(job.startsAt) ?: return@forEach
+                                    viewModel.saveJob(
+                                        JobDraft(
+                                            id = job.id,
+                                            clientId = job.clientId,
+                                            date = to.toString(),
+                                            time = start.formatTime(),
+                                            durationMinutes = job.durationMinutes,
+                                            notes = job.notes,
+                                        ),
+                                    )
+                                }
+                                rainMove = null
+                            } catch (error: Exception) {
+                                saveError = error.message ?: "Could not move those jobs"
+                            }
+                        }
+                    },
+                ) { Text("Move them") }
+            },
+            dismissButton = { TextButton(onClick = { rainMove = null }) { Text("Cancel") } },
+        )
+    }
+
     sheetJob?.let { job ->
         JobSheetDialog(
             job = job,
@@ -742,7 +862,80 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             clientAddress = state.clients.firstOrNull { it.id == job.clientId }?.address,
             viewModel = viewModel,
             onClose = { sheetJob = null },
+            onMarkDone = {
+                sheetJob = null
+                saveError = null
+                completing = job
+            },
+            onMove = if (isStaff) null else ({
+                sheetJob = null
+                saveError = null
+                movingJob = job
+            }),
+            onEdit = if (isStaff) null else ({
+                sheetJob = null
+                saveError = null
+                editing = job
+            }),
+            pastUnmarkedInRun = if (isStaff || job.seriesId == null) 0 else pastUnmarked(job).size,
+            onMarkRunDone = if (isStaff || job.seriesId == null) null else ({
+                sheetJob = null
+                saveError = null
+                markingRun = job
+            }),
         )
+    }
+
+    markingRun?.let { job ->
+        val client = state.clients.firstOrNull { it.id == job.clientId }
+        if (client == null) {
+            markingRun = null
+        } else {
+            MarkRunDoneDialog(
+                client = client,
+                jobs = pastUnmarked(job),
+                saving = state.saving,
+                errorMessage = saveError,
+                alreadyLogged = pastUnmarked(job).filter { past ->
+                    val day = parseTimestamp(past.startsAt)?.localDate()?.toString()
+                    state.visits.any { it.clientId == past.clientId && it.visitDate == day && !it.missed }
+                }.map { it.id }.toSet(),
+                onDismiss = { if (!state.saving) markingRun = null },
+                onConfirm = { picks ->
+                    scope.launch {
+                        saveError = null
+                        try {
+                            val source = uk.co.jwgardenservices.crm.domain.BillingSource(client.billingMode, client.hourlyRate, client.fixedPrice)
+                            picks.forEach { (past, hours) ->
+                                val day = parseTimestamp(past.startsAt)?.localDate()?.toString() ?: return@forEach
+                                viewModel.saveVisit(
+                                    VisitDraft(
+                                        clientId = past.clientId,
+                                        visitDate = day,
+                                        hours = hours,
+                                        materialsCost = 0.0,
+                                        materialsNote = null,
+                                        description = past.notes,
+                                        amount = uk.co.jwgardenservices.crm.domain.priceVisit(source, hours, 0.0),
+                                        missed = false,
+                                        completesJobId = past.id,
+                                        jobOutcome = "done",
+                                    ),
+                                )
+                            }
+                            markingRun = null
+                            android.widget.Toast.makeText(
+                                calendarContext,
+                                "${picks.size} ${if (picks.size == 1) "visit" else "visits"} marked done — ready to bill",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        } catch (error: Exception) {
+                            saveError = error.message ?: "Could not mark them done"
+                        }
+                    }
+                },
+            )
+        }
     }
 
     movingJob?.let { job ->
@@ -751,6 +944,39 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             clientName = clientNames[job.clientId] ?: "Client",
             saving = state.saving,
             errorMessage = saveError,
+            onMoveRun = job.seriesId?.let { seriesId ->
+                { day: java.time.LocalDate, time: String ->
+                    scope.launch {
+                        saveError = null
+                        try {
+                            val from = parseTimestamp(job.startsAt)
+                            val move = uk.co.jwgardenservices.crm.domain.RotaBooking.runMove(
+                                from?.localDate() ?: day, from?.formatTime() ?: time, day, time,
+                            )
+                            viewModel.editSeries(
+                                uk.co.jwgardenservices.crm.data.model.SeriesEditInput(
+                                    seriesId = seriesId,
+                                    startTime = time,
+                                    frequency = null,
+                                    durationMinutes = job.durationMinutes,
+                                    notes = job.notes,
+                                    weekday = move.weekday,
+                                    alsoRetime = move.weekday != null,
+                                ),
+                            )
+                            movingJob = null
+                            val dayName = day.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)
+                            android.widget.Toast.makeText(
+                                calendarContext,
+                                "All future visits moved to ${dayName}s at $time",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        } catch (error: Exception) {
+                            saveError = error.message ?: "Could not move the run"
+                        }
+                    }
+                }
+            },
             onDismiss = {
                 if (!state.saving) {
                     movingJob = null
@@ -941,6 +1167,8 @@ private fun WeekTotals(
     net: Double,
     materials: Double,
     hideMoney: Boolean,
+    done: Double = income,
+    booked: Double = 0.0,
 ) {
     fun value(amount: Double): String = if (hideMoney) "•••" else moneyCompact(amount)
     ForestCard(modifier = Modifier.fillMaxWidth()) {
@@ -951,9 +1179,19 @@ private fun WeekTotals(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ForestFigure("Income", value(income), Modifier.weight(1f))
-            ForestFigure("Labour", value(labour), Modifier.weight(1f))
-            ForestFigure("Overheads", value(overheads), Modifier.weight(1f))
-            ForestFigure("Net profit", value(net), Modifier.weight(1f))
+            // Nothing paid out means profit equals income: two £0 boxes say nothing.
+            if (labour > 0.0) ForestFigure("Labour", value(labour), Modifier.weight(1f))
+            if (overheads > 0.0) ForestFigure("Overheads", value(overheads), Modifier.weight(1f))
+            if (labour > 0.0 || overheads > 0.0) ForestFigure("Net profit", value(net), Modifier.weight(1f))
+        }
+        // The split Home shows: logged visits, then jobs booked but not logged yet.
+        if (booked > 0.0) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "${value(done)} done · ${value(booked)} booked",
+                style = MaterialTheme.typography.bodySmall,
+                color = JwTheme.colors.onForestMuted.copy(alpha = 0.75f),
+            )
         }
         if (materials > 0.0) {
             Spacer(Modifier.height(8.dp))
@@ -966,33 +1204,78 @@ private fun WeekTotals(
     }
 }
 
+/** "Rain on Tue 1 Dec: 80% chance, about 6 mm. 3 jobs booked." with a one-tap move. */
 @Composable
-private fun WeekBoard(
+private fun RainBanner(
+    day: LocalDate,
+    rain: DayRain,
+    jobCount: Int,
+    moveTo: LocalDate?,
+    today: LocalDate,
+    onMove: () -> Unit,
+) {
+    val fmt = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.UK)
+    val label = when (day) {
+        today -> "today"
+        today.plusDays(1) -> "tomorrow"
+        else -> day.format(fmt)
+    }
+    JwCard(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.WaterDrop, contentDescription = null, tint = JwTheme.colors.info)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Rain $label", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "${RainPlan.describe(rain)}. $jobCount ${if (jobCount == 1) "job" else "jobs"} booked.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (moveTo != null) {
+                PillButton(label = "Move to ${moveTo.format(java.time.format.DateTimeFormatter.ofPattern("EEE d", java.util.Locale.UK))}", onClick = onMove, style = PillStyle.Forest)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WeekBoard(
     days: List<LocalDate>,
     jobsByDay: Map<LocalDate, List<ScheduledJob>>,
     today: LocalDate,
+    rain: Map<LocalDate, DayRain> = emptyMap(),
     clients: List<Client>,
     clientNames: Map<String, String>,
     isStaff: Boolean,
     recurringOnly: Boolean,
     onOpenJob: (ScheduledJob) -> Unit,
     onAdd: (LocalDate) -> Unit,
+    selectedDay: LocalDate? = null,
+    onSelectDay: (LocalDate) -> Unit = {},
 ) {
+    // All seven days across the screen at once: each job is a compact tile
+    // (time and name); tapping it opens the full details.
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         days.forEach { day ->
             val jobs = jobsByDay[day].orEmpty()
                 .filter { !recurringOnly || it.seriesId != null }
                 .sortedBy { it.startsAt }
-            Column(modifier = Modifier.width(150.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 val isToday = day == today
+                val selected = day == selectedDay
+                // Tap a day to see just that day underneath; tap again for the week.
                 Surface(
+                    onClick = { onSelectDay(day) },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(JwTokens.controlRadius),
+                    border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, JwTheme.colors.brass) else null,
+                    shape = RoundedCornerShape(JwTokens.smallRadius),
                     color = if (isToday) JwTheme.colors.forest else JwTheme.colors.track,
                     contentColor = if (isToday) {
                         JwTheme.colors.onForestMuted
@@ -1001,15 +1284,15 @@ private fun WeekBoard(
                     },
                 ) {
                     Column(
-                        modifier = Modifier.padding(vertical = 8.dp),
+                        modifier = Modifier.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
                             text = day.format(java.time.format.DateTimeFormatter.ofPattern(
                                 "EEE",
                                 java.util.Locale.UK,
-                            )).uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
+                            )).uppercase().take(3),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = if (isToday) {
                                 JwTheme.colors.brass
                             } else {
@@ -1018,31 +1301,98 @@ private fun WeekBoard(
                         )
                         Text(
                             text = day.dayOfMonth.toString(),
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
+                        if (RainPlan.isWet(rain[day])) {
+                            Icon(
+                                imageVector = Icons.Outlined.WaterDrop,
+                                contentDescription = "Rain likely",
+                                tint = JwTheme.colors.info,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(7.dp))
+                val wet = RainPlan.isWet(rain[day])
                 jobs.forEach { job ->
-                    WeekJobCard(
+                    WeekJobTile(
                         job = job,
-                        clientName = clientNames[job.clientId] ?: "Client",
-                        address = clients.firstOrNull { it.id == job.clientId }?.address,
+                        clientName = rotaName(clientNames[job.clientId] ?: "Client"),
+                        wet = wet && job.status != "done",
                         onClick = { onOpenJob(job) },
                     )
-                    Spacer(Modifier.height(6.dp))
                 }
                 if (!isStaff) {
-                    DashedAddSlot(onClick = { onAdd(day) })
+                    DashedAddSlot(onClick = { onAdd(day) }, compact = true)
                 }
             }
         }
     }
 }
 
+/**
+ * A client's name short enough for a seventh of the screen: the bracketed part
+ * dropped ("Hazel (Badgers oak)" → "Hazel") and "and" as "&".
+ */
+internal fun rotaName(name: String): String =
+    name.replace(Regex("\\s*\\(.*?\\)"), "").replace(Regex("\\s+and\\s+", RegexOption.IGNORE_CASE), " & ").trim()
+        .ifEmpty { name }
+
+/** One booking in the seven-day view: time on top, then the client, three lines at most. */
 @Composable
-private fun DashedAddSlot(onClick: () -> Unit) {
+private fun WeekJobTile(
+    job: ScheduledJob,
+    clientName: String,
+    onClick: () -> Unit,
+    wet: Boolean = false,
+) {
+    val starts = parseTimestamp(job.startsAt)
+    val done = job.status == "done"
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(JwTokens.tinyRadius),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            JwTokens.hairline,
+            // Brass is kept for create/review actions; a booking is outlined in the page's own line colour.
+            if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 3.dp, vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = starts?.formatTime() ?: "—",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                // Rain forecast on the job itself, not only in a banner above.
+                if (wet) {
+                    Icon(
+                        imageVector = Icons.Outlined.WaterDrop,
+                        contentDescription = "Rain likely",
+                        tint = JwTheme.colors.info,
+                        modifier = Modifier.size(10.dp),
+                    )
+                }
+            }
+            Text(
+                text = clientName,
+                // The body font, not the narrow-column figures font: names wrap between words.
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashedAddSlot(onClick: () -> Unit, compact: Boolean = false) {
     val dashedColour = JwTheme.colors.dashed
     Box(
         modifier = Modifier
@@ -1059,76 +1409,14 @@ private fun DashedAddSlot(onClick: () -> Unit) {
                     cornerRadius = CornerRadius(JwTokens.controlRadius.toPx()),
                 )
             }
-            .padding(vertical = 12.dp),
+            .padding(vertical = if (compact) 6.dp else 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "+ Add",
+            text = if (compact) "+" else "+ Add",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-}
-
-@Composable
-private fun WeekJobCard(
-    job: ScheduledJob,
-    clientName: String,
-    address: String?,
-    onClick: () -> Unit,
-) {
-    val starts = parseTimestamp(job.startsAt)
-    val end = starts?.plusSeconds((job.durationMinutes * 60).toLong())
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(JwTokens.controlRadius),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .fillMaxHeight()
-                    .background(
-                        if (job.status == "done") {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.tertiary
-                        },
-                    ),
-            )
-            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
-                Text(
-                    text = clientName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-                if (!address.isNullOrBlank()) {
-                    Text(
-                        text = address,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "${starts?.formatTime() ?: "—"}–${end?.formatTime() ?: "—"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "${job.durationMinutes} min",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
     }
 }
 
@@ -1364,3 +1652,107 @@ private fun JobRow(
     }
 }
 
+
+
+/** This week's bookings in order, a line each: day and time, full name, short address. */
+@Composable
+internal fun WeekJobList(
+    days: List<LocalDate>,
+    jobsByDay: Map<LocalDate, List<ScheduledJob>>,
+    today: LocalDate,
+    clients: List<Client>,
+    recurringOnly: Boolean,
+    onOpenJob: (ScheduledJob) -> Unit,
+    onMarkDone: ((ScheduledJob) -> Unit)? = null,
+    onAdd: ((LocalDate) -> Unit)? = null,
+    onClearDay: (() -> Unit)? = null,
+    title: String = "This week",
+) {
+    val byId = clients.associateBy { it.id }
+    val rows = days.flatMap { day ->
+        jobsByDay[day].orEmpty()
+            .filter { (!recurringOnly || it.seriesId != null) && it.status != "cancelled" }
+            .sortedBy { it.startsAt }
+            .map { day to it }
+    }
+    if (rows.isEmpty() && onClearDay == null) return
+    JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 0.dp).heightIn(min = 44.dp),
+        ) {
+            Text(text = title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            onClearDay?.let { TextButton(onClick = it) { Text("Whole week") } }
+        }
+        if (rows.isEmpty()) {
+            Text(
+                text = "Nothing booked.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+        rows.forEachIndexed { index, (day, job) ->
+            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+            val client = byId[job.clientId]
+            val past = day.isBefore(today) || job.status == "done"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenJob(job) }
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Column(Modifier.width(64.dp)) {
+                    Text(
+                        text = if (day == today) "Today" else day.format(java.time.format.DateTimeFormatter.ofPattern("EEE d", java.util.Locale.UK)),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (day == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (day == today) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                    Text(
+                        text = parseTimestamp(job.startsAt)?.formatTime() ?: "—",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = client?.name ?: "Client",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (past) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    uk.co.jwgardenservices.crm.ui.clients.shortAddress(client?.address)?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (job.status == "done") {
+                    Text("Done", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                } else if (onMarkDone != null && job.status == "scheduled" && !day.isAfter(today)) {
+                    // Its day has come: mark it straight from the list.
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { onMarkDone(job) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
+                    ) { Text("Mark done", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false) }
+                }
+            }
+        }
+        onAdd?.let { add ->
+            days.singleOrNull()?.let { day ->
+                TextButton(onClick = { add(day) }, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)) {
+                    Text("+ Add a job on ${day.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.UK))}")
+                }
+            }
+        }
+        if (onAdd == null) Spacer(Modifier.height(6.dp))
+    }
+}

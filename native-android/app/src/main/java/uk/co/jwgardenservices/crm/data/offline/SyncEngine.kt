@@ -83,8 +83,21 @@ class SyncEngine(
                 outbox.delete(entry.id)
                 synced += 1
             } catch (failure: Exception) {
+                val message = failure.message ?: failure.javaClass.simpleName
+                lastErrors.value = lastErrors.value + (entry.id to message)
                 if (SyncErrors.isRetryable(failure)) {
-                    return FlushResult(synced = synced, offline = true, error = lastError)
+                    // Offline: everything waits. Online but this one keeps
+                    // failing "retryably" (a timeout, a bad gateway): after a
+                    // few tries set it aside, so one change can't hold up the
+                    // rest — and the refresh — forever.
+                    if (!online()) return FlushResult(synced = synced, offline = true, error = lastError)
+                    outbox.bumpAttempts(entry.id)
+                    if (entry.attempts + 1 < MAX_TRIES) {
+                        return FlushResult(synced = synced, offline = true, error = lastError)
+                    }
+                    outbox.markFailed(entry.id, "Kept failing after $MAX_TRIES tries: $message")
+                    lastError = "${entry.label}: $message"
+                    continue
                 }
                 val reason = failure.message ?: "could not be saved"
                 outbox.markFailed(entry.id, reason)
@@ -93,6 +106,23 @@ class SyncEngine(
         }
 
         return FlushResult(synced = synced, error = lastError)
+    }
+
+    /** A working, validated internet connection right now. */
+    private fun online(): Boolean = runCatching {
+        val context = uk.co.jwgardenservices.crm.data.repository.ServiceLocator.appContext
+        val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = manager?.getNetworkCapabilities(manager.activeNetwork) ?: return@runCatching false
+        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(false)
+
+    companion object {
+        /** Tries, with a working connection, before a change is set aside as failed. */
+        const val MAX_TRIES = 5
+
+        /** The last error seen for each waiting change, for the sync screen. */
+        val lastErrors = kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap())
     }
 
     private suspend fun execute(op: QueuedOpDto) {
