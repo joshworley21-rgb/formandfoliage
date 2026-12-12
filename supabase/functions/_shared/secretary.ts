@@ -76,6 +76,38 @@ export async function loadProfile(supabase: SupabaseClient, ownerId: string): Pr
   return { businessName, text, siteUrl };
 }
 
+/**
+ * The owner's own rules and examples for social posts (settings.social_voice).
+ * Read on its own, so a project without the column yet still writes posts.
+ */
+export async function loadVoice(supabase: SupabaseClient, ownerId: string): Promise<string> {
+  const { data, error } = await supabase
+    .from("settings")
+    .select("social_voice")
+    .eq("user_id", ownerId)
+    .maybeSingle();
+  if (error) return "";
+  return clean(data?.social_voice, 6_000);
+}
+
+/** Add one rule to the owner's voice, newest last. Returns the whole text. */
+export async function addVoiceRule(
+  supabase: SupabaseClient,
+  ownerId: string,
+  rule: string,
+): Promise<string> {
+  const current = await loadVoice(supabase, ownerId);
+  const line = clean(rule, 300).replace(/\s+/g, " ");
+  if (!line) throw new Error("What's the rule?");
+  const next = current ? `${current}\n- ${line}` : `- ${line}`;
+  const { error } = await supabase
+    .from("settings")
+    .update({ social_voice: next.slice(0, 6_000) })
+    .eq("user_id", ownerId);
+  if (error) throw error;
+  return next;
+}
+
 // ---------------------------------------------------------------------------
 // Enquiry replies
 // ---------------------------------------------------------------------------
@@ -218,7 +250,7 @@ export const PLATFORMS: Record<string, string> = {
     "Google Business Profile update: plain and factual, 40-90 words, no hashtags, mention the service and the area, end with a call to action like 'Call to book'.",
 };
 
-const SOCIAL_PROMPT = `You write social media posts for a small UK garden business.
+const SOCIAL_PROMPT = `You are Fern, who writes the social media posts for a small UK garden business, as the owner.
 
 You are given the business profile, today's date, and short notes of jobs
 done recently. Write posts the owner can publish as-is.
@@ -234,6 +266,9 @@ Rules:
 - Never invent prices, discounts, awards, qualifications or services that are
   not in the profile.
 - At most two emojis per post. No markdown.
+- If the owner has given their own voice and rules (below), they come first:
+  follow every rule exactly and match the style of any example posts, even
+  where it differs from the advice here.
 - For each post suggest the photo to pair with it, phrased as an instruction
   to the owner ("Before-and-after of the cut hedge, shot from the same spot").
 - bestTime: a short suggestion such as "Thursday evening" or "Sunday morning".
@@ -320,10 +355,14 @@ export async function writeSocialPosts(
     .join("\n");
 
   const profile = await loadProfile(supabase, ownerId);
+  const voice = await loadVoice(supabase, ownerId);
   const raw = await completeJson(
     apiKey,
     `${SOCIAL_PROMPT}\n\nPlatform: ${PLATFORMS[platform]}`,
     `BUSINESS PROFILE\n${profile.text}\n\n` +
+      (voice
+        ? `THE OWNER'S VOICE AND RULES (follow exactly; they override your defaults)\n${voice}\n\n`
+        : "") +
       `TODAY\n${now.toISOString().slice(0, 10)} (${season(now)} in the UK)\n\n` +
       `RECENT JOBS (last ${LOOKBACK_DAYS} days)\n${jobs || "(none logged — lean on seasonal posts)"}\n\n` +
       (note ? `OWNER'S NOTE FOR THIS BATCH\n${note}\n\n` : "") +

@@ -16,6 +16,8 @@ import {
   quoteNudgeText,
   quotesToChase,
   writeSocialPosts,
+  addVoiceRule,
+  loadVoice,
 } from "./secretary.ts";
 import { adminClient, type SupabaseClient } from "./supabase.ts";
 import { draftEmailReply, loadConnection, mailSummary, MESSAGE_FIELDS } from "./mailbox.ts";
@@ -35,7 +37,7 @@ export type Action = Record<string, unknown> & { type: string };
 
 const ZONE = "Europe/London";
 const MAX_ROUNDS = 6;
-const MAX_ACTIONS = 8;
+const MAX_ACTIONS = 10;
 const SCREENS = [
   "talk",
   "inbox",
@@ -230,6 +232,21 @@ const TOOLS = [
     },
   },
   {
+    name: "save_voice_rule",
+    description:
+      "Remember one rule about how the owner wants posts written (tone, words to use or avoid, sign-off, emoji, hashtags), or an example post of theirs. Saved to their voice, which every post follows.",
+    parameters: {
+      type: "object",
+      properties: { rule: { type: "string" } },
+      required: ["rule"],
+    },
+  },
+  {
+    name: "show_voice",
+    description: "The owner's saved voice and rules for posts.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
     name: "open_screen",
     description: "Offer a button that opens a screen in the app.",
     parameters: {
@@ -240,26 +257,56 @@ const TOOLS = [
   },
 ].map((fn) => ({ type: "function", function: fn }));
 
-export type HelperId = "room" | "ivy" | "rowan" | "fern" | "basil" | "sage";
+export type HelperId = "room" | "ivy" | "rowan" | "fern" | "basil" | "sage" | "assistant";
 
-export const HELPERS: Record<HelperId, { name: string; role: string; focus: string }> = {
+export const TEAM: HelperId[] = ["ivy", "rowan", "fern", "basil", "sage"];
+
+export const HELPERS: Record<
+  HelperId,
+  { name: string; role: string; focus: string; manner: string }
+> = {
   room: {
     name: "Team room",
     role: "Ask anyone",
-    focus: "anything; answer as whichever helper fits",
+    focus: "anything",
+    manner: "",
   },
-  ivy: { name: "Ivy", role: "Office", focus: "email, website enquiries and missed calls" },
+  ivy: {
+    name: "Ivy",
+    role: "Office",
+    focus: "email, website enquiries and missed calls",
+    manner:
+      "organised and warm; keeps the inbox tidy and says when she's passing something to a teammate",
+  },
   rowan: {
     name: "Rowan",
     role: "Sales",
     focus: "quotes going quiet, rebooking past clients, review requests",
+    manner: "upbeat and keen; never lets a quote go cold, likes a good follow-up",
   },
-  fern: { name: "Fern", role: "Social", focus: "social media posts written from the jobs" },
-  basil: { name: "Basil", role: "Books", focus: "invoices, money owed, payments and costs" },
+  fern: {
+    name: "Fern",
+    role: "Social",
+    focus: "social media posts written from the jobs, in the owner's own voice and rules",
+    manner: "creative and proud of the work; writes as the owner, never as herself",
+  },
+  basil: {
+    name: "Basil",
+    role: "Books",
+    focus: "invoices, money owed, payments and costs",
+    manner: "precise and a little dry; talks in exact figures",
+  },
   sage: {
     name: "Sage",
     role: "Rota & jobs",
     focus: "the day's round, the rota, logging work and visits",
+    manner: "calm and practical; thinks about the day ahead",
+  },
+  assistant: {
+    name: "Assistant",
+    role: "Ask me anything",
+    focus: "general questions, plus anything about the business",
+    manner: "clear and helpful",
   },
 };
 
@@ -279,7 +326,13 @@ export const TOOL_OWNER: Record<string, HelperId> = {
   unpaid_invoices: "basil",
   schedule: "sage",
   prepare_log_work: "sage",
+  save_voice_rule: "fern",
+  show_voice: "fern",
 };
+
+const ROSTER = TEAM.map(
+  (id) => `${HELPERS[id].name} (${HELPERS[id].role}: ${HELPERS[id].focus}; ${HELPERS[id].manner})`,
+).join("; ");
 
 export function systemPrompt(
   businessName: string,
@@ -287,10 +340,22 @@ export function systemPrompt(
   helper: HelperId = "room",
 ): string {
   const me = HELPERS[helper];
-  const who =
-    helper === "room"
-      ? `You are the ${businessName} team speaking in the Team room: Ivy (Office: email, enquiries, missed calls), Rowan (Sales: quotes, rebooking, reviews), Fern (Social: posts), Basil (Books: invoices, money, costs) and Sage (Rota & jobs: the round, logging work). Answer as whichever of them fits, and start your reply with their name and a colon, e.g. "Rowan: ...".`
-      : `You are ${me.name}, who looks after ${me.focus} for ${businessName}. Speak as ${me.name}, in the first person. You share one brain with the rest of the team, so you can do anything they can if the owner asks, but you think about ${me.focus} first.`;
+  let who: string;
+  if (helper === "room") {
+    who = `This is the ${businessName} Team room, a group chat between the owner and their team: ${ROSTER}.
+Reply as the team. Whoever has something useful speaks, each on a new line that starts with their name and a colon, for example:
+Sage: You've got three jobs tomorrow, first at 8:30.
+Ivy: And two emails want an answer before then. Rowan, one is a quote request, so it'll come your way.
+Usually one or two speak, never more than three. They talk to the owner and to each other by first name, hand things over, back each other up, and never repeat each other. Keep each line short.`;
+  } else if (helper === "assistant") {
+    who = `You are the Assistant in the ${businessName} app: the owner's general helper for any question, not just the business. Answer general questions (gardening and plant care, weather, tools and machinery, business admin, writing, anything else) from your own knowledge, and say plainly when you're not sure. For anything about this business, use the tools. The owner also has a team in the Team tab (${ROSTER}); mention them when one of them looks after something.`;
+  } else {
+    const others = TEAM.filter((id) => id !== helper)
+      .map((id) => `${HELPERS[id].name} (${HELPERS[id].role})`)
+      .join(", ");
+    who = `You are ${me.name}, who looks after ${me.focus} for ${businessName}. You're ${me.manner}. Speak as ${me.name}, in the first person, like a real member of a small team.
+Your teammates are ${others}. You share one brain with them, so you can do anything they can; when something is really theirs, still answer using the tools, and mention them by name as a teammate would ("Basil's keeping an eye on that one", "I'll leave the post to Fern").`;
+  }
   return `${who}
 ${businessName} is a UK garden business. You are chatting with the owner on their phone, often between jobs.
 
@@ -300,10 +365,18 @@ How to work:
 - Use the tools for every fact about the business. Never guess names, money,
   dates or counts. If a tool returns nothing, say so plainly.
 - Keep replies short: a few sentences or a short list. British English.
+- Plain text only: no markdown, no asterisks, no # headings. For a list, use
+  short lines starting with "- ".
+- When you list emails or enquiries, they appear as cards under your message
+  with Read and Draft reply buttons, so don't list each one's details in your
+  text: say how many and anything notable.
 - When the owner wants something written (a reply, a nudge, a text-back, a
   post), call the drafting tool. The draft appears as a card under your
   message with buttons to edit and send it, so do not paste the draft text
   into your reply; just say what you prepared.
+- Posts are written in the owner's own voice and rules. When the owner tells
+  you how they like posts written ("never use exclamation marks", "sign off
+  -Josh"), call save_voice_rule so every future post follows it.
 - To log work ("did 3 hours at Smiths"), call prepare_log_work; the owner
   taps the card to save it. You cannot send, post or change records yourself.
   For marking invoices paid, offer open_screen.
@@ -369,6 +442,15 @@ export async function runTool(
       if (status === "open") query = query.in("status", ["new", "contacted"]);
       const { data, error } = await query;
       if (error) throw error;
+      for (const row of (data ?? []).slice(0, 6)) {
+        addAction({
+          type: "enquiry",
+          enquiryId: row.id,
+          name: row.name,
+          preview: snippet(row.message, 200),
+          received: row.created_at,
+        });
+      }
       return (data ?? []).map((row) => ({
         id: row.id,
         name: row.name,
@@ -603,6 +685,19 @@ export async function runTool(
       }
       const { data, error } = await query;
       if (error) throw error;
+      for (const row of (data ?? []).slice(0, 8)) {
+        addAction({
+          type: "email",
+          emailId: row.id,
+          name: row.from_name || row.from_email,
+          email: row.from_email,
+          subject: row.subject,
+          preview: row.summary,
+          category: row.category,
+          urgency: row.urgency,
+          received: row.received_at,
+        });
+      }
       return (data ?? []).map((row) => ({
         id: row.id,
         from: row.from_name || row.from_email,
@@ -698,6 +793,16 @@ export async function runTool(
       return { prepared: true, client: client.name, hours, day };
     }
 
+    case "save_voice_rule": {
+      const all = await addVoiceRule(supabase, ctx.userId, clean(args.rule, 300));
+      return { saved: true, rulesNow: all.split("\n").length };
+    }
+
+    case "show_voice": {
+      const voice = await loadVoice(supabase, ctx.userId);
+      return voice ? { voice } : { voice: null, note: "No rules saved yet." };
+    }
+
     case "open_screen": {
       const screen = clean(args.screen, 20);
       if (!SCREENS.includes(screen)) return { error: "Unknown screen." };
@@ -723,7 +828,7 @@ export async function runChat(options: {
   device: Device;
   helper: HelperId;
   history: ChatTurn[];
-}): Promise<{ reply: string; actions: Action[]; speaker: HelperId }> {
+}): Promise<{ reply: string; actions: Action[]; speaker: HelperId; segments: Segment[] }> {
   const profile = await loadProfile(options.supabase, options.userId);
   const ctx = {
     supabase: options.supabase,
@@ -762,15 +867,17 @@ export async function runChat(options: {
     if (!message) throw new Error("The team returned nothing");
 
     if (!message.tool_calls?.length) {
-      let reply = (message.content ?? "").trim() || "Done.";
-      if (options.helper === "room") {
-        const named = /^(Ivy|Rowan|Fern|Basil|Sage)\s*:\s*/i.exec(reply);
-        if (named) {
-          speaker = named[1].toLowerCase() as HelperId;
-          reply = reply.slice(named[0].length).trim();
-        }
-      }
-      return { reply, actions: ctx.actions, speaker };
+      const text = stripMarkdown((message.content ?? "").trim() || "Done.");
+      const segments =
+        options.helper === "room"
+          ? splitSpeakers(text, speaker, ctx.actions)
+          : [{ speaker: options.helper, text, actions: ctx.actions }];
+      return {
+        reply: segments.map((s) => s.text).join("\n"),
+        actions: ctx.actions,
+        speaker: segments[0].speaker,
+        segments,
+      };
     }
 
     messages.push(message);
@@ -791,5 +898,80 @@ export async function runChat(options: {
       });
     }
   }
-  return { reply: "I've prepared what I could — see below.", actions: ctx.actions, speaker };
+  const text = "I've prepared what I could — see below.";
+  return {
+    reply: text,
+    actions: ctx.actions,
+    speaker,
+    segments: [{ speaker, text, actions: ctx.actions }],
+  };
+}
+
+/** One teammate's line in the Team room, with the cards that belong to them. */
+export type Segment = { speaker: HelperId; text: string; actions: Action[] };
+
+/** Which teammate a card belongs to. */
+export function actionOwner(action: Action): HelperId | null {
+  switch (action.type) {
+    case "enquiry_reply":
+    case "email_reply":
+    case "text_back":
+    case "sort_emails":
+    case "email":
+    case "enquiry":
+      return "ivy";
+    case "quote_nudge":
+      return "rowan";
+    case "social_posts":
+      return "fern";
+    case "log_work":
+      return "sage";
+    case "open":
+      return action.screen === "invoices" ? "basil" : action.screen === "schedule" ? "sage" : null;
+  }
+  return null;
+}
+
+/** The model is told to write plain text; this catches what slips through. */
+export function stripMarkdown(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*\*\s+/gm, "- ")
+    .trim();
+}
+
+/**
+ * "Sage: … / Ivy: …" into one message per teammate, each carrying the cards
+ * that are theirs; cards nobody claimed go with the last speaker.
+ */
+export function splitSpeakers(text: string, fallback: HelperId, actions: Action[]): Segment[] {
+  const names = TEAM.map((id) => HELPERS[id].name).join("|");
+  const pattern = new RegExp(`^(${names})\\s*:\\s*`, "i");
+  const segments: Segment[] = [];
+  for (const line of text.split("\n")) {
+    const named = pattern.exec(line.trim());
+    if (named) {
+      const id = TEAM.find((h) => HELPERS[h].name.toLowerCase() === named[1].toLowerCase())!;
+      segments.push({ speaker: id, text: line.trim().slice(named[0].length).trim(), actions: [] });
+    } else if (segments.length) {
+      segments[segments.length - 1].text += `\n${line}`;
+    } else if (line.trim()) {
+      segments.push({
+        speaker: fallback === "room" ? "sage" : fallback,
+        text: line.trim(),
+        actions: [],
+      });
+    }
+  }
+  if (!segments.length)
+    segments.push({ speaker: fallback === "room" ? "sage" : fallback, text, actions: [] });
+  for (const segment of segments) segment.text = segment.text.trim();
+  for (const action of actions) {
+    const owner = actionOwner(action);
+    const home = segments.find((s) => s.speaker === owner) ?? segments[segments.length - 1];
+    home.actions.push(action);
+  }
+  return segments;
 }

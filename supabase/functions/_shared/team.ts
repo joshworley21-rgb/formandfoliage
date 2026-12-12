@@ -1,7 +1,7 @@
 // The Team's own initiative: what each helper posts without being asked.
 //
 //   Ivy    new email needing a reply, new website enquiries, missed calls,
-//          each with a drafted reply or text-back (at most three drafts a run)
+//          as cards with Read and Draft reply (drafted when asked)
 //   Rowan  once a day: quotes that have gone quiet, with nudges ready
 //   Basil  once a day: invoices overdue
 //   Sage   mornings: today's round; from 4pm: tomorrow's
@@ -13,15 +13,24 @@
 
 import { adminClient, type SupabaseClient } from "./supabase.ts";
 import {
-  draftEnquiryReply,
+  completeJson,
   loadProfile,
   money,
   quoteNudgeText,
   quotesToChase,
   writeSocialPosts,
 } from "./secretary.ts";
-import { draftEmailReply, loadConnection, syncInbox } from "./mailbox.ts";
-import { type Action, addDays, type Device, type HelperId, londonDate, runTool } from "./chat.ts";
+import { loadConnection, syncInbox } from "./mailbox.ts";
+import {
+  type Action,
+  addDays,
+  type Device,
+  HELPERS,
+  type HelperId,
+  londonDate,
+  runTool,
+  TEAM,
+} from "./chat.ts";
 
 export const MESSAGE_FIELDS =
   "id, helper, author, speaker, content, actions, kind, urgent, read_at, created_at";
@@ -38,8 +47,6 @@ export type TeamRow = {
   read_at: string | null;
   created_at: string;
 };
-
-const MAX_DRAFTS = 3;
 
 function londonHour(): number {
   return Number(
@@ -160,7 +167,7 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
 
   const { data: enquiries } = await supabase
     .from("enquiries")
-    .select("id, name, created_at")
+    .select("id, name, message, created_at")
     .eq("status", "new")
     .gte("created_at", since)
     .order("created_at", { ascending: false })
@@ -168,7 +175,9 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
   const { data: mail } = connection
     ? await adminClient()
         .from("mail_messages")
-        .select("id, from_name, from_email, subject, urgency, category, client_id")
+        .select(
+          "id, from_name, from_email, subject, summary, preview, urgency, category, received_at",
+        )
         .eq("user_id", userId)
         .eq("needs_reply", true)
         .is("replied_at", null)
@@ -189,58 +198,46 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
   const newCalls = calls.filter((c) => !seen.has(`call:${c.key}`));
   if (!newEnquiries.length && !newMail.length && !newCalls.length) return;
 
+  // Compact cards: who, what, Read and Draft reply. Replies are drafted when
+  // the owner asks, so nothing is spent on email they'll ignore.
   const actions: Action[] = [];
-  const lines: string[] = [];
+  const parts: string[] = [];
   let urgent = false;
-  let drafts = 0;
-
-  if (newEnquiries.length) {
-    lines.push(
-      `${newEnquiries.length} new website enquir${newEnquiries.length === 1 ? "y" : "ies"}: ${list(newEnquiries.map((e) => e.name))}.`,
-    );
-    for (const enquiry of newEnquiries) {
-      if (drafts >= MAX_DRAFTS) break;
-      try {
-        const result = await draftEnquiryReply(supabase, apiKey, enquiry.id);
-        if (result) {
-          actions.push({ type: "enquiry_reply", draft: result.draft, contact: result.contact });
-          if (result.draft.urgency === "high") urgent = true;
-          drafts++;
-        }
-      } catch (error) {
-        console.error("Ivy couldn't draft an enquiry reply:", error);
-      }
+  if (newMail.length) {
+    parts.push(`${newMail.length} email${newMail.length === 1 ? " needs" : "s need"} a reply`);
+    if (newMail.some((m) => m.urgency === "high")) urgent = true;
+    for (const m of newMail.slice(0, 6)) {
+      actions.push({
+        type: "email",
+        emailId: m.id,
+        name: m.from_name || m.from_email,
+        email: m.from_email,
+        subject: m.subject,
+        preview: m.summary || m.preview,
+        category: m.category,
+        urgency: m.urgency,
+        received: m.received_at,
+      });
     }
   }
-  if (newMail.length) {
-    const names = newMail.map((m) => String(m.from_name || m.from_email || "someone"));
-    lines.push(
-      `${newMail.length} email${newMail.length === 1 ? "" : "s"} need${newMail.length === 1 ? "s" : ""} a reply: ${list(names)}.`,
+  if (newEnquiries.length) {
+    parts.push(
+      `${newEnquiries.length} new website enquir${newEnquiries.length === 1 ? "y" : "ies"}`,
     );
-    if (newMail.some((m) => m.urgency === "high")) urgent = true;
-    for (const message of newMail) {
-      if (drafts >= MAX_DRAFTS) break;
-      try {
-        const draft = await draftEmailReply(userId, supabase, apiKey, String(message.id));
-        actions.push({
-          type: "email_reply",
-          emailId: draft.id,
-          name: draft.from,
-          email: draft.to,
-          subject: draft.subject,
-          body: draft.body,
-          original: draft.original,
-        });
-        drafts++;
-      } catch (error) {
-        console.error("Ivy couldn't draft an email reply:", error);
-      }
+    for (const e of newEnquiries.slice(0, 4)) {
+      actions.push({
+        type: "enquiry",
+        enquiryId: e.id,
+        name: e.name,
+        preview: String(e.message ?? "")
+          .replace(/\s+/g, " ")
+          .slice(0, 200),
+        received: e.created_at,
+      });
     }
   }
   if (newCalls.length) {
-    lines.push(
-      `Missed call${newCalls.length === 1 ? "" : "s"} from ${list(newCalls.map((c) => c.who))}.`,
-    );
+    parts.push(`${newCalls.length} missed call${newCalls.length === 1 ? "" : "s"}`);
     if (newCalls.some((c) => c.isClient)) urgent = true;
     const template =
       ctx.device.textBackTemplate ||
@@ -255,11 +252,11 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
       });
     }
   }
-  const total = newEnquiries.length + newMail.length;
-  if (drafts > 0)
-    lines.push(drafts === total ? "Replies are drafted below." : `I've drafted ${drafts} below.`);
+  const sentence =
+    parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
+  const content = `${sentence[0].toUpperCase()}${sentence.slice(1)}.`;
 
-  const row = await postUpdate(userId, "ivy", lines.join("\n"), { actions, urgent });
+  const row = await postUpdate(userId, "ivy", content, { actions, urgent });
   if (row) out.push(row);
   await markAnnounced(
     userId,
@@ -359,6 +356,66 @@ async function fern(ctx: Ctx, out: TeamRow[]): Promise<void> {
   if (row) out.push(row);
 }
 
+/**
+ * A few lines in the Team room about what just came in, so the team sounds
+ * like a team: who's got what, and who it goes to next. Read already, so it
+ * never doubles the notifications.
+ */
+async function roomChatter(ctx: Ctx, posted: TeamRow[]): Promise<void> {
+  const worth = posted.filter((row) => row.helper !== "room" && row.helper !== "assistant");
+  if (!worth.length) return;
+  const news = worth
+    .map(
+      (row) =>
+        `${HELPERS[row.helper].name} just posted in their own thread: ${row.content.slice(0, 300)}`,
+    )
+    .join("\n");
+  let lines: { speaker: HelperId; text: string }[] = [];
+  try {
+    const raw = await completeJson(
+      ctx.apiKey,
+      `You write two or three short lines of a group chat between the helpers of a small UK garden business: ${TEAM.map(
+        (id) => `${HELPERS[id].name} (${HELPERS[id].role}; ${HELPERS[id].manner})`,
+      ).join(
+        ", ",
+      )}. They've just posted news in their own threads. In the Team room they mention it in a line or two, point the owner to their thread, and talk to each other by first name where it hands over ("Rowan, the allotment one wants a quote, so it's yours once David replies"). Only use facts from the news. Plain text, no markdown, no emoji. Respond with JSON only: {"lines":[{"speaker":"ivy","text":"..."}]}`,
+      news,
+      { label: "Team chatter", temperature: 0.7, maxTokens: 300 },
+    );
+    const list = Array.isArray(raw.lines) ? (raw.lines as Record<string, unknown>[]) : [];
+    lines = list
+      .map((l) => ({
+        speaker: String(l.speaker ?? "").toLowerCase() as HelperId,
+        text: String(l.text ?? "").trim(),
+      }))
+      .filter((l) => TEAM.includes(l.speaker) && l.text)
+      .slice(0, 3);
+  } catch (error) {
+    console.error("Team chatter failed:", error);
+  }
+  if (!lines.length) {
+    lines = worth.slice(0, 3).map((row) => ({
+      speaker: row.helper,
+      text: `${row.content.split("\n")[0]} It's in my thread.`,
+    }));
+  }
+  const now = Date.now();
+  await adminClient()
+    .from("team_messages")
+    .insert(
+      lines.map((line, index) => ({
+        user_id: ctx.userId,
+        helper: "room",
+        author: "helper",
+        speaker: line.speaker,
+        content: line.text.slice(0, 500),
+        kind: "update",
+        read_at: new Date().toISOString(),
+        created_at: new Date(now + index).toISOString(),
+      })),
+    );
+}
+
 /** Everything the team wants to tell the owner since the last check. */
 export async function runUpdates(ctx: Ctx): Promise<TeamRow[]> {
   const out: TeamRow[] = [];
@@ -374,6 +431,11 @@ export async function runUpdates(ctx: Ctx): Promise<TeamRow[]> {
     } catch (error) {
       console.error(`${name}'s update failed:`, error);
     }
+  }
+  try {
+    await roomChatter(ctx, out);
+  } catch (error) {
+    console.error("Room chatter failed:", error);
   }
   return out;
 }

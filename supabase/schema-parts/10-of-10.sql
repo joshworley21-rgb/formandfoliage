@@ -66,6 +66,27 @@ ALTER TABLE public.team_announced ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "service role manages team announcements" ON public.team_announced
   FOR ALL TO service_role USING (true) WITH CHECK (true);
 
+-- ---------- 20261212200000_voice_and_assistant.sql ----------
+
+-- The owner's own voice for social posts, and the general Assistant thread.
+--
+-- social_voice is free text the owner writes (or teaches Fern in chat):
+-- rules such as "no exclamation marks", "always sign off -Josh", words to
+-- avoid, and a few past posts to copy the style of. Every post Fern writes
+-- follows it ahead of her own defaults.
+--
+-- The floating Assistant button keeps its conversation in team_messages too,
+-- as the 'assistant' thread, so it follows the owner between phones.
+
+ALTER TABLE public.settings
+  ADD COLUMN IF NOT EXISTS social_voice text;
+
+ALTER TABLE public.team_messages
+  DROP CONSTRAINT IF EXISTS team_messages_helper_check;
+ALTER TABLE public.team_messages
+  ADD CONSTRAINT team_messages_helper_check
+  CHECK (helper IN ('room', 'ivy', 'rowan', 'fern', 'basil', 'sage', 'assistant'));
+
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;
 CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
   version text PRIMARY KEY,
@@ -75,5 +96,7 @@ CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
 
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261212190000', 'team_threads') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261212200000', 'voice_and_assistant') ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

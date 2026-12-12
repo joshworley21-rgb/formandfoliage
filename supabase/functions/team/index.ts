@@ -7,13 +7,14 @@
 //   waiting   unread helper messages across threads (the Today screen)
 //   check     { device } run the team's own updates; returns what is new
 //   done      { id, index } mark a card used
+//   voice     { voice? } the owner's voice and rules for posts (read, or save)
 //
 // Messages are stored per owner (service role, filtered by the caller's id).
 // Nothing here sends email, texts or posts.
 
 import { json, serveJson } from "../_shared/http.ts";
 import { adminClient, requireUser } from "../_shared/supabase.ts";
-import { clean } from "../_shared/secretary.ts";
+import { clean, loadVoice } from "../_shared/secretary.ts";
 import {
   type Action,
   type ChatTurn,
@@ -31,6 +32,7 @@ type Input = {
   device?: Device;
   id?: string;
   index?: number;
+  voice?: string;
 };
 
 const IDS = Object.keys(HELPERS) as HelperId[];
@@ -58,6 +60,10 @@ function turnOf(row: TeamRow): ChatTurn {
           return `${(a.posts as unknown[])?.length ?? 0} ${a.platform ?? ""} posts`;
         case "log_work":
           return `log ${a.hours}h at ${a.name}`;
+        case "email":
+          return `email from ${a.name ?? "someone"}: ${a.subject ?? ""}`;
+        case "enquiry":
+          return `enquiry from ${a.name ?? "someone"}`;
         default:
           return null;
       }
@@ -68,7 +74,11 @@ function turnOf(row: TeamRow): ChatTurn {
     (cards.length
       ? `\n[Cards shown: ${cards.join("; ")}${(row.actions ?? []).some((a) => a.done) ? " — some already used" : ""}]`
       : "");
-  return { role: row.author === "owner" ? "user" : "assistant", content: text };
+  const name =
+    row.helper === "room" && row.author === "helper" && row.speaker && row.speaker in HELPERS
+      ? `${HELPERS[row.speaker as HelperId].name}: `
+      : "";
+  return { role: row.author === "owner" ? "user" : "assistant", content: name + text };
 }
 
 Deno.serve(
@@ -148,9 +158,7 @@ Deno.serve(
           .limit(20);
         const history = ((earlier ?? []) as TeamRow[]).reverse().map(turnOf);
 
-        let reply: string;
-        let actions: Action[] = [];
-        let speaker: string = helper;
+        let segments: { speaker: string; text: string; actions: Action[] }[];
         try {
           const result = await runChat({
             supabase: caller.supabase,
@@ -160,27 +168,38 @@ Deno.serve(
             helper,
             history,
           });
-          reply = result.reply;
-          actions = result.actions;
-          speaker = result.speaker;
+          segments = result.segments;
         } catch (error) {
-          reply = `Sorry, I couldn't do that just now: ${error instanceof Error ? error.message : String(error)}`;
+          segments = [
+            {
+              speaker: helper === "room" ? "sage" : helper,
+              text: `Sorry, I couldn't do that just now: ${error instanceof Error ? error.message : String(error)}`,
+              actions: [],
+            },
+          ];
         }
+        const now = Date.now();
         const { data: theirs, error: replyError } = await admin
           .from("team_messages")
-          .insert({
-            user_id: userId,
-            helper,
-            author: "helper",
-            speaker,
-            content: reply,
-            actions,
-            read_at: new Date().toISOString(),
-          })
-          .select(MESSAGE_FIELDS)
-          .single();
+          .insert(
+            segments.map((segment, index) => ({
+              user_id: userId,
+              helper,
+              author: "helper",
+              speaker: segment.speaker,
+              content: segment.text,
+              actions: segment.actions,
+              read_at: new Date().toISOString(),
+              // Keep the teammates' lines in the order they spoke.
+              created_at: new Date(now + index).toISOString(),
+            })),
+          )
+          .select(MESSAGE_FIELDS);
         if (replyError) throw replyError;
-        return json({ sent: mine, reply: theirs });
+        const replies = ((theirs ?? []) as TeamRow[]).sort((x, y) =>
+          x.created_at.localeCompare(y.created_at),
+        );
+        return json({ sent: mine, reply: replies[0] ?? null, replies });
       }
 
       case "read": {
@@ -217,6 +236,18 @@ Deno.serve(
           device: input.device ?? {},
         });
         return json({ messages: posted });
+      }
+
+      case "voice": {
+        // The owner's voice and rules for posts: read it, or replace it.
+        if (typeof input.voice === "string") {
+          const { error } = await caller.supabase
+            .from("settings")
+            .update({ social_voice: input.voice.slice(0, 6_000) })
+            .eq("user_id", userId);
+          if (error) throw error;
+        }
+        return json({ voice: await loadVoice(caller.supabase, userId) });
       }
 
       case "done": {
