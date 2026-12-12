@@ -1,30 +1,31 @@
-// Secretary's Outlook inbox: everything the app's Inbox screen does with the
-// owner's mailbox, behind one signed-in endpoint.
+// Secretary's email inbox: everything the app's Inbox screen does with the
+// owner's mailbox (Hostinger, or any IMAP host), behind one signed-in endpoint.
 //
 //   status       connected? which address? auto-sort on?
-//   start        the Microsoft sign-in URL (opened in the phone's browser)
-//   disconnect   forget the tokens and Secretary's copy of the mail
+//   connect      { email, password, host?, port?, username? } check and save
+//   disconnect   forget the password and Secretary's copy of the mail
 //   settings     { autoSort }
 //   sync         fetch new Inbox mail, sort it, file it if auto-sort is on
 //   list         Secretary's copy of recent mail, newest first
 //   move         { id, category } file one email (category "other" = Inbox)
 //   sort_all     file every sorted email still in the Inbox
 //   draft_reply  { id, instruction? } an AI reply to edit
-//   save_draft   { id, body } put the reply in Outlook's Drafts folder
+//   save_draft   { id, body } put the reply in the mailbox's Drafts folder
 //   add_enquiry  { id } make it a CRM enquiry
 //   mark_read    { id }
 //
 // Nothing here sends an email.
 
 import { json, serveJson } from "../_shared/http.ts";
-import { createState } from "../_shared/oauth-state.ts";
 import { adminClient, requireUser } from "../_shared/supabase.ts";
 import { clean } from "../_shared/secretary.ts";
-import { authorizeUrl, MAIL_CATEGORIES, outlookConfigured } from "../_shared/outlook.ts";
+import { DEFAULT_HOST, DEFAULT_PORT } from "../_shared/imap.ts";
 import {
   addAsEnquiry,
+  connectMailbox,
   draftEmailReply,
   loadConnection,
+  MAIL_CATEGORIES,
   MESSAGE_FIELDS,
   moveToCategory,
   saveReplyDraft,
@@ -40,6 +41,11 @@ type Input = {
   instruction?: string;
   autoSort?: boolean;
   limit?: number;
+  email?: string;
+  password?: string;
+  host?: string;
+  port?: number;
+  username?: string;
 };
 
 function needKey(): string {
@@ -60,9 +66,11 @@ Deno.serve(
       case "status": {
         const connection = await loadConnection(caller.userId);
         return json({
-          configured: outlookConfigured(),
+          configured: true,
           connected: Boolean(connection),
           email: connection?.email ?? null,
+          host: connection?.imap_host ?? DEFAULT_HOST,
+          port: connection?.imap_port ?? DEFAULT_PORT,
           autoSort: connection?.auto_sort ?? false,
           lastSyncedAt: connection?.last_synced_at ?? null,
           lastSyncError: connection?.last_sync_error ?? null,
@@ -70,14 +78,15 @@ Deno.serve(
         });
       }
 
-      case "start": {
-        if (!outlookConfigured()) {
-          throw new Error(
-            "Outlook isn't set up on the server yet. Add OUTLOOK_CLIENT_ID and OUTLOOK_CLIENT_SECRET to the Edge Function secrets.",
-          );
-        }
-        const state = await createState(caller.userId, Deno.env.get("OUTLOOK_CLIENT_SECRET") ?? "");
-        return json({ url: authorizeUrl(state) });
+      case "connect": {
+        const result = await connectMailbox(caller.userId, {
+          email: input.email ?? "",
+          password: input.password ?? "",
+          host: input.host,
+          port: input.port,
+          username: input.username,
+        });
+        return json({ ok: true, ...result });
       }
 
       case "disconnect": {

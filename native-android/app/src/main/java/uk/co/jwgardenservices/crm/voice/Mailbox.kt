@@ -58,6 +58,8 @@ data class MailStatus(
     val configured: Boolean = false,
     val connected: Boolean = false,
     val email: String? = null,
+    val host: String = "imap.hostinger.com",
+    val port: Int = 993,
     val autoSort: Boolean = false,
     val lastSyncedAt: String? = null,
     val lastSyncError: String? = null,
@@ -87,9 +89,9 @@ val MAIL_FOLDER_LABELS = linkedMapOf(
 )
 
 /**
- * The phone's side of Secretary's Outlook inbox. Every call goes to the
- * `outlook` Edge Function, which holds the Microsoft tokens; the phone never
- * sees one. Messages are kept here for the screen and the chat to share.
+ * The phone's side of Secretary's email inbox (Hostinger, over IMAP). Every
+ * call goes to the `mailbox` Edge Function, which holds the encrypted mailbox
+ * password; the phone never keeps it. Messages are kept here for the screen and the chat to share.
  */
 object Mailbox {
 
@@ -117,9 +119,6 @@ object Mailbox {
     private data class ListResponse(val messages: List<MailMessage> = emptyList())
 
     @Serializable
-    private data class UrlResponse(val url: String? = null)
-
-    @Serializable
     private data class SyncResponse(val fetched: Int = 0, val added: Int = 0, val moved: Int = 0)
 
     @Serializable
@@ -143,7 +142,7 @@ object Mailbox {
                 extra.forEach { (key, value) -> put(key, value) }
             }
             val request = Request.Builder()
-                .url("${AppConfig.supabaseUrl}/functions/v1/outlook")
+                .url("${AppConfig.supabaseUrl}/functions/v1/mailbox")
                 .header("Authorization", "Bearer $token")
                 .header("apikey", AppConfig.supabaseKey)
                 .post(payload.toString().toRequestBody(JSON))
@@ -177,9 +176,19 @@ object Mailbox {
         call("status", args(), MailStatus.serializer()).also { _status.value = it }
     }
 
-    /** The Microsoft sign-in page to open in the browser. */
-    suspend fun connectUrl(): Result<String> = runCatching {
-        call("start", args(), UrlResponse.serializer()).url ?: error("No sign-in link came back.")
+    /**
+     * Check the mailbox details against the mail server and save them. The
+     * password goes to the server once, over HTTPS, and is stored encrypted
+     * there; the phone does not keep it.
+     */
+    suspend fun connect(email: String, password: String, host: String, port: Int): Result<Unit> = runCatching {
+        call(
+            "connect",
+            args("email" to email.trim(), "password" to password, "host" to host.trim(), "port" to port),
+            JsonObject.serializer(),
+        )
+        refreshStatus()
+        Unit
     }
 
     suspend fun disconnect(): Result<Unit> = runCatching {
@@ -199,7 +208,7 @@ object Mailbox {
         call("list", args("limit" to 120), ListResponse.serializer()).messages.also { _messages.value = it }
     }
 
-    /** Fetch new mail from Outlook, then reload the list. */
+    /** Fetch new mail from the mailbox, then reload the list. */
     suspend fun sync(): Result<String> = runCatching {
         _syncing.value = true
         try {
@@ -236,7 +245,7 @@ object Mailbox {
         call("draft_reply", args("id" to id, "instruction" to instruction.ifBlank { null }), MailReplyDraft.serializer())
     }
 
-    /** Save to Outlook's Drafts; returns the draft's Outlook link when there is one. */
+    /** Save to the mailbox's Drafts folder, where Outlook shows it ready to send. */
     suspend fun saveDraft(id: String, body: String): Result<String?> = runCatching {
         val saved = call("save_draft", args("id" to id, "body" to body), DraftSaved.serializer())
         _messages.update { list ->
