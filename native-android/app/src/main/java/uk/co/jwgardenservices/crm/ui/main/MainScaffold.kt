@@ -67,7 +67,14 @@ import uk.co.jwgardenservices.crm.ui.settings.SettingsScreen
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
 import uk.co.jwgardenservices.crm.ui.visits.VisitsScreen
+import uk.co.jwgardenservices.crm.ui.voice.LocalOpenSecretary
+import uk.co.jwgardenservices.crm.ui.voice.SecretaryBubble
+import uk.co.jwgardenservices.crm.ui.voice.SecretaryMode
+import uk.co.jwgardenservices.crm.ui.voice.SecretarySheet
 import uk.co.jwgardenservices.crm.ui.voice.SecretaryScreen
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import uk.co.jwgardenservices.crm.ui.voice.AssistantSettingsScreen
 import uk.co.jwgardenservices.crm.ui.common.AppBottomBar
 import uk.co.jwgardenservices.crm.ui.common.BottomBarEntry
@@ -98,13 +105,21 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     var moreOpen by remember { mutableStateOf(false) }
+    // Secretary floats over every owner screen and opens as a pop-up, so the
+    // voice assistant, inbox, chase list and social desk are one tap away.
+    var secretaryOpen by remember { mutableStateOf(false) }
+    var secretaryMode by remember { mutableStateOf(SecretaryMode.Talk) }
+    val openSecretary: (SecretaryMode) -> Unit = { mode ->
+        secretaryMode = mode
+        secretaryOpen = true
+    }
     val sheetState = rememberModalBottomSheetState()
     val barItems = if (isStaff) {
         listOf(AppDestination.Schedule, AppDestination.Clients)
     } else {
         AppDestination.primaryItems
     }
-    // Secretary is a tab inside Business, so More does not repeat it.
+    // Secretary is the floating button, so More does not repeat it.
     val moreItems = if (isStaff) {
         emptyList()
     } else {
@@ -121,6 +136,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
         }
     }
 
+    CompositionLocalProvider(LocalOpenSecretary provides openSecretary) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         // The forest header draws behind the status bar; the content itself
@@ -175,6 +191,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                     offline = crmState.offline,
                 )
             }
+            Box(modifier = Modifier.weight(1f)) {
             NavHost(
                 navController = navController,
                 startDestination = if (isStaff) {
@@ -182,7 +199,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                 } else {
                     AppDestination.Dashboard.route
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 composable(AppDestination.Schedule.route) {
                     ScheduleScreen(viewModel = crmViewModel, isStaff = isStaff)
@@ -197,7 +214,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                             viewModel = crmViewModel,
                             onOpenSchedule = { navigate(AppDestination.Schedule) },
                             onOpenInvoices = { navigate(AppDestination.Invoices) },
-                            onOpenSecretary = { navigate(AppDestination.Secretary) },
+                            onOpenSecretary = { openSecretary(SecretaryMode.Talk) },
                         )
                     }
                     composable(AppDestination.Business.route) {
@@ -240,7 +257,26 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                     }
                 }
             }
+            if (!isStaff && !secretaryOpen && currentRoute != AppDestination.Secretary.route) {
+                SecretaryBubble(
+                    badge = crmState.enquiries.count { it.status == "new" },
+                    onClick = { openSecretary(SecretaryMode.Talk) },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = JwTokens.screenPadding, bottom = JwTokens.screenPadding),
+                )
+            }
+            }
         }
+    }
+    }
+
+    if (secretaryOpen) {
+        SecretarySheet(
+            viewModel = crmViewModel,
+            initialMode = secretaryMode,
+            onDismiss = { secretaryOpen = false },
+        )
     }
 
     if (moreOpen) {

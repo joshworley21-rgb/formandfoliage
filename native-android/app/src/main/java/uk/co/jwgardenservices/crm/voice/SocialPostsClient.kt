@@ -93,16 +93,28 @@ object SocialPostsClient {
     private val JSON = "application/json; charset=utf-8".toMediaType()
 }
 
-/** The last batch per platform, kept for the session so tab switches are free. */
+/** The last batch per platform, saved by [SecretaryStore] so it outlives the app. */
 object SocialDrafts {
     private val _posts = MutableStateFlow<Map<SocialPlatform, List<SocialPost>>>(emptyMap())
     val posts: StateFlow<Map<SocialPlatform, List<SocialPost>>> = _posts.asStateFlow()
 
-    fun put(platform: SocialPlatform, posts: List<SocialPost>) = _posts.update { it + (platform to posts) }
+    fun put(platform: SocialPlatform, posts: List<SocialPost>) {
+        _posts.update { it + (platform to posts) }
+        SecretaryStore.saveSocialBatch(platform, posts)
+    }
 
-    fun edit(platform: SocialPlatform, index: Int, caption: String) = _posts.update { current ->
-        val list = current[platform] ?: return@update current
-        if (index !in list.indices) return@update current
-        current + (platform to list.toMutableList().also { it[index] = it[index].copy(caption = caption) })
+    internal fun clear() {
+        _posts.value = emptyMap()
+    }
+
+    internal fun restore(platform: SocialPlatform, posts: List<SocialPost>) =
+        _posts.update { it + (platform to posts) }
+
+    fun edit(platform: SocialPlatform, index: Int, caption: String) {
+        val list = _posts.value[platform] ?: return
+        if (index !in list.indices) return
+        val edited = list.toMutableList().also { it[index] = it[index].copy(caption = caption) }
+        _posts.update { it + (platform to edited) }
+        SecretaryStore.saveSocialBatch(platform, edited, debounce = true)
     }
 }

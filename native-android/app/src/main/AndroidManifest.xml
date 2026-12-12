@@ -12,6 +12,8 @@
     <!-- Only read to stand the assistant down when a real GSM call arrives;
          the defence degrades silently when this has not been granted. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- Secretary: missed-call text-backs. Asked for only when the owner turns them on. -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Read bonded Bluetooth device classes so a car kit is not chosen over
          earbuds; degrades to product-name matching when not granted. -->
@@ -95,6 +97,14 @@
         <!-- Double-press the headset stem or the van's hands-free button to
              start a call. Stands down while a call is up, where the
              AssistantService MediaSession owns the button. -->
+        <receiver
+            android:name=".voice.MissedCallReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PHONE_STATE" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".voice.CallButtonReceiver"
             android:exported="true">

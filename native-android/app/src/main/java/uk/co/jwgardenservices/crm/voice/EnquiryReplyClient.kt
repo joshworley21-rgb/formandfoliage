@@ -91,18 +91,31 @@ object EnquiryReplyClient {
 }
 
 /**
- * Drafts already made this session, so switching tabs or closing the dialog
- * does not spend another request. Kept in memory only: a draft is cheap to
- * remake and the enquiry itself stays the record.
+ * Drafts Secretary has made. Held in memory for the screen and saved to
+ * `secretary_drafts` by [SecretaryStore], so a sort or a half-edited reply
+ * survives closing the app without spending another request.
  */
 object InboxDrafts {
     private val _drafts = MutableStateFlow<Map<String, EnquiryDraft>>(emptyMap())
     val drafts: StateFlow<Map<String, EnquiryDraft>> = _drafts.asStateFlow()
 
-    fun put(draft: EnquiryDraft) = _drafts.update { it + (draft.enquiryId to draft) }
+    /** A fresh draft from the server: shown now and saved for next time. */
+    fun put(draft: EnquiryDraft) {
+        _drafts.update { it + (draft.enquiryId to draft) }
+        SecretaryStore.saveEnquiryDraft(draft)
+    }
 
-    fun edit(enquiryId: String, subject: String, body: String) = _drafts.update { current ->
-        val existing = current[enquiryId] ?: return@update current
-        current + (enquiryId to existing.copy(subject = subject, body = body))
+    /** Loaded from the database: shown, not saved again. */
+    internal fun clear() {
+        _drafts.value = emptyMap()
+    }
+
+    internal fun restore(draft: EnquiryDraft) = _drafts.update { it + (draft.enquiryId to draft) }
+
+    fun edit(enquiryId: String, subject: String, body: String) {
+        val existing = _drafts.value[enquiryId] ?: return
+        val edited = existing.copy(subject = subject, body = body)
+        _drafts.update { it + (enquiryId to edited) }
+        SecretaryStore.saveEnquiryDraft(edited, debounce = true)
     }
 }

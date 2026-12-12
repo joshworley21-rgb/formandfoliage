@@ -102,7 +102,8 @@ import uk.co.jwgardenservices.crm.ui.common.LoadingState
 import uk.co.jwgardenservices.crm.ui.common.SectionCard
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
-import uk.co.jwgardenservices.crm.ui.voice.SecretaryScreen
+import uk.co.jwgardenservices.crm.ui.voice.LocalOpenSecretary
+import uk.co.jwgardenservices.crm.ui.voice.SecretaryMode
 import androidx.compose.ui.draw.clip
 import uk.co.jwgardenservices.crm.ui.common.CompactScreenHeader
 import uk.co.jwgardenservices.crm.ui.common.FilterPill
@@ -119,7 +120,6 @@ private enum class BusinessTab(val label: String, val subtitle: String) {
     Overview("Overview", "Costs, profit and the next useful move."),
     Costs("Costs", "Vehicles, fuel, insurance, tools."),
     Coach("Coach", "What needs attention, what is an opportunity."),
-    Secretary("Secretary", "The voice assistant for the business."),
 }
 
 /** Forest, slate and sage: the three tones in the reference donut. */
@@ -158,9 +158,9 @@ private fun CostFrequency.suffix(): String = when (this) {
 /**
  * The old Assistant tab, reworked into the business's money page.
  *
- * Four views: what the month looks like (Overview), what it costs to run
- * (Costs), what deserves attention next (Coach), and the voice assistant
- * itself, now called Secretary.
+ * Three views: what the month looks like (Overview), what it costs to run
+ * (Costs) and what deserves attention next (Coach). Secretary, the voice
+ * assistant, is the floating button over every screen.
  */
 @Composable
 fun BusinessRunningScreen(
@@ -172,6 +172,7 @@ fun BusinessRunningScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(BusinessTab.Overview) }
+    val openSecretary = LocalOpenSecretary.current
     var editing by remember { mutableStateOf<RunningCost?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<RunningCost?>(null) }
@@ -245,7 +246,7 @@ fun BusinessRunningScreen(
                         HeaderIconAction(
                             icon = Icons.Outlined.Mic,
                             contentDescription = "Call Secretary",
-                            onClick = { tab = BusinessTab.Secretary },
+                            onClick = { openSecretary(SecretaryMode.Talk) },
                         )
                         HeaderIconAction(
                             icon = Icons.Outlined.Refresh,
@@ -265,7 +266,6 @@ fun BusinessRunningScreen(
                         contentDescription = "Refresh",
                         onClick = viewModel::refresh,
                     )
-                    BusinessTab.Secretary -> Unit
                 }
             },
         )
@@ -348,16 +348,6 @@ fun BusinessRunningScreen(
                 onAction = ::handleAction,
                 modifier = Modifier.weight(1f),
             )
-            // The call sheet owns the rest of the screen. It binds the voice
-            // service only while this tab is on screen, and releases the mic
-            // when the owner switches back to the figures.
-            BusinessTab.Secretary -> Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                SecretaryScreen(viewModel = viewModel)
-            }
         }
     }
 
