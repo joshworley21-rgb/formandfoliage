@@ -49,6 +49,20 @@ verify_jwt = true
 [functions.business-profile]
 verify_jwt = true
 
+# Secretary's inbox: sorts one enquiry and drafts a reply. Signed in only: it
+# spends tokens, and reads the enquiry through the caller's own RLS.
+[functions.enquiry-reply]
+verify_jwt = true
+
+# Secretary's social desk: writes posts from recent visit notes. Signed in only.
+[functions.social-posts]
+verify_jwt = true
+
+# Secretary chat (the floating button): tool-calling over the owner's data
+# through their own RLS. Signed in only.
+[functions.secretary-chat]
+verify_jwt = true
+
 # Public: the customer-facing enquiry form posts here from any website, so there
 # is no JWT to verify. Protected by the owner's enquiry_key and a honeypot field.
 [functions.public-enquiry]

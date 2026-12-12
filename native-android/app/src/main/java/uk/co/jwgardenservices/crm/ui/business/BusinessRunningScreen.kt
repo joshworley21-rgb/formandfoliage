@@ -159,9 +159,8 @@ private fun CostFrequency.suffix(): String = when (this) {
 /**
  * The old Assistant tab, reworked into the business's money page.
  *
- * Four views: what the month looks like (Overview), what it costs to run
- * (Costs), what deserves attention next (Coach), and the voice assistant
- * itself, now called Secretary.
+ * What the month looks like (Overview), what it costs to run (Costs), what
+ * deserves attention next (Coach) and the price list. Secretary has its own tab.
  */
 @Composable
 fun BusinessRunningScreen(

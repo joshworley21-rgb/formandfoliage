@@ -21,6 +21,9 @@ the phone talks to Supabase directly, and nothing needs a web server.
 | `voice-route`        | new — the voice assistant's cloud fallback                       | signed-in user                                            |
 | `voice-speak`        | new — natural online voice (text in, MP3 out)                    | signed-in user                                            |
 | `business-profile`   | new — reads the business website and distils Secretary's profile | signed-in user                                            |
+| `enquiry-reply`      | new — Secretary's inbox: sorts an enquiry and drafts a reply     | signed-in user                                            |
+| `social-posts`       | new — Secretary's social desk: posts from recent jobs            | signed-in user                                            |
+| `secretary-chat`     | new — the Secretary chat button, linked to all of the above      | signed-in user                                            |
 
 `public-quote` is how the customer's accept page reaches a quote: the `quotes`
 table has no anon policy, so this function is the only way in and it returns
@@ -38,6 +41,27 @@ when the owner taps "Learn from website" in Settings, fetches a handful of
 public pages from the address they entered, and returns a compact profile.
 There is no background crawl. Deploy it with
 `supabase functions deploy business-profile`.
+
+`enquiry-reply` is the fourth. It runs only when the owner taps "Draft reply"
+in Secretary → Inbox. It reads that one enquiry through the caller's RLS and the
+business profile from settings, and returns a sort (job type, urgency, spam) and
+a draft email. It never sends anything: the phone opens the draft in the
+owner's mail app. Deploy with `supabase functions deploy enquiry-reply`.
+
+`social-posts` is the fifth. It runs when the owner taps "Write posts" in
+Secretary → Social, reads the last three weeks of visit descriptions (dates,
+hours and what was done only: no client names, addresses or money) plus the
+business profile, and returns a few captions with hashtags and a photo idea. It
+posts nothing: the phone hands the caption and a photo to the share sheet.
+Deploy with `supabase functions deploy social-posts`.
+
+`secretary-chat` is the chat behind the floating button. It answers with
+OpenAI tool calls that read enquiries, quotes, invoices, the rota and clients
+through the caller's RLS, and drafts with the same code as `enquiry-reply`,
+`social-posts` and the Chase list (`_shared/secretary.ts`). Missed calls come
+from the phone in the request, since only the phone has the call log. Drafts
+are returned as action cards; the phone files them into Inbox, Chase and
+Social. Nothing is sent or changed by the function.
 
 `create-invoice` has to run here rather than on the phone because
 `next_invoice_number()` is granted to `service_role` only — invoice numbers must

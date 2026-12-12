@@ -59,6 +59,7 @@ class AuthRepository(
 
     suspend fun signOut() {
         client.auth.signOut()
+        uk.co.jwgardenservices.crm.voice.SecretaryStore.reset()
     }
 
     /** Finish a password reset or email-confirmation link handed back to the app. */
