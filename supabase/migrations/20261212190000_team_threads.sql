@@ -1,0 +1,54 @@
+-- The Team tab: a chat thread per helper (Ivy, Rowan, Fern, Basil, Sage) and
+-- a Team room, kept on the server so they follow the owner between devices.
+--
+-- Helpers post on their own too ("updates"): new email that needs a reply,
+-- quotes gone quiet, money overdue, tomorrow's round. dedupe_key stops the same
+-- update being posted twice; team_announced remembers which enquiries, emails
+-- and missed calls have already been mentioned.
+--
+-- actions holds the cards under a message (drafts to send, work to log) and
+-- whether each has been used. Nothing in either table sends anything.
+
+CREATE TABLE IF NOT EXISTS public.team_messages (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL DEFAULT auth.uid(),
+  helper text NOT NULL CHECK (helper IN ('room', 'ivy', 'rowan', 'fern', 'basil', 'sage')),
+  author text NOT NULL CHECK (author IN ('owner', 'helper')),
+  -- In the Team room, which helper answered.
+  speaker text,
+  content text NOT NULL DEFAULT '',
+  actions jsonb NOT NULL DEFAULT '[]'::jsonb,
+  kind text NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'update')),
+  urgent boolean NOT NULL DEFAULT false,
+  dedupe_key text,
+  read_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS team_messages_thread_idx
+  ON public.team_messages(user_id, helper, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS team_messages_dedupe_idx
+  ON public.team_messages(user_id, dedupe_key)
+  WHERE dedupe_key IS NOT NULL;
+
+GRANT SELECT, UPDATE ON public.team_messages TO authenticated;
+GRANT ALL ON public.team_messages TO service_role;
+ALTER TABLE public.team_messages ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "owner reads team messages" ON public.team_messages
+  FOR SELECT TO authenticated USING (user_id = auth.uid());
+CREATE POLICY "owner updates team messages" ON public.team_messages
+  FOR UPDATE TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
+CREATE POLICY "service role manages team messages" ON public.team_messages
+  FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+CREATE TABLE IF NOT EXISTS public.team_announced (
+  user_id uuid NOT NULL,
+  ref text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, ref)
+);
+
+GRANT ALL ON public.team_announced TO service_role;
+ALTER TABLE public.team_announced ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "service role manages team announcements" ON public.team_announced
+  FOR ALL TO service_role USING (true) WITH CHECK (true);

@@ -68,6 +68,11 @@ verify_jwt = true
 [functions.mailbox]
 verify_jwt = true
 
+# The Team tab: helper threads, the Team room and the team's own updates.
+# Signed in only.
+[functions.team]
+verify_jwt = true
+
 # Public: the customer-facing enquiry form posts here from any website, so there
 # is no JWT to verify. Protected by the owner's enquiry_key and a honeypot field.
 [functions.public-enquiry]
