@@ -136,7 +136,13 @@ export type EnquiryDraft = {
   body: string;
 };
 
-export type EnquiryContact = { name: string; email: string | null; phone: string | null };
+export type EnquiryContact = {
+  name: string;
+  email: string | null;
+  phone: string | null;
+  /** What they wrote, so a reply card can show it above the draft. */
+  message: string;
+};
 
 /** Sort one enquiry and draft the reply. Returns null when RLS hides it. */
 export async function draftEnquiryReply(
@@ -188,7 +194,12 @@ export async function draftEnquiryReply(
       subject: clean(raw.subject, 120) || "Re: your enquiry",
       body: clean(raw.body, 4_000) || `Hi ${name},\n\n`,
     },
-    contact: { name, email: enquiry.email ?? null, phone: enquiry.phone ?? null },
+    contact: {
+      name,
+      email: enquiry.email ?? null,
+      phone: enquiry.phone ?? null,
+      message: String(enquiry.message ?? "").slice(0, 4_000),
+    },
   };
 }
 

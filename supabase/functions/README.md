@@ -24,6 +24,8 @@ the phone talks to Supabase directly, and nothing needs a web server.
 | `enquiry-reply`      | new — Secretary's inbox: sorts an enquiry and drafts a reply     | signed-in user                                            |
 | `social-posts`       | new — Secretary's social desk: posts from recent jobs            | signed-in user                                            |
 | `secretary-chat`     | new — the Secretary chat button, linked to all of the above      | signed-in user                                            |
+| `outlook`            | new — Outlook inbox: sync, sort into folders, reply drafts       | signed-in user                                            |
+| `outlook-callback`   | new — where Microsoft returns the browser after sign-in          | anyone (a browser mid-OAuth)                              |
 
 `public-quote` is how the customer's accept page reaches a quote: the `quotes`
 table has no anon policy, so this function is the only way in and it returns
@@ -231,3 +233,26 @@ curl -X POST https://<project-ref>.supabase.co/functions/v1/monzo-connect \
 ```
 
 Logs for every function are in the dashboard under Edge Functions → Logs.
+
+## Outlook
+
+`outlook` and `outlook-callback` connect Secretary to the owner's Outlook or
+Microsoft 365 mailbox through Microsoft Graph (`Mail.ReadWrite`, `User.Read`,
+`offline_access`). Secretary reads new Inbox mail, sorts it (Enquiries,
+Customers, Suppliers, Invoices & receipts, Admin, Newsletters, Junk), files it
+into folders under the Inbox when asked (or automatically with auto-sort on),
+and saves reply drafts into Outlook's Drafts folder. It never sends email.
+
+Setup, once:
+
+1. In the Azure portal (portal.azure.com → App registrations → New
+   registration), name it "Form & Foliage Secretary" and choose **Accounts in
+   any organizational directory and personal Microsoft accounts**.
+2. Redirect URI: **Web**, `https://<project-ref>.supabase.co/functions/v1/outlook-callback`.
+3. Certificates & secrets → New client secret; copy the value.
+4. API permissions → Microsoft Graph → Delegated: `Mail.ReadWrite`,
+   `User.Read`, `offline_access`.
+5. `supabase secrets set OUTLOOK_CLIENT_ID=<Application (client) ID> OUTLOOK_CLIENT_SECRET=<secret value>`.
+
+Tokens live in `mail_connections` (service role only). Secretary's copy of the
+mail is in `mail_messages` (owner can read); disconnecting deletes both.
