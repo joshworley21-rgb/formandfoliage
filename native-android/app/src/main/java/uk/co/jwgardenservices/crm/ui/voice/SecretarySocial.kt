@@ -230,7 +230,7 @@ private fun PostCard(
  * through our FileProvider, copy the caption (Instagram ignores shared text),
  * then open the share sheet with both.
  */
-private suspend fun shareWithPhoto(context: Context, source: Uri, text: String) {
+internal suspend fun shareWithPhoto(context: Context, source: Uri, text: String) {
     val shared = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(context.cacheDir, "social").apply { mkdirs() }

@@ -105,6 +105,7 @@ fun SecretaryChase(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
     var nudging by remember { mutableStateOf<Quote?>(null) }
     var editingTemplate by remember { mutableStateOf(false) }
     var notifyCalls by remember { mutableStateOf(MissedCalls.notifyEnabled(context)) }
+    val links = LocalSecretaryLinks.current
 
     val businessName = state.settings?.businessName
     LaunchedEffect(businessName) {
@@ -209,6 +210,7 @@ fun SecretaryChase(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
                 quote = quote,
                 followup = followups[quote.id],
                 onNudge = { nudging = quote },
+                onOpenQuotes = { links.open("quotes") },
                 onLater = { SecretaryStore.recordQuoteFollowup(quote.id, "snoozed") },
             )
         }
@@ -297,6 +299,7 @@ private fun QuoteCard(
     quote: Quote,
     followup: QuoteFollowup?,
     onNudge: () -> Unit,
+    onOpenQuotes: () -> Unit,
     onLater: () -> Unit,
 ) {
     JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
@@ -319,6 +322,7 @@ private fun QuoteCard(
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = onNudge) { Text("Nudge") }
+            TextButton(onClick = onOpenQuotes) { Text("Open quotes") }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onLater) { Text("Not now") }
         }

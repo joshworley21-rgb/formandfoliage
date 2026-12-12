@@ -1067,7 +1067,7 @@ ALTER TABLE public.settings
 
 -- What Secretary has prepared, kept between app launches.
 --
--- Secretary's inbox, social desk, quote follow-ups and missed-call list all
+-- Secretary's chat, inbox, social desk, quote follow-ups and missed-call list all
 -- produce small pieces of work for the owner to look over: a sorted enquiry
 -- with a drafted reply, a batch of posts, a note that a quote was nudged, a
 -- missed call dealt with. Until now these lived only in memory, so closing the
@@ -1080,7 +1080,7 @@ ALTER TABLE public.settings
 CREATE TABLE IF NOT EXISTS public.secretary_drafts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL DEFAULT auth.uid(),
-  kind text NOT NULL CHECK (kind IN ('enquiry_reply', 'social_batch', 'quote_followup', 'missed_call')),
+  kind text NOT NULL CHECK (kind IN ('enquiry_reply', 'social_batch', 'quote_followup', 'missed_call', 'chat')),
   ref_id text NOT NULL,
   payload jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now(),

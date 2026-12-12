@@ -89,6 +89,7 @@ fun SecretaryInbox(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
     var working by remember { mutableStateOf<Set<String>>(emptySet()) }
     var sortingAll by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<Enquiry?>(null) }
+    val links = LocalSecretaryLinks.current
 
     val openEnquiries = remember(state.enquiries, drafts) {
         state.enquiries
@@ -198,6 +199,11 @@ fun SecretaryInbox(viewModel: CrmViewModel, modifier: Modifier = Modifier) {
             busy = enquiry.id in working,
             onRewrite = { tone -> scope.launch { fetch(enquiry, tone) } },
             onEdit = { subject, body -> InboxDrafts.edit(enquiry.id, subject, body) },
+            onMakeQuote = {
+                open = null
+                viewModel.startQuoteFromEnquiry(enquiry)
+                links.open("quotes")
+            },
             onSent = { markContacted ->
                 open = null
                 if (markContacted && enquiry.status == "new") {
@@ -289,6 +295,7 @@ private fun ReplyDialog(
     busy: Boolean,
     onRewrite: (ReplyTone) -> Unit,
     onEdit: (String, String) -> Unit,
+    onMakeQuote: () -> Unit,
     onSent: (markContacted: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -390,6 +397,7 @@ private fun ReplyDialog(
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { copy(context, body) }) { Text("Copy") }
+                TextButton(onClick = onMakeQuote) { Text("Make a quote") }
                 TextButton(onClick = onDismiss) { Text("Close") }
             }
         }

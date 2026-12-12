@@ -102,8 +102,7 @@ import uk.co.jwgardenservices.crm.ui.common.LoadingState
 import uk.co.jwgardenservices.crm.ui.common.SectionCard
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
-import uk.co.jwgardenservices.crm.ui.voice.LocalOpenSecretary
-import uk.co.jwgardenservices.crm.ui.voice.SecretaryMode
+import uk.co.jwgardenservices.crm.ui.voice.LocalSecretaryLinks
 import androidx.compose.ui.draw.clip
 import uk.co.jwgardenservices.crm.ui.common.CompactScreenHeader
 import uk.co.jwgardenservices.crm.ui.common.FilterPill
@@ -159,8 +158,8 @@ private fun CostFrequency.suffix(): String = when (this) {
  * The old Assistant tab, reworked into the business's money page.
  *
  * Three views: what the month looks like (Overview), what it costs to run
- * (Costs) and what deserves attention next (Coach). Secretary, the voice
- * assistant, is the floating button over every screen.
+ * (Costs) and what deserves attention next (Coach). Secretary has its own
+ * page (More → Secretary); the microphone here opens it.
  */
 @Composable
 fun BusinessRunningScreen(
@@ -172,7 +171,7 @@ fun BusinessRunningScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(BusinessTab.Overview) }
-    val openSecretary = LocalOpenSecretary.current
+    val secretaryLinks = LocalSecretaryLinks.current
     var editing by remember { mutableStateOf<RunningCost?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<RunningCost?>(null) }
@@ -246,7 +245,7 @@ fun BusinessRunningScreen(
                         HeaderIconAction(
                             icon = Icons.Outlined.Mic,
                             contentDescription = "Call Secretary",
-                            onClick = { openSecretary(SecretaryMode.Talk) },
+                            onClick = { secretaryLinks.open("talk") },
                         )
                         HeaderIconAction(
                             icon = Icons.Outlined.Refresh,

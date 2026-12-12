@@ -19,6 +19,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
 import uk.co.jwgardenservices.crm.ui.CrmViewModel
 import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
@@ -28,13 +29,32 @@ import uk.co.jwgardenservices.crm.voice.SecretaryStore
 enum class SecretaryMode { Talk, Inbox, Chase, Social }
 
 /**
- * Opens the Secretary pop-up from anywhere in the app (the floating button,
- * the Home and Business microphones). Provided by the main scaffold.
+ * Where Secretary can send the owner: a Secretary view ("talk", "inbox",
+ * "chase", "social") or an app screen ("quotes", "invoices", "schedule",
+ * "clients", "enquiries"). Provided by the main scaffold, used by the chat
+ * cards, the Home and Business microphones, and the links between views.
  */
-val LocalOpenSecretary = staticCompositionLocalOf<(SecretaryMode) -> Unit> { {} }
+fun interface SecretaryLinks {
+    fun open(screen: String)
+}
+
+val LocalSecretaryLinks = staticCompositionLocalOf { SecretaryLinks { } }
+
+/** A view asked for from elsewhere (the chat, a microphone), picked up on arrival. */
+object SecretaryNav {
+    val requested = MutableStateFlow<SecretaryMode?>(null)
+
+    fun modeFor(screen: String): SecretaryMode? = when (screen) {
+        "talk" -> SecretaryMode.Talk
+        "inbox" -> SecretaryMode.Inbox
+        "chase" -> SecretaryMode.Chase
+        "social" -> SecretaryMode.Social
+        else -> null
+    }
+}
 
 /**
- * Secretary: talk to the voice assistant, the inbox where new enquiries are
+ * The Secretary page: talk to the voice assistant, the inbox where new enquiries are
  * sorted and replies drafted, the chase list (quiet quotes and missed calls),
  * and the social desk that writes posts from recent jobs. The call sheet only
  * binds the voice service while Talk is showing, so other views free the mic.
@@ -49,6 +69,13 @@ fun SecretaryScreen(
     val followups by SecretaryStore.quoteFollowups.collectAsStateWithLifecycle()
     val handledCalls by SecretaryStore.missedCalls.collectAsStateWithLifecycle()
     var mode by rememberSaveable(initialMode) { mutableStateOf(initialMode) }
+    val requested by SecretaryNav.requested.collectAsStateWithLifecycle()
+    LaunchedEffect(requested) {
+        requested?.let {
+            mode = it
+            SecretaryNav.requested.value = null
+        }
+    }
     var callsSeen by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) { SecretaryStore.load() }

@@ -67,10 +67,11 @@ import uk.co.jwgardenservices.crm.ui.settings.SettingsScreen
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
 import uk.co.jwgardenservices.crm.ui.visits.VisitsScreen
-import uk.co.jwgardenservices.crm.ui.voice.LocalOpenSecretary
-import uk.co.jwgardenservices.crm.ui.voice.SecretaryBubble
-import uk.co.jwgardenservices.crm.ui.voice.SecretaryMode
-import uk.co.jwgardenservices.crm.ui.voice.SecretarySheet
+import uk.co.jwgardenservices.crm.ui.voice.LocalSecretaryLinks
+import uk.co.jwgardenservices.crm.ui.voice.SecretaryChatBubble
+import uk.co.jwgardenservices.crm.ui.voice.SecretaryChatSheet
+import uk.co.jwgardenservices.crm.ui.voice.SecretaryLinks
+import uk.co.jwgardenservices.crm.ui.voice.SecretaryNav
 import uk.co.jwgardenservices.crm.ui.voice.SecretaryScreen
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
@@ -105,26 +106,16 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     var moreOpen by remember { mutableStateOf(false) }
-    // Secretary floats over every owner screen and opens as a pop-up, so the
-    // voice assistant, inbox, chase list and social desk are one tap away.
-    var secretaryOpen by remember { mutableStateOf(false) }
-    var secretaryMode by remember { mutableStateOf(SecretaryMode.Talk) }
-    val openSecretary: (SecretaryMode) -> Unit = { mode ->
-        secretaryMode = mode
-        secretaryOpen = true
-    }
+    // The Secretary chat floats over every owner screen. The Secretary page
+    // (Talk, Inbox, Chase, Social) lives in More.
+    var chatOpen by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState()
     val barItems = if (isStaff) {
         listOf(AppDestination.Schedule, AppDestination.Clients)
     } else {
         AppDestination.primaryItems
     }
-    // Secretary is the floating button, so More does not repeat it.
-    val moreItems = if (isStaff) {
-        emptyList()
-    } else {
-        AppDestination.moreItems.filter { it != AppDestination.Secretary }
-    }
+    val moreItems = if (isStaff) emptyList() else AppDestination.moreItems
 
     SystemBarAppearance(darkStatusBar = true)
 
@@ -136,7 +127,27 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
         }
     }
 
-    CompositionLocalProvider(LocalOpenSecretary provides openSecretary) {
+    // One way to get anywhere Secretary mentions: the chat cards, the
+    // microphones and the links between the Secretary views all use it.
+    val secretaryLinks = SecretaryLinks { screen ->
+        chatOpen = false
+        val mode = SecretaryNav.modeFor(screen)
+        if (mode != null) {
+            SecretaryNav.requested.value = mode
+            navigate(AppDestination.Secretary)
+        } else {
+            when (screen) {
+                "quotes" -> navigate(AppDestination.Quotes)
+                "invoices" -> navigate(AppDestination.Invoices)
+                "schedule" -> navigate(AppDestination.Schedule)
+                "clients" -> navigate(AppDestination.Clients)
+                "enquiries" -> navigate(AppDestination.Enquiries)
+                "visits" -> navigate(AppDestination.Visits)
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalSecretaryLinks provides secretaryLinks) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         // The forest header draws behind the status bar; the content itself
@@ -214,7 +225,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                             viewModel = crmViewModel,
                             onOpenSchedule = { navigate(AppDestination.Schedule) },
                             onOpenInvoices = { navigate(AppDestination.Invoices) },
-                            onOpenSecretary = { openSecretary(SecretaryMode.Talk) },
+                            onOpenSecretary = { secretaryLinks.open("talk") },
                         )
                     }
                     composable(AppDestination.Business.route) {
@@ -257,10 +268,10 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                     }
                 }
             }
-            if (!isStaff && !secretaryOpen && currentRoute != AppDestination.Secretary.route) {
-                SecretaryBubble(
+            if (!isStaff && !chatOpen) {
+                SecretaryChatBubble(
                     badge = crmState.enquiries.count { it.status == "new" },
-                    onClick = { openSecretary(SecretaryMode.Talk) },
+                    onClick = { chatOpen = true },
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = JwTokens.screenPadding, bottom = JwTokens.screenPadding),
@@ -271,11 +282,11 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     }
     }
 
-    if (secretaryOpen) {
-        SecretarySheet(
+    if (chatOpen) {
+        SecretaryChatSheet(
             viewModel = crmViewModel,
-            initialMode = secretaryMode,
-            onDismiss = { secretaryOpen = false },
+            onOpen = { secretaryLinks.open(it) },
+            onDismiss = { chatOpen = false },
         )
     }
 

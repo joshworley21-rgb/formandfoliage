@@ -16,8 +16,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 /**
  * The phone bar keeps the owner's driving workflow: the round, the calendar,
  * clients, the business's running costs and billing. Quotes, enquiries,
- * visits and Secretary live behind More. Secretary is also a tab inside
- * Business; its route is kept for the Dashboard microphone. Staff keep their
+ * visits and Secretary live behind More. The Secretary chat is the floating
+ * button on every owner screen; the Home and Business microphones open the
+ * Secretary page. Staff keep their
  * shorter bar (Schedule + Clients).
  */
 enum class AppDestination(
