@@ -16,6 +16,7 @@
 //
 // Nothing here sends an email.
 
+import { aiKey } from "../_shared/ai.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { adminClient, requireUser } from "../_shared/supabase.ts";
 import { clean } from "../_shared/secretary.ts";
@@ -49,9 +50,7 @@ type Input = {
 };
 
 function needKey(): string {
-  const apiKey = Deno.env.get("OPENAI_API_KEY");
-  if (!apiKey) throw new Error("OPENAI_API_KEY is not set for this project");
-  return apiKey;
+  return aiKey();
 }
 
 Deno.serve(

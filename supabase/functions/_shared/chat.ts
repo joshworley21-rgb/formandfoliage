@@ -1,5 +1,5 @@
 // The team's shared brain: the tools every helper (and the Team room) can
-// use, and one conversation turn with OpenAI tool calling. Used by the `team`
+// use, and one conversation turn with tool calling (see ai.ts for the AI service). Used by the `team`
 // function (threads) and `secretary-chat` (older app versions).
 //
 // Tools read the business through the caller's own RLS. Anything that would
@@ -10,9 +10,7 @@ import {
   clean,
   draftEnquiryReply,
   loadProfile,
-  MODEL,
   money,
-  OPENAI_URL,
   quoteNudgeText,
   quotesToChase,
   writeSocialPosts,
@@ -20,6 +18,7 @@ import {
   loadVoice,
 } from "./secretary.ts";
 import { adminClient, type SupabaseClient } from "./supabase.ts";
+import { aiChat } from "./ai.ts";
 import {
   draftEmailReply,
   loadConnection,
@@ -856,23 +855,17 @@ export async function runChat(options: {
   ];
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const response = await fetch(OPENAI_URL, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: MODEL,
+    const parsed = (await aiChat(
+      options.apiKey,
+      {
         temperature: 0.3,
         max_tokens: 700,
         messages,
         tools: TOOLS,
         tool_choice: round === MAX_ROUNDS - 1 ? "none" : "auto",
-      }),
-    });
-    if (!response.ok) {
-      const detail = (await response.text()).slice(0, 300);
-      throw new Error(`The team couldn't answer (${response.status}): ${detail}`);
-    }
-    const parsed = (await response.json()) as { choices?: { message?: AssistantMessage }[] };
+      },
+      "Team chat",
+    )) as { choices?: { message?: AssistantMessage }[] };
     const message = parsed.choices?.[0]?.message;
     if (!message) throw new Error("The team returned nothing");
 

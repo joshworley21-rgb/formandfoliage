@@ -31,14 +31,20 @@ the phone talks to Supabase directly, and nothing needs a web server.
 table has no anon policy, so this function is the only way in and it returns
 only the fields that page needs.
 
-`voice-route` holds `OPENAI_API_KEY` and the illustrative rate card, so the
+All AI requests go through `_shared/ai.ts`. By default that is Google Gemini's
+free tier (`GEMINI_API_KEY`, model `gemini-3.5-flash-lite`); set
+`AI_PROVIDER=openai` and `OPENAI_API_KEY` to use OpenAI instead, and `AI_MODEL`
+to override the model. Errors shown in the app are plain-English; the raw
+response from the AI service goes to the function logs.
+
+`voice-route` holds the AI key and the illustrative rate card, so the
 assistant can answer live-pricing and quote turns without a key inside the APK.
-`voice-speak` uses the same key to return an MP3 of the reply when the owner
-opts into the natural online voice. Only the reply text is sent — not their
+`voice-speak` returns an MP3 of the reply only on the OpenAI setup; on Gemini it
+answers 503 at once and the app uses its free on-device Kokoro voice. Only the reply text is sent — not their
 speech; the assistant's clients, jobs, hours and invoices stay on-device
 unless an unknown question is routed online.
 
-`business-profile` is the third `OPENAI_API_KEY` consumer. It is started only
+`business-profile` is the third AI consumer. It is started only
 when the owner taps "Learn from website" in Settings, fetches a handful of
 public pages from the address they entered, and returns a compact profile.
 There is no background crawl. Deploy it with
@@ -58,7 +64,7 @@ posts nothing: the phone hands the caption and a photo to the share sheet.
 Deploy with `supabase functions deploy social-posts`.
 
 `secretary-chat` is the chat behind the floating button. It answers with
-OpenAI tool calls that read enquiries, quotes, invoices, the rota and clients
+AI tool calls that read enquiries, quotes, invoices, the rota and clients
 through the caller's RLS, and drafts with the same code as `enquiry-reply`,
 `social-posts` and the Chase list (`_shared/secretary.ts`). Missed calls come
 from the phone in the request, since only the phone has the call log. Drafts
@@ -93,8 +99,11 @@ supabase link --project-ref <your-project-ref>
 #    SUPABASE_SERVICE_ROLE_KEY are provided by the platform automatically.
 supabase secrets set RESEND_API_KEY=re_your_key_here
 
-#    Only if you want spoken online rates (voice-route).
-supabase secrets set OPENAI_API_KEY=sk-...
+#    The AI helpers (Ivy and the team, inbox sorting, drafts, voice). Free key
+#    from https://aistudio.google.com/apikey
+supabase secrets set GEMINI_API_KEY=your_gemini_key
+#    Optional: use OpenAI instead (paid).
+# supabase secrets set AI_PROVIDER=openai OPENAI_API_KEY=sk-...
 
 #    Only if you want the Monzo bank feed — see "Monzo bank feed" below.
 supabase secrets set MONZO_CLIENT_ID=oauth2client_... MONZO_CLIENT_SECRET=mnzconf...

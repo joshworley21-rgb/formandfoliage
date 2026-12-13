@@ -8,9 +8,7 @@
 
 import type { SupabaseClient } from "./supabase.ts";
 import { DEFAULT_VOICE } from "./voice-default.ts";
-
-export const MODEL = "gpt-4o-mini";
-export const OPENAI_URL = "https://api.openai.com/v1/chat/completions";
+import { aiChat, parseModelJson } from "./ai.ts";
 
 export function clean(value: unknown, max: number): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -23,11 +21,10 @@ export async function completeJson(
   user: string,
   options: { temperature?: number; maxTokens?: number; label?: string } = {},
 ): Promise<Record<string, unknown>> {
-  const response = await fetch(OPENAI_URL, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: MODEL,
+  const label = options.label ?? "Secretary";
+  const parsed = await aiChat(
+    apiKey,
+    {
       temperature: options.temperature ?? 0.4,
       max_tokens: options.maxTokens ?? 900,
       response_format: { type: "json_object" },
@@ -35,18 +32,13 @@ export async function completeJson(
         { role: "system", content: system },
         { role: "user", content: user },
       ],
-    }),
-  });
-  const label = options.label ?? "Secretary";
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 300);
-    throw new Error(`${label} failed (${response.status}): ${detail}`);
-  }
-  const parsed = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+    },
+    label,
+  );
   const content = parsed.choices?.[0]?.message?.content;
   if (!content) throw new Error(`${label} returned nothing`);
   try {
-    return JSON.parse(content) as Record<string, unknown>;
+    return parseModelJson(content) as Record<string, unknown>;
   } catch {
     throw new Error(`${label} returned something unreadable`);
   }

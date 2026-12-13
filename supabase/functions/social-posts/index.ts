@@ -8,6 +8,7 @@
 // Nothing is posted from here. The phone hands the caption and a photo to the
 // share sheet and the owner posts it themselves.
 
+import { aiKeyMissingMessage, aiKeyOrNull } from "../_shared/ai.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { clean, writeSocialPosts } from "../_shared/secretary.ts";
 import { requireUser } from "../_shared/supabase.ts";
@@ -17,8 +18,8 @@ type Input = { platform?: string; count?: number; note?: string };
 Deno.serve(
   serveJson(async (request) => {
     const caller = await requireUser(request);
-    const apiKey = Deno.env.get("OPENAI_API_KEY");
-    if (!apiKey) return json({ error: "OPENAI_API_KEY is not set for this project" }, 503);
+    const apiKey = aiKeyOrNull();
+    if (!apiKey) return json({ error: aiKeyMissingMessage() }, 503);
 
     const input = (await request.json()) as Input;
     const result = await writeSocialPosts(

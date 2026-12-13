@@ -4,7 +4,10 @@
 // the app falls back to the on-device Kokoro voice whenever this is offline or
 // fails, so the assistant is never mute.
 //
-// Secret: OPENAI_API_KEY (shared with voice-route).
+// Only used when the AI provider is OpenAI (AI_PROVIDER=openai, or no Gemini
+// key). On the free Gemini setup this answers 503 straight away and the app
+// speaks with its on-device Kokoro voice instead, which is free and offline.
+import { aiProvider } from "../_shared/ai.ts";
 import { CORS_HEADERS, json, serveJson } from "../_shared/http.ts";
 import { requireUser } from "../_shared/supabase.ts";
 
@@ -20,8 +23,8 @@ const INSTRUCTIONS =
 Deno.serve(
   serveJson(async (request) => {
     await requireUser(request);
-    const apiKey = Deno.env.get("OPENAI_API_KEY");
-    if (!apiKey) return json({ error: "OPENAI_API_KEY is not set for this project" }, 503);
+    const apiKey = aiProvider() === "openai" ? Deno.env.get("OPENAI_API_KEY") : undefined;
+    if (!apiKey) return json({ error: "Cloud voice is off; using the on-device voice" }, 503);
 
     let input: SpeakInput;
     try {

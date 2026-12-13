@@ -12,6 +12,7 @@
 // Messages are stored per owner (service role, filtered by the caller's id).
 // Nothing here sends email, texts or posts.
 
+import { aiKeyMissingMessage, aiKeyOrNull } from "../_shared/ai.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { adminClient, requireUser } from "../_shared/supabase.ts";
 import { clean, loadVoiceInfo, VOICE_MAX } from "../_shared/secretary.ts";
@@ -133,8 +134,8 @@ Deno.serve(
         const helper = helperOf(input.helper);
         const text = clean(input.text, 2_000);
         if (!text) throw new Error("Say something first");
-        const apiKey = Deno.env.get("OPENAI_API_KEY");
-        if (!apiKey) return json({ error: "OPENAI_API_KEY is not set for this project" }, 503);
+        const apiKey = aiKeyOrNull();
+        if (!apiKey) return json({ error: aiKeyMissingMessage() }, 503);
 
         const { data: mine, error: ownerError } = await admin
           .from("team_messages")
@@ -227,8 +228,8 @@ Deno.serve(
       }
 
       case "check": {
-        const apiKey = Deno.env.get("OPENAI_API_KEY");
-        if (!apiKey) return json({ error: "OPENAI_API_KEY is not set for this project" }, 503);
+        const apiKey = aiKeyOrNull();
+        if (!apiKey) return json({ error: aiKeyMissingMessage() }, 503);
         const posted = await runUpdates({
           supabase: caller.supabase,
           userId,

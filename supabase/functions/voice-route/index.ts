@@ -6,9 +6,10 @@
 // APK. This function holds the key, runs the two tools locally against an
 // illustrative rate card, and returns one spoken sentence.
 //
-// Secret: OPENAI_API_KEY must be set for the project, e.g.
-//   supabase secrets set OPENAI_API_KEY=sk-...
+// Secret: GEMINI_API_KEY (free) or OPENAI_API_KEY must be set for the
+// project; see _shared/ai.ts.
 // Deployed with verify_jwt = true, so only a signed-in app can spend tokens.
+import { aiChat, aiKeyMissingMessage, aiKeyOrNull, parseModelJson } from "../_shared/ai.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { requireUser } from "../_shared/supabase.ts";
 
@@ -34,8 +35,6 @@ type ToolCall = {
   function: { name: string; arguments: string };
 };
 
-const MODEL = "gpt-4o-mini";
-const OPENAI_URL = "https://api.openai.com/v1/chat/completions";
 const LABOUR_RATE = 35.0;
 const VAT_RATE = 0.2;
 
@@ -184,14 +183,9 @@ async function classifyIntent(
   const system = businessContext
     ? `${INTENT_PROMPT}\n\nBusiness context:\n${businessContext}`
     : INTENT_PROMPT;
-  const response = await fetch(OPENAI_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: MODEL,
+  const parsed = await aiChat(
+    apiKey,
+    {
       messages: [
         { role: "system", content: system },
         { role: "user", content: query },
@@ -201,16 +195,12 @@ async function classifyIntent(
         type: "json_schema",
         json_schema: { name: "intent", strict: true, schema: INTENT_SCHEMA },
       },
-    }),
-  });
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 300);
-    throw new Error(`OpenAI intent HTTP ${response.status}: ${detail}`);
-  }
-  const parsed = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+    },
+    "Voice intent",
+  );
   const content = parsed.choices?.[0]?.message?.content;
-  if (!content) throw new Error("OpenAI returned no intent");
-  return JSON.parse(content) as unknown;
+  if (!content) throw new Error("The assistant couldn't work out what you meant");
+  return parseModelJson(content);
 }
 
 function round(value: number): number {
@@ -298,27 +288,13 @@ function runTool(call: ToolCall): string {
 }
 
 async function chat(apiKey: string, messages: ChatMessage[]): Promise<ChatMessage> {
-  const response = await fetch(OPENAI_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      messages,
-      tools: TOOLS,
-      tool_choice: "auto",
-      temperature: 0.2,
-    }),
-  });
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 300);
-    throw new Error(`OpenAI HTTP ${response.status}: ${detail}`);
-  }
-  const parsed = (await response.json()) as { choices?: { message?: ChatMessage }[] };
+  const parsed = (await aiChat(
+    apiKey,
+    { messages, tools: TOOLS, tool_choice: "auto", temperature: 0.2 },
+    "Voice chat",
+  )) as { choices?: { message?: ChatMessage }[] };
   const message = parsed.choices?.[0]?.message;
-  if (!message) throw new Error("OpenAI returned no choices");
+  if (!message) throw new Error("The assistant returned nothing");
   return message;
 }
 
@@ -360,8 +336,8 @@ Deno.serve(
   serveJson(async (request) => {
     // Verifying the caller keeps the endpoint from being a free token faucet.
     await requireUser(request);
-    const apiKey = Deno.env.get("OPENAI_API_KEY");
-    if (!apiKey) return json({ error: "OPENAI_API_KEY is not set for this project" }, 503);
+    const apiKey = aiKeyOrNull();
+    if (!apiKey) return json({ error: aiKeyMissingMessage() }, 503);
 
     const input = (await request.json()) as SpokenInput;
     const query = text(input.query, 500);

@@ -14,13 +14,12 @@
 // address literals, a short timeout, and a hard cap on bytes and pages. This
 // is not a general-purpose crawler.
 
+import { aiChat, aiKeyMissingMessage, aiKeyOrNull } from "../_shared/ai.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { requireUser } from "../_shared/supabase.ts";
 
 type Input = { url?: string };
 
-const MODEL = "gpt-4o-mini";
-const OPENAI_URL = "https://api.openai.com/v1/chat/completions";
 const MAX_PAGES = 6;
 const MAX_PAGE_BYTES = 240_000;
 const MAX_TOTAL_CHARS = 45_000;
@@ -246,22 +245,17 @@ async function collectSite(start: URL): Promise<{ pages: string[]; text: string 
 Deno.serve(
   serveJson(async (request) => {
     await requireUser(request);
-    const apiKey = Deno.env.get("OPENAI_API_KEY");
-    if (!apiKey) return json({ error: "OPENAI_API_KEY is not set for this project" }, 503);
+    const apiKey = aiKeyOrNull();
+    if (!apiKey) return json({ error: aiKeyMissingMessage() }, 503);
 
     const input = (await request.json()) as Input;
     const start = normaliseInput(input.url ?? "");
     const site = await collectSite(start);
     if (!site.text.trim()) return json({ error: "That website had no readable text" }, 400);
 
-    const response = await fetch(OPENAI_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: MODEL,
+    const parsed = await aiChat(
+      apiKey,
+      {
         temperature: 0.2,
         max_tokens: 900,
         messages: [
@@ -274,17 +268,9 @@ Deno.serve(
               `Website text:\n${site.text}`,
           },
         ],
-      }),
-    });
-
-    if (!response.ok) {
-      const detail = (await response.text()).slice(0, 300);
-      return json({ error: `The profile writer failed (${response.status}): ${detail}` }, 502);
-    }
-
-    const parsed = (await response.json()) as {
-      choices?: { message?: { content?: string } }[];
-    };
+      },
+      "Profile writer",
+    );
     const profile = parsed.choices?.[0]?.message?.content?.trim();
     if (!profile) return json({ error: "The profile writer returned nothing" }, 502);
 
