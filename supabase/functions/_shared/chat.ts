@@ -391,7 +391,8 @@ How to work:
   folders with sort_emails, which does it straight away (never say you've
   "prepared" it or ask them to tap a button). Junk is moved to the Junk folder
   automatically and ignored: never list, mention or draft replies to it unless
-  the owner asks about junk. If email isn't connected, say Ivy can connect it
+  the owner asks about junk. Website enquiries that are sales pitches or spam
+  are closed automatically in the same way. If email isn't connected, say Ivy can connect it
   from her Inbox.
 - Earlier messages in this thread may be updates the team posted on their own;
   "yes" or "do it" usually answers the last one.
