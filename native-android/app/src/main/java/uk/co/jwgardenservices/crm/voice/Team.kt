@@ -3,6 +3,7 @@ package uk.co.jwgardenservices.crm.voice
 import android.content.Context
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -179,6 +180,9 @@ data class ThreadSummary(val helper: String, val last: TeamMessage? = null, val 
  */
 object TeamStore {
 
+    /** The request or its answer was lost on the way; the server may still have done the work. */
+    private class NoConnection : IllegalStateException("No connection — try again when you have signal.")
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -258,7 +262,7 @@ object TeamStore {
                     json.decodeFromString(serializer, text)
                 }
             } catch (failure: java.io.IOException) {
-                error("No connection — try again when you have signal.")
+                throw NoConnection()
             }
         }
 
@@ -330,6 +334,11 @@ object TeamStore {
                 Sent.serializer(),
             )
         }
+        if (result.exceptionOrNull() is NoConnection && replyArrived(helper, trimmed)) {
+            _busy.update { it - helper.id }
+            loadThreads()
+            return
+        }
         _busy.update { it - helper.id }
         _messages.update { all ->
             val list = all[helper.id].orEmpty().filter { it.id != pending.id }
@@ -348,6 +357,25 @@ object TeamStore {
             all + (helper.id to list + added)
         }
         loadThreads()
+    }
+
+    /**
+     * When the connection drops while the team is answering, the server usually
+     * finishes anyway and saves the reply. Look for it a few times before
+     * calling it a failure; reloading the thread also puts it on screen.
+     */
+    private suspend fun replyArrived(helper: Helper, text: String): Boolean {
+        val since = Instant.now().minusSeconds(180)
+        for (wait in listOf(2_000L, 4_000L, 6_000L, 8_000L)) {
+            delay(wait)
+            val thread = loadThread(helper).getOrNull() ?: continue
+            val mine = thread.indexOfLast { message ->
+                message.fromOwner && message.content == text &&
+                    runCatching { Instant.parse(message.createdAt).isAfter(since) }.getOrDefault(true)
+            }
+            if (mine >= 0 && thread.drop(mine + 1).any { !it.fromOwner }) return true
+        }
+        return false
     }
 
     suspend fun markRead(helper: Helper) {

@@ -12,7 +12,10 @@ import {
   linesForVisit,
   typedLines,
   type RawTypedLine,
+  type VisitForInvoice,
 } from "../_shared/invoice-lines.ts";
+
+type VisitRow = VisitForInvoice & { billed: boolean; missed: boolean };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 

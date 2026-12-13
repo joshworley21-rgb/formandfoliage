@@ -175,6 +175,24 @@ jobs:
         # functions, and a runner has no terminal to answer with.
         run: supabase functions deploy --remote="$PROJECT_REF" --yes
 
+      # Deploying never removes a function whose folder has gone, so retired
+      # ones are deleted here. Safe to repeat: a function already gone is
+      # skipped. The Monzo bank feed was removed in December 2026.
+      - name: Remove retired Edge Functions
+        if: ${{ env.DO_FUNCTIONS == 'true' }}
+        run: |
+          for name in monzo-connect monzo-callback monzo-sync monzo-webhook; do
+            supabase functions delete "$name" --project-ref "$PROJECT_REF" --yes \
+              || echo "$name: not deployed, nothing to remove"
+          done
+          supabase secrets unset MONZO_CLIENT_ID MONZO_CLIENT_SECRET \
+            --project-ref "$PROJECT_REF" --yes || true
+          if [ -n "${DB_URL_READY:-}" ]; then
+            psql "$DB_URL_READY" -tAc \
+              "select cron.unschedule(jobid) from cron.job where jobname = 'monzo-sync'" \
+              || echo "No Monzo sync schedule to remove"
+          fi
+
       - name: Summary
         run: |
           {

@@ -14,7 +14,6 @@ import { useSaveSettings, useSettings } from "@/hooks/use-crm";
 import { getResendStatus, sendTestEmail } from "@/lib/invoicing";
 import { EmailTemplatePreview } from "@/components/EmailTemplatePreview";
 import { EnquiryLinkCard } from "@/components/EnquiryLinkCard";
-import { MonzoConnection } from "@/components/MonzoConnection";
 import { useInviteMember, useRemoveMember, useTeam } from "@/hooks/use-workspace";
 
 export const Route = createFileRoute("/_authenticated/settings")({
@@ -98,10 +97,7 @@ function SettingsPage() {
     <AppShell
       title="Settings"
       description="These details appear on every invoice you send."
-      // Connecting Monzo happens in the browser and is approved in the banking
-      // app, so this screen is routinely returned to with something on the
-      // server having changed under it. Without a way to ask again, the only
-      // way to see it was to close the app.
+      // Pull to refresh picks up anything changed on another device.
       onRefresh={() => queryClient.refetchQueries({ type: "active" })}
     >
       <form
@@ -378,7 +374,6 @@ function SettingsPage() {
           built from the website address in the form directly above it. */}
       <div className="mt-6 space-y-6">
         <EnquiryLinkCard />
-        <MonzoConnection />
         <TeamCard />
       </div>
     </AppShell>

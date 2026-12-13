@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -301,12 +302,12 @@ object AssistantPreferences {
     }
 
     /**
-     * Use OpenAI for online answers and voice. Every request falls back to
-     * the selected offline voice if the network, OpenAI or the Edge Function
-     * is unavailable, so the assistant is never mute.
+     * The OpenAI cloud voice is retired: the AI now runs on Gemini, which has
+     * no matching voice, so replies always use the on-device voice. A switch
+     * left on from an older version is ignored.
      */
-    fun onlineVoiceFlow(context: Context): Flow<Boolean> =
-        context.assistantDataStore.data.map { it[ONLINE_VOICE_KEY] ?: false }
+    @Suppress("UNUSED_PARAMETER")
+    fun onlineVoiceFlow(context: Context): Flow<Boolean> = flowOf(false)
 
     suspend fun setOnlineVoice(context: Context, enabled: Boolean) {
         context.assistantDataStore.edit { it[ONLINE_VOICE_KEY] = enabled }

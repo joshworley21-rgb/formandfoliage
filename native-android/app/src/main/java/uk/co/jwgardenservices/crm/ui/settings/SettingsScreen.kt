@@ -746,7 +746,7 @@ fun SettingsScreen(
                     Text(
                         text = "On-phone is free and needs no API key; it keeps the services, " +
                             "areas, credentials and contact details it can read. Use AI for a " +
-                            "better written profile — that one uses your OpenAI key. Both read " +
+                            "better written profile — that one uses the free Gemini AI. Both read " +
                             "the home page plus about, services, areas and contact pages.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1161,22 +1161,6 @@ fun SettingsScreen(
                         label = { Text("Default quote terms") },
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(JwTokens.cardRadius),
-                color = MaterialTheme.colorScheme.secondary,
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(
-                        text = "The Monzo bank feed is not included in this build. Invoices can still be marked paid by hand.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

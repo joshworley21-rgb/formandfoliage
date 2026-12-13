@@ -39,7 +39,7 @@ internal fun MtdQuartersCard(quarters: List<MtdQuarters.Quarter>, today: LocalDa
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Quarterly figures $label", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Cash basis: income when paid, costs when spent. Check them against Monzo before each " +
+                "Cash basis: income when paid, costs when spent. Check them against your bank before each " +
                     "quarterly update.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

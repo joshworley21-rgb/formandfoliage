@@ -25,7 +25,6 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { DraftInvoiceDialog } from "@/components/DraftInvoiceDialog";
 import { InvoiceReminders } from "@/components/InvoiceReminders";
-import { PaymentsToReview } from "@/components/PaymentsToReview";
 import { SearchField } from "@/components/SearchField";
 import { OwnerOnly } from "@/components/OwnerOnly";
 import {
@@ -380,10 +379,7 @@ function InvoicesPage() {
         <p className="figure mt-1.5 text-4xl font-semibold leading-none">{money(owedTotal)}</p>
       </section>
 
-      {/* Above the reminder to invoice, because money that has already arrived
-          is more urgent than money not yet asked for. */}
       <div className="mb-3 space-y-3">
-        <PaymentsToReview />
         <InvoiceReminders />
       </div>
 

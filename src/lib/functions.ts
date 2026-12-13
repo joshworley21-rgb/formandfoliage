@@ -1,8 +1,6 @@
 // Calling Supabase Edge Functions from the app.
 //
-// Lifted out of invoicing.ts once a second area (the Monzo bank feed) needed
-// the same two things: a call that throws on failure, and an error message a
-// person can act on.
+// A call that throws on failure, and an error message a person can act on.
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 

@@ -37,7 +37,7 @@ enum class ReplyTone(val id: String, val label: String) {
 }
 
 /**
- * Talks to the `enquiry-reply` Edge Function, which holds the OpenAI key.
+ * Talks to the `enquiry-reply` Edge Function, which holds the AI key.
  *
  * Only the enquiry id travels from the phone; the function reads the enquiry
  * and the business profile itself under the owner's RLS. Nothing is ever sent

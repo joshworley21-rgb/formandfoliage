@@ -1,7 +1,7 @@
 name: Checks
 
 # Runs the things a contributor would run before pushing: the tests, the type
-# checker, the linter, and a look at whether the generated schema still matches
+# checkers (app and Edge Functions), the linter, and a look at whether the generated schema still matches
 # the migrations it is built from.
 #
 # None of this ran anywhere before. The deploy workflow deployed whatever was on
@@ -55,6 +55,24 @@ jobs:
         if: ${{ !cancelled() }}
         run: bunx tsc --noEmit
 
+      # The Edge Functions run on Deno, which deploys without type-checking, so
+      # a mistake there only shows up when someone taps the button. Check them
+      # here instead. The throwaway config lets Deno fetch the npm packages the
+      # functions import without touching the app's node_modules.
+      - uses: denoland/setup-deno@v2
+        if: ${{ !cancelled() }}
+        with:
+          deno-version: v2.x
+
+      - name: Server types
+        id: server
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p /tmp/deno-check
+          echo '{"nodeModulesDir":"auto"}' > /tmp/deno-check/deno.json
+          cd supabase/functions
+          deno check --config /tmp/deno-check/deno.json */index.ts
+
       - name: Lint
         id: lint
         if: ${{ !cancelled() }}
@@ -86,6 +104,7 @@ jobs:
             echo "|---|---|---|"
             echo "| Tests | ${{ steps.tests.outcome }} | \`bun test\` |"
             echo "| Types | ${{ steps.types.outcome }} | \`bunx tsc --noEmit\` |"
+            echo "| Server types | ${{ steps.server.outcome }} | \`deno check supabase/functions/*/index.ts\` |"
             echo "| Lint | ${{ steps.lint.outcome }} | \`bun run lint\` |"
             echo "| Schema | ${{ steps.schema.outcome }} | \`scripts/build-schema-sql.sh\` |"
           } >> "$GITHUB_STEP_SUMMARY"

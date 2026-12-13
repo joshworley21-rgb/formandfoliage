@@ -70,8 +70,7 @@ The foundation is in place:
   Sending freezes the invoice at what the customer received.
 - Invoice email history: each invoice shows its last attempt and an expandable
   history of sent/delivered/opened/clicked/failed events, cached in Room.
-- Monzo is not included in this native build for now. Invoices can still be
-  marked paid by hand; the bank feed remains available in the web app.
+- Invoices are marked paid by hand (there is no bank feed).
 - Quotes: create and edit draft quotes for a client or free text, with lines,
   VAT totals and server-generated numbering; send through the existing
   `send-quote-email` Edge Function with the public accept link; share the link;
@@ -141,8 +140,7 @@ The foundation is in place:
 
 ## Remaining polish
 
-Everything in the original rewrite plan is now native, except Monzo which is
-deliberately left on the web for now. The smaller known gaps:
+Everything in the original rewrite plan is now native. The smaller known gaps:
 
 - The month grid shows at most two job chips per day; `+N` points at the agenda.
 - Drag-to-move does not auto-scroll near the edges of a long month.
@@ -534,7 +532,7 @@ dropped with a surfaced error only when the server permanently rejects them.
 ## Relationship to the web app
 
 Do not delete the web app until the native rewrite reaches feature parity. The
-database, Edge Functions, invoice numbering and Monzo integration stay exactly
+database, Edge Functions and invoice numbering stay exactly
 as they are; the native app is another client of the same backend.
 
 The CI workflow publishes the installable APK as the `jw-crm-native-apk`

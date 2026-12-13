@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
  *
  * The rules or the cloud classifier flag those turns with `requires_cloud`;
  * then speaks "Checking online rates…" and calls [route], which posts the
- * transcript to the `voice-route` Edge Function. The OpenAI key lives in that
+ * transcript to the `voice-route` Edge Function. The AI key lives in that
  * function's secrets, never in the APK, and the function executes the two
  * pricing tools against its rate card before returning one spoken sentence.
  *
