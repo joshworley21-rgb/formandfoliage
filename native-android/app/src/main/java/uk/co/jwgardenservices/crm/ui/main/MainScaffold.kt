@@ -71,6 +71,8 @@ import uk.co.jwgardenservices.crm.ui.visits.VisitsScreen
 import uk.co.jwgardenservices.crm.ui.voice.LocalSecretaryLinks
 import uk.co.jwgardenservices.crm.ui.voice.SecretaryLinks
 import uk.co.jwgardenservices.crm.ui.voice.TeamScreen
+import uk.co.jwgardenservices.crm.ui.voice.AssistantBubble
+import uk.co.jwgardenservices.crm.ui.voice.AssistantSheet
 import uk.co.jwgardenservices.crm.voice.TeamNav
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
@@ -142,6 +144,8 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     var moreOpen by remember { mutableStateOf(false) }
+    // The floating Assistant: general questions from any screen but Team.
+    var assistantOpen by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState()
     val barItems = if (isStaff) {
         listOf(AppDestination.Schedule, AppDestination.Clients)
@@ -163,6 +167,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     // One way to get anywhere the team mentions: their cards, the Home and
     // Business microphones, and the links between the team's desks.
     val secretaryLinks = SecretaryLinks { screen ->
+        assistantOpen = false
         val target = TeamNav.targetFor(screen)
         if (target != null) {
             TeamNav.requested.value = target
@@ -321,9 +326,21 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                     }
                 }
             }
+            if (!isStaff && !assistantOpen && currentRoute != AppDestination.Secretary.route) {
+                AssistantBubble(
+                    onClick = { assistantOpen = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = JwTokens.screenPadding, bottom = JwTokens.screenPadding),
+                )
+            }
             }
         }
     }
+    }
+
+    if (assistantOpen) {
+        AssistantSheet(viewModel = crmViewModel, onDismiss = { assistantOpen = false })
     }
 
     if (moreOpen) {

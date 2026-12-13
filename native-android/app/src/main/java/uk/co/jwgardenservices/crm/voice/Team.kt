@@ -78,10 +78,21 @@ enum class Helper(
         "Your round, the rota and logging work.",
         listOf("What's on today?", "What's on tomorrow?", "Log 2 hours at …"),
     ),
+    /** The floating button's general helper: not one of the team threads. */
+    Assistant(
+        "assistant",
+        "Assistant",
+        "Ask me anything",
+        "General questions, and anything about the business.",
+        listOf("When should I cut a laurel hedge?", "What needs doing today?", "Help me word a price rise"),
+    ),
     ;
 
     companion object {
         fun of(id: String?): Helper = entries.firstOrNull { it.id == id } ?: Room
+
+        /** The threads in the Team tab, in order. */
+        val team: List<Helper> get() = entries.filter { it != Assistant }
     }
 }
 
@@ -123,6 +134,12 @@ data class ChatAction(
     // social_posts
     val platform: String? = null,
     val posts: List<SocialPost> = emptyList(),
+    // email and enquiry cards (Read / Draft reply)
+    val enquiryId: String? = null,
+    val preview: String? = null,
+    val category: String? = null,
+    val urgency: String? = null,
+    val received: String? = null,
     // log_work
     val clientId: String? = null,
     val hours: Double? = null,
@@ -192,7 +209,14 @@ object TeamStore {
     private data class Messages(val messages: List<TeamMessage> = emptyList())
 
     @Serializable
-    private data class Sent(val sent: TeamMessage? = null, val reply: TeamMessage? = null)
+    private data class Sent(
+        val sent: TeamMessage? = null,
+        val reply: TeamMessage? = null,
+        val replies: List<TeamMessage> = emptyList(),
+    )
+
+    @Serializable
+    data class Voice(val voice: String = "", val isDefault: Boolean = false)
 
     @Serializable
     private data class ErrorBody(val error: String? = null)
@@ -309,7 +333,9 @@ object TeamStore {
         _busy.update { it - helper.id }
         _messages.update { all ->
             val list = all[helper.id].orEmpty().filter { it.id != pending.id }
-            val added = result.getOrNull()?.let { listOfNotNull(it.sent, it.reply) } ?: listOf(
+            val added = result.getOrNull()?.let { sent ->
+                listOfNotNull(sent.sent) + sent.replies.ifEmpty { listOfNotNull(sent.reply) }
+            } ?: listOf(
                 pending,
                 TeamMessage(
                     id = "error-${System.nanoTime()}",
@@ -367,6 +393,19 @@ object TeamStore {
         call("check", buildJsonObject { put("device", phone) }, Messages.serializer()).messages
     }
 
+    /**
+     * The owner's voice and rules, which Fern's posts and Ivy's replies follow.
+     * isDefault: nothing saved in the app, so the website's writing rules apply.
+     */
+    suspend fun loadVoice(): Result<Voice> = runCatching {
+        call("voice", JsonObject(emptyMap()), Voice.serializer())
+    }
+
+    /** Save the rules; an empty text goes back to the website's rules. */
+    suspend fun saveVoice(text: String): Result<Voice> = runCatching {
+        call("voice", buildJsonObject { put("voice", text) }, Voice.serializer())
+    }
+
     fun clear() {
         _threads.value = emptyList()
         _messages.value = emptyMap()
@@ -376,8 +415,18 @@ object TeamStore {
     private val JSON = "application/json; charset=utf-8".toMediaType()
 }
 
-/** Where to go in the Team tab when something elsewhere asks for it. */
-data class TeamTarget(val helper: Helper, val desk: Boolean = false, val call: Boolean = false)
+/**
+ * Where to go in the Team tab when something elsewhere asks for it. [openKey]
+ * opens one message in Ivy's inbox ("mail-<id>", "web-<id>"); [reply] starts
+ * the reply straight away.
+ */
+data class TeamTarget(
+    val helper: Helper,
+    val desk: Boolean = false,
+    val call: Boolean = false,
+    val openKey: String? = null,
+    val reply: Boolean = false,
+)
 
 object TeamNav {
     val requested = MutableStateFlow<TeamTarget?>(null)
@@ -390,6 +439,12 @@ object TeamNav {
         screen == "social" -> TeamTarget(Helper.Fern, desk = true)
         screen == "team" -> TeamTarget(Helper.Room)
         screen.startsWith("team:") -> TeamTarget(Helper.of(screen.removePrefix("team:")))
+        // "mail:<id>", "mail:<id>:reply", "enquiry:<id>", "enquiry:<id>:reply"
+        screen.startsWith("mail:") || screen.startsWith("enquiry:") -> {
+            val parts = screen.split(":")
+            val prefix = if (parts[0] == "mail") "mail" else "web"
+            TeamTarget(Helper.Ivy, desk = true, openKey = "$prefix-${parts.getOrNull(1).orEmpty()}", reply = parts.getOrNull(2) == "reply")
+        }
         else -> null
     }
 }

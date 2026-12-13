@@ -7,6 +7,7 @@
 // decides what Secretary can see. Nothing here sends or posts anything.
 
 import type { SupabaseClient } from "./supabase.ts";
+import { DEFAULT_VOICE } from "./voice-default.ts";
 
 export const MODEL = "gpt-4o-mini";
 export const OPENAI_URL = "https://api.openai.com/v1/chat/completions";
@@ -76,6 +77,49 @@ export async function loadProfile(supabase: SupabaseClient, ownerId: string): Pr
   return { businessName, text, siteUrl };
 }
 
+/**
+ * The owner's own voice: rules and examples every draft follows (Fern's
+ * posts, Ivy's replies). What they saved in the app (settings.social_voice),
+ * or else the writing rules from their website repository. Read on its own,
+ * so a project without the column yet still writes.
+ */
+export async function loadVoice(supabase: SupabaseClient, ownerId: string): Promise<string> {
+  return (await loadVoiceInfo(supabase, ownerId)).voice;
+}
+
+export async function loadVoiceInfo(
+  supabase: SupabaseClient,
+  ownerId: string,
+): Promise<{ voice: string; isDefault: boolean }> {
+  const { data, error } = await supabase
+    .from("settings")
+    .select("social_voice")
+    .eq("user_id", ownerId)
+    .maybeSingle();
+  const saved = error ? "" : clean(data?.social_voice, VOICE_MAX);
+  return saved ? { voice: saved, isDefault: false } : { voice: DEFAULT_VOICE, isDefault: true };
+}
+
+export const VOICE_MAX = 16_000;
+
+/** Add one rule to the owner's voice, newest last. Returns the whole text. */
+export async function addVoiceRule(
+  supabase: SupabaseClient,
+  ownerId: string,
+  rule: string,
+): Promise<string> {
+  const current = await loadVoice(supabase, ownerId);
+  const line = clean(rule, 300).replace(/\s+/g, " ");
+  if (!line) throw new Error("What's the rule?");
+  const next = `${current}\n- ${line}`;
+  const { error } = await supabase
+    .from("settings")
+    .update({ social_voice: next.slice(0, VOICE_MAX) })
+    .eq("user_id", ownerId);
+  if (error) throw error;
+  return next;
+}
+
 // ---------------------------------------------------------------------------
 // Enquiry replies
 // ---------------------------------------------------------------------------
@@ -111,7 +155,9 @@ You read one customer enquiry from the business's website and do two jobs.
      "Hedge cut and green waste removal, front and back, Wrexham"
 
 2. Draft a reply email from the business to the customer. Rules:
-   - British English. Sign off with the business name from the profile.
+   - British English. Write as the owner, following THE OWNER'S VOICE AND
+     RULES below exactly (their customer-message style, phrases and
+     sign-off). Without them, sign off with the business name.
    - Answer what they asked using only facts in the business profile. Never
      invent prices, dates, availability, qualifications or services.
    - If they need a price, offer to visit or ask for photos and rough sizes
@@ -161,6 +207,7 @@ export async function draftEnquiryReply(
   if (!enquiry) return null;
 
   const profile = await loadProfile(supabase, enquiry.user_id);
+  const voice = await loadVoice(supabase, enquiry.user_id);
   const enquiryText = [
     `From: ${enquiry.name ?? "Unknown"}`,
     enquiry.address ? `Address: ${enquiry.address}` : "",
@@ -177,8 +224,8 @@ export async function draftEnquiryReply(
   const raw = await completeJson(
     apiKey,
     `${ENQUIRY_PROMPT}\n\nTone: ${tone}` + (extra ? `\nThe owner adds: ${extra}` : ""),
-    `BUSINESS PROFILE\n${profile.text}\n\nENQUIRY\n${enquiryText}`,
-    { label: "The reply writer", temperature: 0.4 },
+    `BUSINESS PROFILE\n${profile.text}\n\nTHE OWNER'S VOICE AND RULES (follow exactly)\n${voice}\n\nENQUIRY\n${enquiryText}`,
+    { label: "The reply writer", temperature: 0.4, maxTokens: 1_200 },
   );
 
   const category = clean(raw.category, 40);
@@ -218,7 +265,7 @@ export const PLATFORMS: Record<string, string> = {
     "Google Business Profile update: plain and factual, 40-90 words, no hashtags, mention the service and the area, end with a call to action like 'Call to book'.",
 };
 
-const SOCIAL_PROMPT = `You write social media posts for a small UK garden business.
+const SOCIAL_PROMPT = `You are Fern, who writes the social media posts for a small UK garden business, as the owner.
 
 You are given the business profile, today's date, and short notes of jobs
 done recently. Write posts the owner can publish as-is.
@@ -234,6 +281,9 @@ Rules:
 - Never invent prices, discounts, awards, qualifications or services that are
   not in the profile.
 - At most two emojis per post. No markdown.
+- If the owner has given their own voice and rules (below), they come first:
+  follow every rule exactly and match the style of any example posts, even
+  where it differs from the advice here.
 - For each post suggest the photo to pair with it, phrased as an instruction
   to the owner ("Before-and-after of the cut hedge, shot from the same spot").
 - bestTime: a short suggestion such as "Thursday evening" or "Sunday morning".
@@ -320,10 +370,14 @@ export async function writeSocialPosts(
     .join("\n");
 
   const profile = await loadProfile(supabase, ownerId);
+  const voice = await loadVoice(supabase, ownerId);
   const raw = await completeJson(
     apiKey,
     `${SOCIAL_PROMPT}\n\nPlatform: ${PLATFORMS[platform]}`,
     `BUSINESS PROFILE\n${profile.text}\n\n` +
+      (voice
+        ? `THE OWNER'S VOICE AND RULES (follow exactly; they override your defaults)\n${voice}\n\n`
+        : "") +
       `TODAY\n${now.toISOString().slice(0, 10)} (${season(now)} in the UK)\n\n` +
       `RECENT JOBS (last ${LOOKBACK_DAYS} days)\n${jobs || "(none logged — lean on seasonal posts)"}\n\n` +
       (note ? `OWNER'S NOTE FOR THIS BATCH\n${note}\n\n` : "") +

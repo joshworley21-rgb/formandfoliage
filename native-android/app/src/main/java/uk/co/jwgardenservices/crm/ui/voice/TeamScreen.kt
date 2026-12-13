@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -33,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
@@ -70,6 +72,7 @@ import uk.co.jwgardenservices.crm.domain.parseTimestamp
 import uk.co.jwgardenservices.crm.ui.CrmViewModel
 import uk.co.jwgardenservices.crm.ui.theme.JwTheme
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
+import uk.co.jwgardenservices.crm.voice.ChatAction
 import uk.co.jwgardenservices.crm.voice.Helper
 import uk.co.jwgardenservices.crm.voice.TeamMessage
 import uk.co.jwgardenservices.crm.voice.TeamNav
@@ -103,6 +106,8 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
     var helperId by rememberSaveable { mutableStateOf<String?>(null) }
     var desk by rememberSaveable { mutableStateOf(false) }
     var calling by rememberSaveable { mutableStateOf(false) }
+    var openKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var replyOnOpen by rememberSaveable { mutableStateOf(false) }
     val requested by TeamNav.requested.collectAsStateWithLifecycle()
 
     LaunchedEffect(requested) {
@@ -110,6 +115,8 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
             helperId = target.helper.id
             desk = target.desk
             calling = target.call
+            openKey = target.openKey
+            replyOnOpen = target.reply
             TeamNav.requested.value = null
         }
     }
@@ -125,15 +132,26 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
             }
         }
         desk -> {
-            BackHandler { desk = false }
+            BackHandler {
+                desk = false
+                openKey = null
+            }
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                SubHeader(title = deskTitle(helper), onBack = { desk = false })
+                SubHeader(title = deskTitle(helper), onBack = {
+                    desk = false
+                    openKey = null
+                })
                 val padded = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = JwTokens.screenPadding)
                 when (helper) {
-                    Helper.Ivy -> SecretaryInbox(viewModel = viewModel, modifier = padded)
+                    Helper.Ivy -> SecretaryInbox(
+                        viewModel = viewModel,
+                        modifier = padded,
+                        openFirst = openKey,
+                        replyOnOpen = replyOnOpen,
+                    )
                     Helper.Rowan -> SecretaryChase(viewModel = viewModel, modifier = padded)
                     Helper.Fern -> SecretarySocial(modifier = padded)
                     else -> Unit
@@ -186,11 +204,25 @@ private fun Avatar(helper: Helper, size: Int = 44) {
         modifier = Modifier
             .size(size.dp)
             .clip(CircleShape)
-            .background(if (helper == Helper.Room) MaterialTheme.colorScheme.primaryContainer else JwTheme.colors.forest),
+            .background(
+                if (helper == Helper.Room || helper == Helper.Assistant) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    JwTheme.colors.forest
+                },
+            ),
     ) {
         Text(
-            if (helper == Helper.Room) "All" else helper.title.take(1),
-            color = if (helper == Helper.Room) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+            when (helper) {
+                Helper.Room -> "All"
+                Helper.Assistant -> "AI"
+                else -> helper.title.take(1)
+            },
+            color = if (helper == Helper.Room || helper == Helper.Assistant) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                Color.White
+            },
             style = if (size >= 40) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
         )
@@ -238,7 +270,7 @@ private fun ThreadList(onOpen: (Helper) -> Unit) {
             }
         }
         LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(Helper.entries, key = { it.id }) { helper ->
+            items(Helper.team, key = { it.id }) { helper ->
                 val summary = threads.firstOrNull { it.helper == helper.id }
                 ThreadRow(helper = helper, last = summary?.last, unread = summary?.unread ?: 0, onClick = { onOpen(helper) })
                 HorizontalDivider(modifier = Modifier.padding(start = 76.dp))
@@ -370,7 +402,7 @@ private fun ThreadScreen(
                 Helper.Fern -> OutlinedButton(onClick = onDesk) { Text("Posts") }
                 Helper.Basil -> OutlinedButton(onClick = { links.open("invoices") }) { Text("Invoices") }
                 Helper.Sage -> IconButton(onClick = onCall) { Icon(Icons.Outlined.Call, contentDescription = "Call Sage") }
-                Helper.Room -> Unit
+                Helper.Room, Helper.Assistant -> Unit
             }
         }
         HorizontalDivider()
@@ -513,7 +545,7 @@ private fun MessageBlock(
                                 fontWeight = FontWeight.Bold,
                             )
                         }
-                        Text(message.content, style = MaterialTheme.typography.bodyMedium)
+                        Text(withBold(message.content), style = MaterialTheme.typography.bodyMedium)
                         Text(
                             shortTime(message.createdAt),
                             style = MaterialTheme.typography.labelSmall,
@@ -524,8 +556,17 @@ private fun MessageBlock(
                 }
             }
         }
+        // Emails and enquiries as compact cards; likely sales pitches folded into one.
+        val pitches = message.actions.withIndex().filter { (_, a) -> a.type == "email" && a.category == "spam" }
         message.actions.forEachIndexed { index, action ->
-            ActionCard(action = action, viewModel = viewModel, onDone = { onDone(index) }, onOpen = onOpen)
+            when {
+                action.type == "email" && action.category == "spam" -> Unit
+                action.type == "email" || action.type == "enquiry" -> MessageCard(action = action, onOpen = onOpen)
+                else -> ActionCard(action = action, viewModel = viewModel, onDone = { onDone(index) }, onOpen = onOpen)
+            }
+        }
+        if (pitches.isNotEmpty()) {
+            PitchGroup(actions = pitches.map { it.value }, onOpen = onOpen)
         }
     }
 }
@@ -596,3 +637,205 @@ private fun shortTime(iso: String): String {
     val local = at.atZone(ZoneId.systemDefault())
     return if (local.toLocalDate() == LocalDate.now()) local.format(TIME) else local.format(DAY)
 }
+
+/** **bold** in a helper's message shown as bold, never as asterisks. */
+private fun withBold(text: String): androidx.compose.ui.text.AnnotatedString =
+    androidx.compose.ui.text.buildAnnotatedString {
+        val parts = text.split("**")
+        parts.forEachIndexed { index, part ->
+            if (index % 2 == 1 && index < parts.size - 1) {
+                pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold))
+                append(part)
+                pop()
+            } else {
+                if (index % 2 == 1) append("**")
+                append(part)
+            }
+        }
+    }
+
+private val MAIL_TAGS = mapOf(
+    "enquiry" to "New enquiry",
+    "customer" to "Client",
+    "supplier" to "Supplier",
+    "invoice" to "Invoice or receipt",
+    "admin" to "Admin",
+    "newsletter" to "Newsletter",
+    "spam" to "Likely sales pitch",
+)
+
+/** One email or enquiry: who, what, a line of what they said, Read and Draft reply. */
+@Composable
+private fun MessageCard(action: ChatAction, onOpen: (String) -> Unit) {
+    val isMail = action.type == "email"
+    val id = if (isMail) action.emailId else action.enquiryId
+    val target = if (isMail) "mail:$id" else "enquiry:$id"
+    Surface(
+        shape = RoundedCornerShape(JwTokens.cardRadius),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    action.name ?: "Someone",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                action.received?.let {
+                    Text(shortTime(it), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            val subject = if (isMail) action.subject else "Website enquiry"
+            subject?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            action.preview?.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val tags = listOfNotNull(
+                if (action.urgency == "high") "Urgent" else null,
+                if (isMail) MAIL_TAGS[action.category] else "Website",
+            )
+            if (tags.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
+                    tags.forEach { tag ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (tag == "Urgent") MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Text(
+                                tag,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (tag == "Urgent") MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedButton(onClick = { onOpen(target) }, modifier = Modifier.weight(1f)) { Text("Read") }
+                androidx.compose.material3.Button(onClick = { onOpen("$target:reply") }, modifier = Modifier.weight(1f)) {
+                    Text("Draft reply")
+                }
+            }
+        }
+    }
+}
+
+/** Likely sales pitches, folded into one card with one button to clear them. */
+@Composable
+private fun PitchGroup(actions: List<ChatAction>, onOpen: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var moved by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(JwTokens.cardRadius),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "Probably sales pitches (${actions.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            actions.forEach { action ->
+                Text(
+                    "${action.name ?: "Someone"} · ${action.subject ?: ""}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (open) Modifier.clickable { onOpen("mail:${action.emailId}") } else Modifier,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { open = !open }, modifier = Modifier.weight(1f)) {
+                    Text(if (open) "Tap one to read" else "Show")
+                }
+                OutlinedButton(
+                    enabled = !moved,
+                    onClick = {
+                        scope.launch {
+                            var failed = 0
+                            actions.forEach { a ->
+                                a.emailId?.let { id -> if (uk.co.jwgardenservices.crm.voice.Mailbox.move(id, "spam").isFailure) failed++ }
+                            }
+                            moved = failed == 0
+                            Toast.makeText(
+                                context,
+                                if (failed == 0) "Moved to Junk" else "$failed couldn't be moved",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (moved) "In Junk" else "Move to Junk") }
+            }
+        }
+    }
+}
+
+/**
+ * The floating Assistant: a small round button on every screen but the Team
+ * tab, for general questions as well as the business.
+ */
+@Composable
+fun AssistantBubble(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = JwTheme.colors.forest,
+        contentColor = Color.White,
+        shadowElevation = 6.dp,
+        modifier = modifier.size(52.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                androidx.compose.material.icons.Icons.Outlined.AutoAwesome,
+                contentDescription = "Ask the Assistant",
+            )
+        }
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun AssistantSheet(viewModel: CrmViewModel, onDismiss: () -> Unit) {
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(topStart = JwTokens.sheetRadius, topEnd = JwTokens.sheetRadius),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.92f),
+        ) {
+            ThreadScreen(
+                helper = Helper.Assistant,
+                viewModel = viewModel,
+                onBack = onDismiss,
+                onDesk = {},
+                onCall = {},
+            )
+        }
+    }
+}
+

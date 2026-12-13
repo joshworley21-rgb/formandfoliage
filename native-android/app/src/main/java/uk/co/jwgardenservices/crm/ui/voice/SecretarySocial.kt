@@ -87,6 +87,7 @@ fun SecretarySocial(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
+        item { VoiceCard() }
         item {
             SegmentedPillTabs(
                 options = SocialPlatform.entries,
@@ -281,4 +282,88 @@ private fun copy(context: Context, text: String, message: String) {
 
 private fun toast(context: Context, message: String) {
     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+}
+
+/**
+ * The owner's own voice and rules, which Fern's posts and Ivy's replies
+ * follow: until something is saved here, the writing rules from the website
+ * repository. Fern also adds to it when told a rule in chat.
+ */
+@Composable
+private fun VoiceCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var voice by remember { mutableStateOf<uk.co.jwgardenservices.crm.voice.TeamStore.Voice?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        voice = uk.co.jwgardenservices.crm.voice.TeamStore.loadVoice().getOrNull()
+    }
+
+    fun save(text: String, message: String) {
+        saving = true
+        scope.launch {
+            uk.co.jwgardenservices.crm.voice.TeamStore.saveVoice(text)
+                .onSuccess {
+                    voice = it
+                    editing = false
+                    toast(context, message)
+                }
+                .onFailure { toast(context, it.message ?: "Couldn't save") }
+            saving = false
+        }
+    }
+
+    JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
+        Text("Your voice & rules", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            when {
+                voice == null -> "Fern's posts and Ivy's replies follow these."
+                voice!!.isDefault -> "From your website's writing rules. Fern's posts and Ivy's replies follow them."
+                else -> "Your own version. Fern's posts and Ivy's replies follow it."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        if (editing) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it.take(16_000) },
+                minLines = 8,
+                maxLines = 20,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !saving, onClick = { save(draft.trim(), "Saved — Fern and Ivy will follow these") }) {
+                    Text(if (saving) "Saving…" else "Save")
+                }
+                TextButton(onClick = { editing = false }) { Text("Cancel") }
+            }
+        } else {
+            val current = voice
+            Text(
+                current?.voice ?: "Loading…",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = if (expanded) Int.MAX_VALUE else 6,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Read all") }
+                OutlinedButton(enabled = current != null, onClick = {
+                    draft = current?.voice.orEmpty()
+                    editing = true
+                }) { Text("Edit") }
+                if (current != null && !current.isDefault) {
+                    TextButton(enabled = !saving, onClick = { save("", "Back to your website's rules") }) {
+                        Text("Use website rules")
+                    }
+                }
+            }
+        }
+    }
 }
