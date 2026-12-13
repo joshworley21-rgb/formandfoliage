@@ -181,6 +181,7 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
         .eq("user_id", userId)
         .eq("needs_reply", true)
         .is("replied_at", null)
+        .or("category.is.null,category.neq.spam")
         .gte("received_at", since)
         .order("received_at", { ascending: false })
         .limit(10)
