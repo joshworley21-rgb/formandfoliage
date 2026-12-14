@@ -18,7 +18,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'job-photos') THEN
     RAISE EXCEPTION 'job-photos bucket missing';
   END IF;
-  IF EXISTS (SELECT 1 FROM storage.buckets WHERE public) THEN
+  -- voice-models is public on purpose: it only holds the open-source voice
+  -- model the app downloads (20261113090000_voice_model_bucket.sql).
+  IF EXISTS (SELECT 1 FROM storage.buckets WHERE public AND id <> 'voice-models') THEN
     RAISE EXCEPTION 'a bucket is public; invoices and job photos must not be';
   END IF;
 END $$;
