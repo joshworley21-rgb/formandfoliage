@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import uk.co.jwgardenservices.crm.ui.common.EmptyState
 import uk.co.jwgardenservices.crm.ui.theme.JwTokens
 import uk.co.jwgardenservices.crm.voice.Helper
 import uk.co.jwgardenservices.crm.voice.TeamStore
@@ -119,10 +121,10 @@ fun TeamNotesScreen(onBack: () -> Unit) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                notes.isEmpty() -> Text(
-                    "No notes yet. Try telling Ivy \"the Smiths are away in January\".",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                notes.isEmpty() -> EmptyState(
+                    icon = Icons.Outlined.EditNote,
+                    title = "No notes yet",
+                    body = "Tell any helper something to remember, like \"the Smiths are away in January\", or add it below.",
                     modifier = Modifier.align(Alignment.Center).padding(JwTokens.screenPadding),
                 )
                 else -> LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {

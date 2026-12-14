@@ -584,7 +584,7 @@ class KokoroTts(private val context: Context) : AutoCloseable {
             "model.int8.onnx",
             "voices.bin",
             "tokens.txt",
-            "lexicon-gb-en.txt",
+            "lexicon-us-en.txt",
             "espeak-ng-data/phontab",
         )
         if (marker.isFile && marker.readText().trim() == COPY_VERSION &&

@@ -275,7 +275,6 @@ val kokoroFiles: Map<String, String> = mapOf(
     "voices.bin" to "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29",
     "tokens.txt" to "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425",
     "lexicon-us-en.txt" to "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14",
-    "lexicon-gb-en.txt" to "c4cbb37316f62210dff52718a7afcaae24f50c032cc75ab47ae67b831d1049e7",
 )
 
 fun download(url: String, target: File, expectedSha: String) {
@@ -345,7 +344,6 @@ val downloadKokoro by tasks.registering(Exec::class) {
         "kokoro-int8-multi-lang-v1_0/voices.bin",
         "kokoro-int8-multi-lang-v1_0/tokens.txt",
         "kokoro-int8-multi-lang-v1_0/lexicon-us-en.txt",
-        "kokoro-int8-multi-lang-v1_0/lexicon-gb-en.txt",
         "kokoro-int8-multi-lang-v1_0/espeak-ng-data",
     )
     doLast {
@@ -356,6 +354,31 @@ val downloadKokoro by tasks.registering(Exec::class) {
     }
 }
 
+
+// The voice only speaks English with the US lexicon (KokoroTts), so espeak's
+// dictionaries for every other language (about 34 MB) and the unused GB
+// lexicon (6 MB) are removed from the assets. Runs on every build, because CI
+// may restore an older, untrimmed copy of the assets from its cache.
+val trimKokoro by tasks.registering {
+    group = "build"
+    description = "Removes the non-English espeak dictionaries and the unused GB lexicon from the Kokoro assets."
+    dependsOn(downloadKokoro)
+    val root = layout.projectDirectory.dir(kokoroDir).asFile
+    doLast {
+        var removed = 0L
+        File(root, "espeak-ng-data").listFiles { file -> file.isFile && file.name.endsWith("_dict") && file.name != "en_dict" }
+            ?.forEach { file ->
+                removed += file.length()
+                file.delete()
+            }
+        File(root, "lexicon-gb-en.txt").takeIf { it.isFile }?.let {
+            removed += it.length()
+            it.delete()
+        }
+        check(File(root, "espeak-ng-data/en_dict").isFile) { "en_dict missing from the Kokoro assets" }
+        if (removed > 0) logger.lifecycle("trimKokoro: removed ${removed / 1_000_000} MB of unused voice data")
+    }
+}
 
 // --- local voice packs bundled into the APK -------------------------------
 //
@@ -472,6 +495,7 @@ afterEvaluate {
     tasks.named("preBuild") {
         dependsOn(downloadSherpa)
         dependsOn(downloadKokoro)
+        dependsOn(trimKokoro)
     }
 }
 
