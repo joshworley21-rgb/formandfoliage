@@ -4,22 +4,19 @@ A CRM for a gardening business: clients, a visit schedule, hours and materials,
 one-click invoicing, quotes customers can accept online, and a website enquiry
 inbox.
 
-It runs as a standalone Android app and as a website, from the same code. The
-only thing behind it is Supabase — there is no server of our own to keep alive.
+The business runs from the native Android app in `native-android/`. The only
+thing behind it is Supabase — there is no server of our own to keep alive.
 
 ## How it fits together
 
-| Piece                                   | What it does                                                                                                                                                                          |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| React SPA (TanStack Router/Start, Vite) | The whole app. Runs in the browser or inside the Android WebView.                                                                                                                     |
-| Supabase                                | Postgres with row-level security, auth, and file storage for invoice PDFs.                                                                                                            |
-| Edge Functions                          | The few jobs that need a server: invoice numbering, sending email, the public enquiry and quote endpoints, overdue reminders, and the AI helpers. See `supabase/functions/README.md`. |
-| Capacitor                               | Wraps the built app as an Android APK. See `ANDROID-APK.md`.                                                                                                                          |
+| Piece                           | What it does                                                                                                                                                                      |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Android app (`native-android/`) | The CRM itself, written in Kotlin. See `native-android/README.md`.                                                                                                                |
+| Supabase                        | Postgres with row-level security, auth, and file storage for invoice PDFs.                                                                                                        |
+| Edge Functions                  | The jobs that need a server: invoice numbering, sending email, the public enquiry and quote endpoints, overdue reminders, and the AI helpers. See `supabase/functions/README.md`. |
+| Customer pages (`src/`)         | A small website with the two pages customers open in a browser: the quote they accept or decline, and the enquiry form linked from the business website.                          |
 
-Invoice and quote PDFs are generated on the device with jsPDF, so no rendering
-service is involved.
-
-## Development
+## Customer pages
 
 Needs [Bun](https://bun.sh).
 
@@ -28,15 +25,12 @@ bun install
 bun run dev      # http://localhost:8080
 ```
 
-| Command             | What it does                                    |
-| ------------------- | ----------------------------------------------- |
-| `bun run dev`       | Development server                              |
-| `bun run build`     | Production web build into `.output/`            |
-| `bun run build:app` | Web build plus `dist-app/` for the Android app  |
-| `bun run app:sync`  | `build:app`, then copy into the Android project |
-| `bun run app:open`  | Open the Android project in Android Studio      |
-| `bun run lint`      | ESLint                                          |
-| `bun run format`    | Prettier                                        |
+| Command          | What it does                       |
+| ---------------- | ---------------------------------- |
+| `bun run dev`    | Development server                 |
+| `bun run build`  | Static build into `.output/public` |
+| `bun run lint`   | ESLint                             |
+| `bun run format` | Prettier                           |
 
 ## Configuration
 
@@ -49,7 +43,7 @@ Edge Function secrets (`supabase secrets set RESEND_API_KEY=...`,
 
 ## Getting paid
 
-Invoices are marked paid by hand from the Invoices screen.
+Invoices are marked paid by hand in the app.
 
 Chasing is per client and off by default: tick **Chase this client about unpaid
 invoices** on the client to let the daily sweep email them once an invoice is
@@ -69,11 +63,12 @@ because something was once done by hand.
 
 ## Deploying
 
-- **Android app** — `ANDROID-APK.md`. GitHub Actions can build the APK for you.
+- **Android app** — `native-android/README.md`. GitHub Actions builds the APK
+  on every push, and publishes a release when run with a tag.
 - **Edge Functions** — `supabase/functions/README.md`.
-- **Website** — `bun run build` produces a static client in `.output/public`,
-  which any static host will serve. It is needed for the public enquiry form and
-  quote links, which customers open in a browser.
+- **Customer pages** — `bun run build` produces a static site in
+  `.output/public`, which any static host will serve. Its address goes in the
+  app's settings as the public site URL, for quote links and the enquiry form.
 
 ## Database changes
 

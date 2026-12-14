@@ -4,6 +4,7 @@
 > rebasing or amending pushed commits).
 
 ## Active Skills & Knowledge
+
 - `.opencode/skills/ui-components.md` (shadcn, Radix, Tailwind best practices)
 - `.opencode/skills/mobile-ux.md` (Capacitor native touch, haptics, gesture handling)
 - `.opencode/skills/visual-review.md` (Playwright headless viewport snapshots)

@@ -7,7 +7,6 @@ import viteReact from "@vitejs/plugin-react";
 import { nitro } from "nitro/vite";
 import { defineConfig, loadEnv } from "vite";
 import tsConfigPaths from "vite-tsconfig-paths";
-import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig(({ mode }) => {
   // Vite exposes VITE_* to the client automatically, but server code reads the
@@ -43,64 +42,6 @@ export default defineConfig(({ mode }) => {
       }),
       viteReact(),
       nitro(),
-      VitePWA({
-        // The client build lands in .output/public (nitro), not dist/ — without
-        // this the worker is written somewhere that never ships and precaches
-        // nothing.
-        outDir: ".output/public",
-        strategies: "generateSW",
-        registerType: "autoUpdate",
-        injectRegister: null,
-        filename: "sw.js",
-        devOptions: { enabled: false },
-        manifest: false,
-        workbox: {
-          globPatterns: ["**/*.{js,css,woff2}"],
-          navigateFallback: "/",
-          navigateFallbackDenylist: [/^\/~oauth/, /^\/api\//],
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: true,
-          importScripts: ["/sw-warmup.js"],
-          runtimeCaching: [
-            {
-              urlPattern: ({ request, url }) =>
-                request.mode === "navigate" &&
-                !url.pathname.startsWith("/~oauth") &&
-                !url.pathname.startsWith("/api/"),
-              handler: "NetworkFirst",
-              options: {
-                cacheName: "html-navigations",
-                networkTimeoutSeconds: 4,
-                expiration: { maxEntries: 40, maxAgeSeconds: 60 * 60 * 24 * 7 },
-              },
-            },
-            {
-              // Backend GET reads: serve the last good response instantly, refresh behind it.
-              urlPattern: ({ request, url }) =>
-                request.method === "GET" &&
-                /\/rest\/v1\//.test(url.pathname) &&
-                /supabase\.co$/.test(url.hostname),
-              handler: "NetworkFirst",
-              options: {
-                cacheName: "api-shells",
-                networkTimeoutSeconds: 3,
-                expiration: { maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 },
-                cacheableResponse: { statuses: [200] },
-              },
-            },
-            {
-              urlPattern: ({ url, sameOrigin }) =>
-                sameOrigin && /\.(?:js|css|png|svg|webmanifest|woff2)$/.test(url.pathname),
-              handler: "CacheFirst",
-              options: {
-                cacheName: "static-assets",
-                expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 30 },
-              },
-            },
-          ],
-        },
-      }),
     ],
   };
 });

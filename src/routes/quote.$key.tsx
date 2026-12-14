@@ -5,7 +5,7 @@ import { LOGO_URL } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
-import { decidePublicQuote, fetchPublicQuote, type PublicQuoteView } from "@/lib/invoicing";
+import { decidePublicQuote, fetchPublicQuote, type PublicQuoteView } from "@/lib/public-api";
 
 export const Route = createFileRoute("/quote/$key")({
   head: () => ({
