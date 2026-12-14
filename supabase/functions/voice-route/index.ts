@@ -292,6 +292,7 @@ async function chat(apiKey: string, messages: ChatMessage[]): Promise<ChatMessag
     apiKey,
     { messages, tools: TOOLS, tool_choice: "auto", temperature: 0.2 },
     "Voice chat",
+    "smart",
   )) as { choices?: { message?: ChatMessage }[] };
   const message = parsed.choices?.[0]?.message;
   if (!message) throw new Error("The assistant returned nothing");

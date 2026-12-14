@@ -27,7 +27,13 @@ table has no anon policy, so this function is the only way in and it returns
 only the fields that page needs.
 
 All AI requests go through `_shared/ai.ts`. By default that is Google Gemini's
-free tier (`GEMINI_API_KEY`, model `gemini-3.5-flash-lite`); set
+free tier (`GEMINI_API_KEY`). Conversations with the owner use
+`gemini-3.8-flash` (about 20 free requests a day) and drop back to
+`gemini-3.5-flash-lite`, then `gemini-3.1-flash-lite`, when a model's free
+allowance runs out; background work starts on Flash-Lite. Every helper's
+instructions open with a short briefing of the business (`_shared/briefing.ts`):
+today's and tomorrow's jobs, money owed and overdue, drafts, unbilled work,
+new enquiries and quotes waiting. Set
 `AI_PROVIDER=openai` and `OPENAI_API_KEY` to use OpenAI instead, and `AI_MODEL`
 to override the model. Errors shown in the app are plain-English; the raw
 response from the AI service goes to the function logs.

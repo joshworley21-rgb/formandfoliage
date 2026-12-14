@@ -19,6 +19,7 @@ import {
 } from "./secretary.ts";
 import { adminClient, type SupabaseClient } from "./supabase.ts";
 import { aiChat } from "./ai.ts";
+import { businessBriefing } from "./briefing.ts";
 import { forgetNote, handOver, loadNotes, notesForPrompt, saveNote } from "./team-notes.ts";
 import {
   draftEmailReply,
@@ -895,9 +896,10 @@ export async function runChat(options: {
   helper: HelperId;
   history: ChatTurn[];
 }): Promise<{ reply: string; actions: Action[]; speaker: HelperId; segments: Segment[] }> {
-  const [profile, notes] = await Promise.all([
+  const [profile, notes, briefing] = await Promise.all([
     loadProfile(options.supabase, options.userId),
     loadNotes(options.userId),
+    businessBriefing(options.supabase).catch(() => ""),
   ]);
   const ctx = {
     supabase: options.supabase,
@@ -916,7 +918,7 @@ export async function runChat(options: {
         profile.businessName,
         londonDate(),
         options.helper,
-        notesForPrompt(notes),
+        [briefing, notesForPrompt(notes)].filter(Boolean).join("\n\n"),
       ),
     },
     ...options.history
@@ -935,6 +937,7 @@ export async function runChat(options: {
         tool_choice: round === MAX_ROUNDS - 1 ? "none" : "auto",
       },
       "Team chat",
+      "smart",
     )) as { choices?: { message?: AssistantMessage }[] };
     const message = parsed.choices?.[0]?.message;
     if (!message) throw new Error("The team returned nothing");

@@ -8,7 +8,10 @@
 //   GEMINI_API_KEY   free key from https://aistudio.google.com/apikey
 //   AI_PROVIDER      optional: "gemini" or "openai". When unset, Gemini is used
 //                    if GEMINI_API_KEY is set, otherwise OpenAI.
-//   AI_MODEL         optional: override the model, e.g. "gemini-3.8-flash".
+//   AI_MODEL         optional: the everyday model (default Flash-Lite).
+//   AI_MODEL_SMART   optional: the model for conversations with the owner
+//                    (default Gemini Flash). Falls back to the everyday model
+//                    when its free daily allowance runs out.
 //   OPENAI_API_KEY   only needed when AI_PROVIDER=openai (or no Gemini key).
 //
 // Errors thrown from here are written for the person using the app; the raw
@@ -16,20 +19,62 @@
 
 type Provider = "gemini" | "openai";
 
-const PROVIDERS: Record<Provider, { url: string; keyName: string; model: string }> = {
+/**
+ * "smart": the owner is waiting on a reply, so use the cleverest free model.
+ * "fast": background work (sorting mail, room chatter), where volume matters.
+ */
+export type AiTier = "smart" | "fast";
+
+const PROVIDERS: Record<
+  Provider,
+  { url: string; keyName: string; model: string; smart: string; spare: string[] }
+> = {
   gemini: {
     url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     keyName: "GEMINI_API_KEY",
-    // Flash-Lite has far higher free daily limits than Flash, and the team
-    // chat can make several requests per message.
+    // Flash-Lite has far higher free daily limits than Flash (about 500
+    // requests a day against 20), so it does the everyday work.
     model: "gemini-3.5-flash-lite",
+    smart: "gemini-3.8-flash",
+    // Each model has its own free allowance: the older Flash-Lite is a
+    // second helping when the first runs out.
+    spare: ["gemini-3.1-flash-lite"],
   },
   openai: {
     url: "https://api.openai.com/v1/chat/completions",
     keyName: "OPENAI_API_KEY",
     model: "gpt-4o-mini",
+    smart: "gpt-4o-mini",
+    spare: [],
   },
 };
+
+/**
+ * Models that just said "no more today", and until when to skip them. Lives
+ * as long as the function instance, which is enough to stop every request in
+ * a busy minute from trying a model that has already run dry.
+ */
+const resting = new Map<string, number>();
+
+/** The models to try, best first, for a tier. */
+export function modelsFor(provider: Provider, tier: AiTier, now = Date.now()): string[] {
+  const config = PROVIDERS[provider];
+  const everyday = Deno.env.get("AI_MODEL")?.trim() || config.model;
+  const smart = Deno.env.get("AI_MODEL_SMART")?.trim() || config.smart;
+  const order = tier === "smart" ? [smart, everyday, ...config.spare] : [everyday, ...config.spare];
+  const unique = [...new Set(order)];
+  const awake = unique.filter((model) => (resting.get(model) ?? 0) <= now);
+  // Never leave nothing to try: if all are resting, try the everyday one.
+  return awake.length ? awake : [everyday];
+}
+
+/** Worth trying the next model: out of allowance, unknown model or a server fault. */
+function tryNext(status: number, detail: string): boolean {
+  if (status === 429 || status >= 500 || status === 404) return true;
+  return (
+    status === 400 && /model/i.test(detail) && /not (found|supported)|unknown|invalid/i.test(detail)
+  );
+}
 
 /** An error whose message is safe to show to the person using the app. */
 export class AiError extends Error {
@@ -91,38 +136,51 @@ export async function aiChat(
   apiKey: string,
   body: Record<string, unknown>,
   label = "AI",
+  tier: AiTier = "fast",
 ): Promise<{ choices?: { message?: Record<string, unknown> & { content?: string | null } }[] }> {
   const provider = aiProvider();
   const config = PROVIDERS[provider];
-  const request: Record<string, unknown> = {
-    ...body,
-    model: Deno.env.get("AI_MODEL")?.trim() || config.model,
-  };
+  const base: Record<string, unknown> = { ...body };
   if (provider === "gemini") {
     // Gemini 3 models think before answering and that thinking counts against
     // max_tokens, so leave room for it. Google also advises keeping their
     // default temperature for these models.
-    if (typeof request.max_tokens === "number") request.max_tokens += 2_048;
-    delete request.temperature;
+    // Flash thinks at "medium" by default, so it gets more room.
+    if (typeof base.max_tokens === "number") base.max_tokens += tier === "smart" ? 4_096 : 2_048;
+    delete base.temperature;
   }
 
-  let response: Response;
-  try {
-    response = await fetch(config.url, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    });
-  } catch (error) {
-    console.error(`${label}: could not reach ${provider}`, error);
-    throw new AiError("Couldn't reach the AI service. Try again shortly.", 502);
-  }
-  if (!response.ok) {
+  const models = modelsFor(provider, tier);
+  let last: { status: number; detail: string } | null = null;
+  for (const [index, model] of models.entries()) {
+    let response: Response;
+    try {
+      response = await fetch(config.url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ...base, model }),
+      });
+    } catch (error) {
+      console.error(`${label}: could not reach ${provider}`, error);
+      throw new AiError("Couldn't reach the AI service. Try again shortly.", 502);
+    }
+    if (response.ok) {
+      if (index > 0)
+        console.log(`${label}: answered by ${model} after ${models[0]} was unavailable`);
+      return await response.json();
+    }
     const detail = (await response.text()).slice(0, 500);
-    console.error(`${label}: ${provider} HTTP ${response.status}`, detail);
-    throw new AiError(friendlyFailure(response.status, provider, detail), 502);
+    console.error(`${label}: ${provider} ${model} HTTP ${response.status}`, detail);
+    last = { status: response.status, detail };
+    if (!tryNext(response.status, detail)) break;
+    // A daily cap rests the model for an hour; a per-minute one, a minute.
+    if (response.status === 429) {
+      resting.set(model, Date.now() + (/per ?day|daily|PerDay/i.test(detail) ? 3_600_000 : 60_000));
+    } else if (response.status === 404 || response.status === 400) {
+      resting.set(model, Date.now() + 3_600_000);
+    }
   }
-  return await response.json();
+  throw new AiError(friendlyFailure(last?.status ?? 502, provider, last?.detail ?? ""), 502);
 }
 
 /** Parse model output as JSON, tolerating a ```json fence around it. */
