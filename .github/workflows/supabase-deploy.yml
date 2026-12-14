@@ -87,7 +87,7 @@ jobs:
       # morning fails the whole deploy with "rate limit exceeded".
       - uses: supabase/setup-cli@v2
         with:
-          version: 3.1.0
+          version: 3.6.0
 
       # config.toml carries a project_id, and if it names a different project
       # from the one being deployed to, the CLI follows the file rather than the
@@ -177,11 +177,12 @@ jobs:
 
       # Deploying never removes a function whose folder has gone, so retired
       # ones are deleted here. Safe to repeat: a function already gone is
-      # skipped. The Monzo bank feed was removed in December 2026.
+      # skipped. The Monzo bank feed and the OpenAI voice were removed in
+      # December 2026.
       - name: Remove retired Edge Functions
         if: ${{ env.DO_FUNCTIONS == 'true' }}
         run: |
-          for name in monzo-connect monzo-callback monzo-sync monzo-webhook; do
+          for name in monzo-connect monzo-callback monzo-sync monzo-webhook voice-speak; do
             supabase functions delete "$name" --remote="$PROJECT_REF" --yes \
               || echo "$name: not deployed, nothing to remove"
           done

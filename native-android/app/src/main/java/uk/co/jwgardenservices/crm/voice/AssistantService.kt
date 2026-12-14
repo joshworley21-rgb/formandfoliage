@@ -208,8 +208,6 @@ class AssistantService : Service() {
     private var manualDrivingMode = false
     private var autoDrivingMode = true
     private var bluetoothDriving = false
-    private var onlineVoice = false
-    private var openAiVoice = OpenAiVoice.DEFAULT
 
     /**
      * Keep the reply on HD Bluetooth media audio (A2DP) while capturing from
@@ -248,7 +246,6 @@ class AssistantService : Service() {
     private var micHeardAnything = false
     @Volatile
     private var hearHintGiven = false
-    private var cloudVoice: CloudVoice? = null
     // Lazy: the base context is only attached after construction, and the
     // profile asset is read once per process on first use.
     private val assistantContext by lazy {
@@ -288,7 +285,6 @@ class AssistantService : Service() {
         // voice has the floor.
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             speaker.stopPlayback()
-            cloudVoice?.stop()
         }
     }
 
@@ -328,7 +324,6 @@ class AssistantService : Service() {
                 lastBargeAt = android.os.SystemClock.elapsedRealtime()
             }
             speaker.stopPlayback()
-            cloudVoice?.stop()
         }
         // The answer to a question the assistant was still asking: kill the
         // audio, take the word as the answer, speak the next item straight
@@ -442,12 +437,6 @@ class AssistantService : Service() {
                 .collect { personaLength = it }
         }
         scope.launch {
-            AssistantPreferences.onlineVoiceFlow(this@AssistantService).collect { onlineVoice = it }
-        }
-        scope.launch {
-            AssistantPreferences.openAiVoiceFlow(this@AssistantService).collect { openAiVoice = it }
-        }
-        scope.launch {
             AssistantPreferences.preferPhoneMicFlow(this@AssistantService)
                 .distinctUntilChanged()
                 .collect {
@@ -491,7 +480,6 @@ class AssistantService : Service() {
             checkBattery()
             // A new call must not inherit a reply from the last one.
             speaker.stopPlayback()
-            cloudVoice?.stop()
             _speaking.value = false
             // Quick resume: with both models already warm the call connects
             // straight away, no dial tone needed. Cold calls ring out while
@@ -685,20 +673,11 @@ class AssistantService : Service() {
                 // Let the ringback track release and the route settle before
                 // the first syllable.
                 delay(150)
-                val online = onlineVoice && !lowBattery &&
-                    withTimeoutOrNull(5_000) {
-                        onlineSpeaker().speak(greeting, openAiVoice.id)
-                    } == true
-                if (online) {
-                    CrashLog.note(this, TAG, "pickup voice=online")
-                    true
-                } else {
-                    // Long enough for a Phonon hiccup and the local fallback to
-                    // load; the drain in PhononSpeech caps its own wait.
-                    withTimeoutOrNull(8_000) {
-                        speaker.speakPickup(speakerId, speed, greeting)
-                    } ?: false
-                }
+                // Long enough for a Phonon hiccup and the local fallback to
+                // load; the drain in PhononSpeech caps its own wait.
+                withTimeoutOrNull(8_000) {
+                    speaker.speakPickup(speakerId, speed, greeting)
+                } ?: false
             } catch (error: Exception) {
                 CrashLog.note(this, TAG, "pickup failed: ${error.message}")
                 false
@@ -845,7 +824,6 @@ class AssistantService : Service() {
         CrashLog.note(this, TAG, "interjection handled: ${text.take(60)}")
         _dialling.value = false
         speaker.stopPlayback()
-        cloudVoice?.stop()
         _speaking.value = false
         _thinking.value = false
         if (!_callActive.value) return
@@ -1029,29 +1007,21 @@ class AssistantService : Service() {
         // connected across tabs without pausing the van's music all day.
         val focused = requestAudioFocus()
         try {
-            CrashLog.note(this, TAG, "reply voice=${if (onlineVoice) "online" else "device"}")
-            // The natural online voice is optional; any failure falls back to
-            // Kokoro rather than leaving the assistant silent.
-            val spokenOnline = onlineVoice && !lowBattery &&
-                runCatching { onlineSpeaker().speak(stripped, openAiVoice.id) }
-                    .getOrDefault(false)
             replyStarted = true
             CrashLog.note(this, TAG, "reply speech starting: ${stripped.take(80)}")
-            if (!spokenOnline) {
-                val drivingPace = if (drivingMode) 0.94f else 1f
-                val personaPace = when (personaTone) {
-                    PersonaTone.Brisk -> 1.04f
-                    PersonaTone.Warm -> 0.98f
-                }
-                // Kokoro applies the 1.04x conversational base and the
-                // per-clause multipliers; this passes the user's pace and
-                // the current mode only.
-                speaker.speakStreaming(
-                    text.trim(),
-                    voice.speakerId,
-                    speed * drivingPace * personaPace,
-                )
+            val drivingPace = if (drivingMode) 0.94f else 1f
+            val personaPace = when (personaTone) {
+                PersonaTone.Brisk -> 1.04f
+                PersonaTone.Warm -> 0.98f
             }
+            // Kokoro applies the 1.04x conversational base and the
+            // per-clause multipliers; this passes the user's pace and
+            // the current mode only.
+            speaker.speakStreaming(
+                text.trim(),
+                voice.speakerId,
+                speed * drivingPace * personaPace,
+            )
         } finally {
             if (focused) abandonAudioFocus()
             CrashLog.note(this, TAG, "reply speech finished")
@@ -1221,9 +1191,6 @@ class AssistantService : Service() {
         }
         return (marker?.toString() ?: "") + VoiceLines.opener() + named
     }
-
-    private fun onlineSpeaker(): CloudVoice =
-        cloudVoice ?: CloudVoice(this).also { cloudVoice = it }
 
     private fun addTurn(turn: AssistantTurn) {
         _turns.value = (_turns.value + turn).takeLast(MAX_TURNS)
@@ -1415,7 +1382,6 @@ class AssistantService : Service() {
         setSpeaker(false)
         ringback.stop()
         speaker.stopPlayback()
-        cloudVoice?.stop()
         _speaking.value = false
         speech.stopListening()
         speech.expectClientName = false
@@ -3574,8 +3540,6 @@ class AssistantService : Service() {
         mediaSession = null
         scope.cancel()
         speaker.stopPlayback()
-        cloudVoice?.close()
-        cloudVoice = null
         // Kokoro is process-scoped too; leave it loaded. The recogniser is
         // process-scoped on purpose: close the microphone,
         // but leave the 190 MB model loaded for the next call.

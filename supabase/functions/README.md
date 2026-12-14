@@ -15,7 +15,6 @@ the phone talks to Supabase directly, and nothing needs a web server.
 | `public-quote`       | new — customer views and answers a quote                         | anyone with the link                     |
 | `payment-reminders`  | `POST /api/public/hooks/payment-reminders`                       | scheduler only, via the service-role key |
 | `voice-route`        | new — the voice assistant's cloud fallback                       | signed-in user                           |
-| `voice-speak`        | new — natural online voice (text in, MP3 out)                    | signed-in user                           |
 | `business-profile`   | new — reads the business website and distils Secretary's profile | signed-in user                           |
 | `enquiry-reply`      | new — Secretary's inbox: sorts an enquiry and drafts a reply     | signed-in user                           |
 | `social-posts`       | new — Secretary's social desk: posts from recent jobs            | signed-in user                           |
@@ -35,10 +34,6 @@ response from the AI service goes to the function logs.
 
 `voice-route` holds the AI key and the illustrative rate card, so the
 assistant can answer live-pricing and quote turns without a key inside the APK.
-`voice-speak` returns an MP3 of the reply only on the OpenAI setup; on Gemini it
-answers 503 at once and the app uses its free on-device Kokoro voice. Only the reply text is sent — not their
-speech; the assistant's clients, jobs, hours and invoices stay on-device
-unless an unknown question is routed online.
 
 `business-profile` is the third AI consumer. It is started only
 when the owner taps "Learn from website" in Settings, fetches a handful of

@@ -55,32 +55,10 @@ enum class KokoroVoice(val speakerId: Int, val label: String) {
     }
 }
 
-/** OpenAI TTS voices supported by `voice-speak`. */
-enum class OpenAiVoice(val id: String, val label: String) {
-    Marin("marin", "Marin — natural, flagship"),
-    Cedar("cedar", "Cedar — warm, grounded"),
-    Fable("fable", "Fable — warm British"),
-    Onyx("onyx", "Onyx — deep"),
-    Nova("nova", "Nova — bright"),
-    Alloy("alloy", "Alloy — neutral"),
-    Echo("echo", "Echo — male"),
-    Shimmer("shimmer", "Shimmer — female"),
-    Sage("sage", "Sage — calm"),
-    Coral("coral", "Coral — friendly"),
-    Ash("ash", "Ash — dry"),
-    ;
-
-    companion object {
-        val DEFAULT = Marin
-    }
-}
-
 private val Context.assistantDataStore by preferencesDataStore(name = "assistant")
 private val VOICE_KEY = stringPreferencesKey("kokoro_voice")
 private val HIGH_QUALITY_KEY = booleanPreferencesKey("kokoro_high_quality")
 private val SPEED_KEY = floatPreferencesKey("kokoro_speed")
-private val ONLINE_VOICE_KEY = booleanPreferencesKey("online_voice")
-private val OPENAI_VOICE_KEY = stringPreferencesKey("openai_voice")
 private val PIPER_KEY = stringPreferencesKey("piper_voice")
 private val MIC_SOURCE_KEY = stringPreferencesKey("mic_source")
 private val PREFER_PHONE_MIC_KEY = booleanPreferencesKey("prefer_phone_mic")
@@ -299,29 +277,6 @@ object AssistantPreferences {
         context.assistantDataStore.edit { preferences ->
             preferences[PHONON_VOICE_KEY] = name
         }
-    }
-
-    /**
-     * The OpenAI cloud voice is retired: the AI now runs on Gemini, which has
-     * no matching voice, so replies always use the on-device voice. A switch
-     * left on from an older version is ignored.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    fun onlineVoiceFlow(context: Context): Flow<Boolean> = flowOf(false)
-
-    suspend fun setOnlineVoice(context: Context, enabled: Boolean) {
-        context.assistantDataStore.edit { it[ONLINE_VOICE_KEY] = enabled }
-    }
-
-    fun openAiVoiceFlow(context: Context): Flow<OpenAiVoice> =
-        context.assistantDataStore.data.map { preferences ->
-            OpenAiVoice.entries.firstOrNull {
-                it.id == preferences[OPENAI_VOICE_KEY]
-            } ?: OpenAiVoice.DEFAULT
-        }
-
-    suspend fun setOpenAiVoice(context: Context, voice: OpenAiVoice) {
-        context.assistantDataStore.edit { it[OPENAI_VOICE_KEY] = voice.id }
     }
 
     /**
