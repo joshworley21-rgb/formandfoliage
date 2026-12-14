@@ -177,12 +177,12 @@ jobs:
 
       # Deploying never removes a function whose folder has gone, so retired
       # ones are deleted here. Safe to repeat: a function already gone is
-      # skipped. The Monzo bank feed and the OpenAI voice were removed in
-      # December 2026.
+      # skipped. The Monzo bank feed, the OpenAI voice and the customer quote and
+      # invoice pages were removed in December 2026.
       - name: Remove retired Edge Functions
         if: ${{ env.DO_FUNCTIONS == 'true' }}
         run: |
-          for name in monzo-connect monzo-callback monzo-sync monzo-webhook voice-speak; do
+          for name in monzo-connect monzo-callback monzo-sync monzo-webhook voice-speak public-quote public-invoice; do
             supabase functions delete "$name" --remote="$PROJECT_REF" --yes \
               || echo "$name: not deployed, nothing to remove"
           done

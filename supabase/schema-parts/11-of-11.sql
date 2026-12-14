@@ -122,13 +122,6 @@ $$;
 revoke all on function public.apply_receipt(uuid,uuid,uuid,numeric,numeric) from public,anon,authenticated;
 grant execute on function public.apply_receipt(uuid,uuid,uuid,numeric,numeric) to service_role;
 
-create table if not exists public.invoice_links (
-  invoice_id uuid primary key references public.invoices(id) on delete cascade,
-  link_key uuid unique not null, expires_at timestamptz not null
-);
-alter table public.invoice_links enable row level security;
-revoke all on public.invoice_links from public, anon, authenticated;
-grant all on public.invoice_links to service_role;
 grant all on public.invoice_receipts to service_role;
 
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;

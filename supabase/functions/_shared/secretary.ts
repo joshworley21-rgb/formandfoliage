@@ -457,9 +457,6 @@ export function money(value: number): string {
 /** The same nudge the Chase list offers, so chat and list agree. */
 export function quoteNudgeText(quote: ChaseQuote, profile: Profile): string {
   const first = quote.contactName.trim().split(/\s+/)[0] || "there";
-  const link = profile.siteUrl
-    ? `\n\nYou can look over it and accept it online here: ${profile.siteUrl}/quote/${quote.publicKey}`
-    : "";
   const sentOn = new Date(`${quote.sentOn}T12:00:00Z`).toLocaleDateString("en-GB", {
     day: "numeric",
     month: "short",
@@ -468,6 +465,6 @@ export function quoteNudgeText(quote: ChaseQuote, profile: Profile): string {
     `Hi ${first},\n\n` +
     `Just checking you received the quote I sent over on ${sentOn} ` +
     `(${quote.number}, ${money(quote.total)}). Happy to answer any questions or adjust anything ` +
-    `if it isn't quite right.${link}\n\nThanks,\n${profile.businessName}`
+    `if it isn't quite right. Just let me know if you'd like to go ahead.\n\nThanks,\n${profile.businessName}`
   );
 }

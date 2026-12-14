@@ -10,9 +10,8 @@ the phone talks to Supabase directly, and nothing needs a web server.
 | `send-invoice-email` | `sendInvoiceEmail` server fn                                     | signed-in user                           |
 | `email-status`       | `getResendStatus` server fn                                      | signed-in user                           |
 | `send-test-email`    | `sendTestEmail` server fn                                        | signed-in user                           |
-| `send-quote-email`   | new — emails a quote with its accept link                        | signed-in user                           |
+| `send-quote-email`   | new — emails a quote to the customer                             | signed-in user                           |
 | `public-enquiry`     | `POST /api/public/enquiry`                                       | anyone (public form)                     |
-| `public-quote`       | new — customer views and answers a quote                         | anyone with the link                     |
 | `payment-reminders`  | `POST /api/public/hooks/payment-reminders`                       | scheduler only, via the service-role key |
 | `voice-route`        | new — the voice assistant's cloud fallback                       | signed-in user                           |
 | `business-profile`   | new — reads the business website and distils Secretary's profile | signed-in user                           |
@@ -21,10 +20,6 @@ the phone talks to Supabase directly, and nothing needs a web server.
 | `secretary-chat`     | new — the Secretary chat button, linked to all of the above      | signed-in user                           |
 | `mailbox`            | new — email inbox over IMAP: sync, sort into folders, drafts     | signed-in user                           |
 | `team`               | new — Team tab: helper threads, Team room, the team's updates    | signed-in user                           |
-
-`public-quote` is how the customer's accept page reaches a quote: the `quotes`
-table has no anon policy, so this function is the only way in and it returns
-only the fields that page needs.
 
 All AI requests go through `_shared/ai.ts`. By default that is Google Gemini's
 free tier (`GEMINI_API_KEY`). Conversations with the owner use

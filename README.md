@@ -1,7 +1,7 @@
 # JW Garden Services CRM
 
 A CRM for a gardening business: clients, a visit schedule, hours and materials,
-one-click invoicing, quotes customers can accept online, and a website enquiry
+one-click invoicing, emailed quotes, and a website enquiry
 inbox.
 
 The business runs from the native Android app in `native-android/`. The only
@@ -14,7 +14,7 @@ thing behind it is Supabase — there is no server of our own to keep alive.
 | Android app (`native-android/`) | The CRM itself, written in Kotlin. See `native-android/README.md`.                                                                                                                |
 | Supabase                        | Postgres with row-level security, auth, and file storage for invoice PDFs.                                                                                                        |
 | Edge Functions                  | The jobs that need a server: invoice numbering, sending email, the public enquiry and quote endpoints, overdue reminders, and the AI helpers. See `supabase/functions/README.md`. |
-| Customer pages (`src/`)         | A small website with the two pages customers open in a browser: the quote they accept or decline, and the enquiry form linked from the business website.                          |
+| Customer pages (`src/`)         | A small website with the page customers open in a browser: the enquiry form linked from the business website.                                                                     |
 
 ## Customer pages
 

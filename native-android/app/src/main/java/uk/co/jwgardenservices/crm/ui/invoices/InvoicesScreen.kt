@@ -592,24 +592,6 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 },
                 onDelete = { deleting = invoice },
             )
-            if (historyId == invoice.id && invoice.status in listOf("sent", "paid")) {
-                fun link(revoke: Boolean) {
-                    scope.launch {
-                        try {
-                            val url = viewModel.invoiceLink(invoice.id, revoke)
-                            if (!revoke) {
-                                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Invoice link", url))
-                            }
-                            toast(if (revoke) "Link revoked" else "New seven-day link copied. Send only to the customer.")
-                        } catch (e: Exception) { toast(e.friendly("Could not update invoice link")) }
-                    }
-                }
-                Row {
-                    TextButton(onClick = { link(false) }) { Text("Copy new 7-day link") }
-                    TextButton(onClick = { link(true) }) { Text("Revoke link") }
-                }
-            }
         }
         }
     }

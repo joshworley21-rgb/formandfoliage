@@ -730,12 +730,10 @@ suspend fun CrmRepository.updateQuote(id: String, draft: QuoteDraft) {
 
 suspend fun CrmRepository.sendQuote(
         quoteId: String,
-        origin: String,
         message: String? = null,
     ): SendQuoteResult {
         val body = buildJsonObject {
             put("quoteId", quoteId)
-            put("origin", origin)
             message?.clean()?.let { put("message", it) }
         }
         val result = OfflineJson.decodeFromString<SendQuoteResult>(

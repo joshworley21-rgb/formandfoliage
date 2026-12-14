@@ -1,7 +1,4 @@
-// Emails a quote to the customer with a link to accept or decline it.
-//
-// No PDF attachment: the whole point is the link, and a quote the customer can
-// accept in two taps beats one they have to open, read and reply to.
+// Emails a quote to the customer. They accept by replying to the email.
 import { requireUser } from "../_shared/supabase.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { isEmailConfigured, sendEmail } from "../_shared/email.ts";
@@ -9,8 +6,6 @@ import { DEFAULT_BUSINESS_NAME, NO_SENDER_MESSAGE, escapeHtml } from "../_shared
 
 type SendQuoteInput = {
   quoteId?: string;
-  /** Public origin the accept link should point at, e.g. https://example.com */
-  origin?: string;
   message?: string | null;
 };
 
@@ -23,8 +18,6 @@ Deno.serve(
     const { userId, supabase } = await requireUser(request);
     const input = (await request.json()) as SendQuoteInput;
     if (!input?.quoteId) throw new Error("quoteId is required");
-    const origin = (input.origin ?? "").replace(/\/$/, "");
-    if (!origin) throw new Error("An origin for the accept link is required");
 
     const { data: quote, error } = await supabase
       .from("quotes")
@@ -59,7 +52,6 @@ Deno.serve(
     // Replies go wherever the inbox is; the From address only has to be on a
     // domain Resend has verified.
     const replyTo = settings?.reply_to_email || null;
-    const link = `${origin}/quote/${quote.public_key}`;
 
     type ItemRow = { description: string; quantity: number; unit_price: number; amount: number };
     const rows = ((items ?? []) as ItemRow[])
@@ -99,10 +91,7 @@ Deno.serve(
         </tbody>
       </table>
       ${quote.valid_until ? `<p style="color:#6e7672;font-size:14px">This quote is valid until ${escapeHtml(quote.valid_until)}.</p>` : ""}
-      <p style="margin:28px 0">
-        <a href="${link}" style="background:#2f6b46;color:#fff;padding:12px 22px;border-radius:10px;text-decoration:none;display:inline-block;font-weight:bold">View and accept your quote</a>
-      </p>
-      <p style="color:#6e7672;font-size:13px">Or copy this link into your browser:<br/>${link}</p>
+      <p style="margin:28px 0">Happy to go ahead? Just reply to this email and I'll get you booked in.</p>
       ${quote.terms ? `<p style="color:#6e7672;font-size:13px;margin-top:24px">${escapeHtml(quote.terms).replace(/\n/g, "<br/>")}</p>` : ""}
       <p>Many thanks,<br/>${escapeHtml(businessName)}</p>
     </div>`;

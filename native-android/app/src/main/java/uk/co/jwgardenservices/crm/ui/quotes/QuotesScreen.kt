@@ -28,7 +28,6 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.HowToReg
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.RequestQuote
 import androidx.compose.material.icons.outlined.Send
@@ -76,7 +75,6 @@ import uk.co.jwgardenservices.crm.domain.lineAmount
 import uk.co.jwgardenservices.crm.domain.money
 import uk.co.jwgardenservices.crm.domain.moneyCompact
 import uk.co.jwgardenservices.crm.domain.parseDate
-import uk.co.jwgardenservices.crm.domain.quoteLink
 import uk.co.jwgardenservices.crm.domain.quoteTotals
 import uk.co.jwgardenservices.crm.ui.CrmViewModel
 import uk.co.jwgardenservices.crm.ui.common.DateField
@@ -86,7 +84,6 @@ import uk.co.jwgardenservices.crm.ui.common.ErrorState
 import uk.co.jwgardenservices.crm.ui.common.JwDialog
 import uk.co.jwgardenservices.crm.ui.common.LoadingState
 import uk.co.jwgardenservices.crm.ui.common.OptionPicker
-import uk.co.jwgardenservices.crm.ui.common.ShareText
 import uk.co.jwgardenservices.crm.ui.common.StatusChip
 import uk.co.jwgardenservices.crm.ui.common.StatusStripe
 import uk.co.jwgardenservices.crm.ui.common.StatusTile
@@ -98,9 +95,6 @@ import uk.co.jwgardenservices.crm.ui.common.ForestCard
 import uk.co.jwgardenservices.crm.ui.common.JwCard
 import uk.co.jwgardenservices.crm.ui.common.PillButton
 import uk.co.jwgardenservices.crm.ui.common.SectionLabel
-
-private const val SITE_URL_MISSING =
-    "Add your website address in Settings first — the customer needs a link to accept the quote."
 
 private data class QuoteEditorState(
     val quote: Quote?,
@@ -158,7 +152,6 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
     val awaiting = shown.count { it.second == "sent" }
     val awaitingTotal = withStatus.filter { it.second == "sent" }.sumOf { it.first.total }
 
-    val origin = state.settings?.publicSiteUrl?.trim()?.trimEnd('/')
     val warning = JwTheme.colors.attention
     val pendingQuote by viewModel.pendingQuoteDraft.collectAsStateWithLifecycle()
 
@@ -190,25 +183,8 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
     }
 
     fun openSend(quote: Quote) {
-        if (origin.isNullOrBlank()) {
-            toast(SITE_URL_MISSING)
-            return
-        }
         sendError = null
         sendingQuote = quote
-    }
-
-    fun shareLink(quote: Quote) {
-        if (origin.isNullOrBlank()) {
-            toast(SITE_URL_MISSING)
-            return
-        }
-        val link = quoteLink(quote.publicKey, origin)
-        ShareText.share(
-            context = context,
-            text = "Quote ${quote.number} from Form & Foliage: $link",
-            title = "Share quote link",
-        )
     }
 
     fun setStatus(quote: Quote, status: String) {
@@ -373,7 +349,7 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                     EmptyState(
                         icon = Icons.Outlined.RequestQuote,
                         title = "No quotes yet",
-                        body = "Price up the first job and send the customer a link they can accept with one tap.",
+                        body = "Price up the first job and email it to the customer.",
                     )
                 }
             } else {
@@ -404,7 +380,6 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                         warning = warning,
                         onEdit = { openEdit(quote) },
                         onSend = { openSend(quote) },
-                        onLink = { shareLink(quote) },
                         onStatus = { next -> setStatus(quote, next) },
                         onDuplicate = { duplicate(quote) },
                         onDelete = { deleting = quote },
@@ -464,23 +439,18 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                 }
             },
             onSend = { message ->
-                val site = origin
-                if (site.isNullOrBlank()) {
-                    toast(SITE_URL_MISSING)
-                } else {
-                    scope.launch {
-                        sendError = null
-                        try {
-                            val result = viewModel.sendQuote(quote.id, site, message)
-                            if (result.sent) {
-                                toast("Quote emailed to ${result.to ?: "the customer"}")
-                            } else {
-                                toast(result.reason ?: "Email is not set up yet")
-                            }
-                            sendingQuote = null
-                        } catch (error: Exception) {
-                            sendError = error.friendly("Could not send the quote")
+                scope.launch {
+                    sendError = null
+                    try {
+                        val result = viewModel.sendQuote(quote.id, message)
+                        if (result.sent) {
+                            toast("Quote emailed to ${result.to ?: "the customer"}")
+                        } else {
+                            toast(result.reason ?: "Email is not set up yet")
                         }
+                        sendingQuote = null
+                    } catch (error: Exception) {
+                        sendError = error.friendly("Could not send the quote")
                     }
                 }
             },
@@ -491,7 +461,7 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
         JwAlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete ${quote.number}?") },
-            text = { Text("This removes the quote and its lines. A link already sent will stop working.") },
+            text = { Text("This removes the quote and its lines.") },
             confirmButton = {
                 TextButton(onClick = { delete(quote) }) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
@@ -512,7 +482,6 @@ private fun QuoteCard(
     warning: Color,
     onEdit: () -> Unit,
     onSend: () -> Unit,
-    onLink: () -> Unit,
     onStatus: (String) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
@@ -637,14 +606,6 @@ private fun QuoteCard(
                                 onClick = {
                                     menuOpen = false
                                     onSend()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Share link") },
-                                leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
-                                onClick = {
-                                    menuOpen = false
-                                    onLink()
                                 },
                             )
                             if (display == "sent") {

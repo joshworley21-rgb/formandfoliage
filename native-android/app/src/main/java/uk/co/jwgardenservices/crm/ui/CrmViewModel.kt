@@ -319,14 +319,6 @@ class CrmViewModel(
             repository.createInvoiceOrHold(input)
         }
 
-    suspend fun invoiceLink(id: String, revoke: Boolean): String {
-        val result = repository.invokeFunction("invoice-payments", buildJsonObject {
-            put("action", if (revoke) "revoke" else "link")
-            put("invoiceId", id)
-        })
-        return if (revoke) "" else org.json.JSONObject(result).getString("url")
-    }
-
     suspend fun recordPayment(invoice: Invoice, pence: Long, request: String) = withSavingResult {
         repository.invokeFunction("invoice-payments", buildJsonObject {
             put("action", "record")
@@ -399,11 +391,10 @@ class CrmViewModel(
 
     suspend fun sendQuote(
         quoteId: String,
-        origin: String,
         message: String? = null,
     ): SendQuoteResult = withSavingResult {
         runCatching { syncEngine.syncNow() }
-        repository.sendQuote(quoteId, origin, message)
+        repository.sendQuote(quoteId, message)
     }
 
     suspend fun setQuoteStatus(id: String, status: String) {

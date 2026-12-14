@@ -79,12 +79,6 @@ verify_jwt = false
 [functions.payment-reminders]
 verify_jwt = false
 
-# Public: the customer opens their quote from an emailed link and accepts or
-# declines it without an account. The quotes table has no anon policy, so this
-# function is the only way that data is reachable.
-[functions.public-quote]
-verify_jwt = false
-
 # Public: Resend posts delivery reports here and has no JWT to present. Every
 # request is checked against RESEND_WEBHOOK_SECRET before anything is written.
 [functions.resend-webhook]
@@ -93,5 +87,3 @@ verify_jwt = false
 [functions.invoice-payments]
 verify_jwt = true
 
-[functions.public-invoice]
-verify_jwt = false

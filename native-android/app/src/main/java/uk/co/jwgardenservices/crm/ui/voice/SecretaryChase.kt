@@ -45,7 +45,6 @@ import uk.co.jwgardenservices.crm.data.model.Client
 import uk.co.jwgardenservices.crm.data.model.Quote
 import uk.co.jwgardenservices.crm.data.model.Settings
 import uk.co.jwgardenservices.crm.domain.money
-import uk.co.jwgardenservices.crm.domain.quoteLink
 import uk.co.jwgardenservices.crm.ui.CrmViewModel
 import uk.co.jwgardenservices.crm.ui.common.DialogTitle
 import uk.co.jwgardenservices.crm.ui.common.JwCard
@@ -340,13 +339,11 @@ private fun sentLabel(quote: Quote): String {
 /** The nudge, in the owner's voice; edited here, sent from their own app. */
 fun quoteNudgeText(quote: Quote, settings: Settings?): String {
     val first = quote.contactName.trim().split(" ").firstOrNull()?.takeIf { it.isNotBlank() } ?: "there"
-    val origin = settings?.publicSiteUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
-    val link = origin?.let { "\n\nYou can look over it and accept it online here: ${quoteLink(quote.publicKey, it)}" }.orEmpty()
     val sign = settings?.businessName?.takeIf { it.isNotBlank() } ?: "Form & Foliage"
     return "Hi $first,\n\n" +
         "Just checking you received the quote I sent over on ${sentLabel(quote)} " +
         "(${quote.number}, ${money(quote.total)}). Happy to answer any questions or adjust anything " +
-        "if it isn't quite right.$link\n\nThanks,\n$sign"
+        "if it isn't quite right. Just let me know if you'd like to go ahead.\n\nThanks,\n$sign"
 }
 
 @Composable

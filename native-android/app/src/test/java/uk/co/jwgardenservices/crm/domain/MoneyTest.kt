@@ -51,14 +51,6 @@ class MoneyTest {
     }
 
     @Test
-    fun `quote links trim a trailing slash`() {
-        assertEquals(
-            "https://example.test/quote/abc",
-            quoteLink("abc", "https://example.test/"),
-        )
-    }
-
-    @Test
     fun `a timestamp with an offset parses`() {
         val instant = parseTimestamp("2026-03-17T09:00:00+00:00")
         assertTrue(instant != null)

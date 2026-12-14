@@ -48,6 +48,3 @@ fun displayQuoteStatus(
     today: LocalDate = LocalDate.now(),
 ): String = if (isQuoteExpired(status, validUntil, today)) "expired" else status
 
-/** Where a customer goes to accept or decline. */
-fun quoteLink(publicKey: String, origin: String): String =
-    "${origin.trimEnd('/')}/quote/$publicKey"

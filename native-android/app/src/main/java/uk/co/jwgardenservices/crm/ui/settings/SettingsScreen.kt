@@ -569,7 +569,7 @@ fun SettingsScreen(
         if (group == SettingsGroup.BUSINESS) item {
             SectionCard(
                 title = "Website and enquiries",
-                subtitle = "Where quote links and the enquiry form live.",
+                subtitle = "Your website, and where the enquiry form lives.",
                 leadingIcon = Icons.Outlined.Language,
             ) {
                 Column(
