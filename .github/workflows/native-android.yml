@@ -208,10 +208,14 @@ jobs:
           apk=$(find apk -name '*.apk' | head -n 1)
           [ -n "$apk" ] || { echo "::error::No APK in the build artifact."; exit 1; }
           cp "$apk" "form-and-foliage-$TAG.apk"
+          # "Build N" is the APK's versionCode (the run number): the app's
+          # update check reads it from the notes to know whether it is newer.
+          notes="Form & Foliage native Android build from $GITHUB_SHA. Build ${{ github.run_number }}."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "form-and-foliage-$TAG.apk" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes "$notes" --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" "form-and-foliage-$TAG.apk" \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "$TAG" --notes "Form & Foliage native Android build from $GITHUB_SHA."
+              --title "$TAG" --notes "$notes"
           fi

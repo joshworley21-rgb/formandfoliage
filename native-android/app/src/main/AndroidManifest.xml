@@ -3,6 +3,12 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Optional time on site: arrival and departure at today's jobs, off until switched on in Settings. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- In-app updates: opens Android's installer for a downloaded release APK. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- Sentry's own kill-switch, in case the removal above is ever outvoted. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -101,6 +107,11 @@
         <!-- Double-press the headset stem or the van's hands-free button to
              start a call. Stands down while a call is up, where the
              AssistantService MediaSession owns the button. -->
+        <!-- Arrival and departure at a job's address (SiteWatch); only the app's own alerts reach it. -->
+        <receiver
+            android:name=".data.site.SiteReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".voice.MissedCallReceiver"
             android:exported="true">

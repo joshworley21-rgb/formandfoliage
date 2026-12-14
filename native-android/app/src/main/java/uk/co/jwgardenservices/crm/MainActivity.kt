@@ -111,6 +111,12 @@ class MainActivity : FragmentActivity() {
             uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openHome.value = true
             intent.removeExtra(EXTRA_OPEN_HOME)
         }
+        // The 5pm wrap-up opens Home with Mark all ready.
+        if (intent?.getBooleanExtra(EXTRA_OPEN_WRAP_UP, false) == true) {
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openHome.value = true
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openWrapUp.value = true
+            intent.removeExtra(EXTRA_OPEN_WRAP_UP)
+        }
         // The month-end nudge opens on the invoices, where Bill all is.
         if (intent?.getBooleanExtra(EXTRA_OPEN_BILLING, false) == true) {
             uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openBilling.value = true
@@ -155,6 +161,7 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_OPEN_HOME = "open_home"
+        const val EXTRA_OPEN_WRAP_UP = "open_wrap_up"
         const val EXTRA_OPEN_BILLING = "open_billing"
         const val EXTRA_SEND_INVOICE = "send_invoice_id"
         const val EXTRA_FORWARD = "forward_intent"

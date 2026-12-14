@@ -267,6 +267,11 @@ fun DashboardScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
         ) {
+        // A new version of the app, when GitHub has one; hidden otherwise.
+        item {
+            UpdateCard()
+        }
+
         // The working day first: the next job, with call and navigate to hand.
         item {
             TodayCard(jobs = todayJobs, clients = state.clients, onOpenSchedule = onOpenSchedule)

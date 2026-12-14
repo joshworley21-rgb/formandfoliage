@@ -540,6 +540,9 @@ object PendingNavigation {
     val openHome = kotlinx.coroutines.flow.MutableStateFlow(false)
     val openBilling = kotlinx.coroutines.flow.MutableStateFlow(false)
 
+    /** The 5pm wrap-up: Home, with today's visits ready to confirm. */
+    val openWrapUp = kotlinx.coroutines.flow.MutableStateFlow(false)
+
     /** An invoice the secretary has ready: open its Send screen with this message. */
     data class SendInvoice(val invoiceId: String, val message: String?)
 

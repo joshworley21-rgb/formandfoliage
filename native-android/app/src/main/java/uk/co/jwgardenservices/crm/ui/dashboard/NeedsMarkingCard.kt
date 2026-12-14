@@ -17,6 +17,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +79,14 @@ fun NeedsMarkingCard(state: CrmUiState, viewModel: CrmViewModel) {
     var logging by remember { mutableStateOf<ScheduledJob?>(null) }
     var missing by remember { mutableStateOf<ScheduledJob?>(null) }
     var markingAll by remember { mutableStateOf(false) }
+    // The 5pm wrap-up notification lands here with Mark all open.
+    val wrapUp by uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openWrapUp.collectAsState()
+    LaunchedEffect(wrapUp) {
+        if (wrapUp) {
+            markingAll = true
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openWrapUp.value = false
+        }
+    }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun name(job: ScheduledJob) = clients[job.clientId]?.name ?: "A client"
@@ -240,7 +250,20 @@ private fun MarkAllDialog(
     onDismiss: () -> Unit,
     onConfirm: (List<Pair<ScheduledJob, Double>>) -> Unit,
 ) {
-    val hours = remember { mutableStateMapOf<String, String>() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Ready to confirm: the time on site where the phone saw it, else the booked time.
+    val onSite = remember(jobs) {
+        jobs.associate { job -> job.id to uk.co.jwgardenservices.crm.data.site.SiteWatch.times(context, job.id) }
+    }
+    val hours = remember(jobs) {
+        mutableStateMapOf<String, String>().apply {
+            jobs.forEach { job ->
+                val seen = uk.co.jwgardenservices.crm.data.site.SiteWatch.hours(context, job.id)
+                val value = seen ?: (job.durationMinutes / 60.0).takeIf { it > 0 }
+                if (value != null) put(job.id, uk.co.jwgardenservices.crm.ui.common.TimeChoices.hoursText(value))
+            }
+        }
+    }
     val ready = jobs.all { (hours[it.id]?.toDoubleOrNull() ?: 0.0) > 0 }
     val total = jobs.sumOf { job ->
         val h = hours[job.id]?.toDoubleOrNull() ?: 0.0
@@ -257,7 +280,8 @@ private fun MarkAllDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Pick the hours for each. Use Log on a single job for materials or notes.",
+                    text = "Check the hours for each: filled in from your time on site where the phone saw it, " +
+                    "otherwise the booked time. Use Log on a single job for materials or notes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -265,6 +289,14 @@ private fun MarkAllDialog(
                     Column {
                         Text(clients[job.clientId]?.name ?: "A client", style = MaterialTheme.typography.titleSmall)
                         Text(slot(job), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            onSite[job.id]?.let { (arrived, left) ->
+                                "On site ${uk.co.jwgardenservices.crm.domain.SiteTime.label(arrived, left)}, " +
+                                    "${java.time.Instant.ofEpochMilli(arrived).formatTime()}–${java.time.Instant.ofEpochMilli(left).formatTime()}"
+                            } ?: "Booked time — check it",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         HoursDropdown(
                             value = hours[job.id].orEmpty(),
                             onValueChange = { hours[job.id] = it },

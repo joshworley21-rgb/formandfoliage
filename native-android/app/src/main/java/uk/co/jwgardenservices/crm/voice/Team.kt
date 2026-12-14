@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import uk.co.jwgardenservices.crm.core.CrashLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -180,8 +181,13 @@ data class ThreadSummary(val helper: String, val last: TeamMessage? = null, val 
  */
 object TeamStore {
 
-    /** The request or its answer was lost on the way; the server may still have done the work. */
-    private class NoConnection : IllegalStateException("No connection — try again when you have signal.")
+    /**
+     * The request or its answer was lost on the way. [maybeSent]: it may have
+     * reached the server, which may still have done the work; false when the
+     * phone never got through at all (no signal, no route).
+     */
+    private class NoConnection(val maybeSent: Boolean) :
+        IllegalStateException("No connection — try again when you have signal.")
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -273,7 +279,11 @@ object TeamStore {
                     json.decodeFromString(serializer, text)
                 }
             } catch (failure: java.io.IOException) {
-                throw NoConnection()
+                throw NoConnection(
+                    maybeSent = failure !is java.net.UnknownHostException &&
+                        failure !is java.net.ConnectException &&
+                        failure !is java.net.NoRouteToHostException,
+                )
             }
         }
 
@@ -345,17 +355,31 @@ object TeamStore {
                 Sent.serializer(),
             )
         }
-        if (result.exceptionOrNull() is NoConnection && replyArrived(helper, trimmed)) {
+        val noConnection = result.exceptionOrNull() as? NoConnection
+        if (noConnection?.maybeSent == true && replyArrived(helper, trimmed)) {
             _busy.update { it - helper.id }
             loadThreads()
             return
         }
+        // No signal: the phone's own AI answers from the saved data, if it is installed.
+        val offline = if (noConnection != null) offlineAnswer(context, helper, trimmed) else null
         _busy.update { it - helper.id }
         _messages.update { all ->
             val list = all[helper.id].orEmpty().filter { it.id != pending.id }
             val added = result.getOrNull()?.let { sent ->
                 listOfNotNull(sent.sent) + sent.replies.ifEmpty { listOfNotNull(sent.reply) }
-            } ?: listOf(
+            } ?: if (offline != null) {
+                listOf(
+                    pending,
+                    TeamMessage(
+                        id = "offline-${System.nanoTime()}",
+                        helper = helper.id,
+                        author = "helper",
+                        content = "$offline\n\n" + OFFLINE_NOTE,
+                        createdAt = Instant.now().toString(),
+                    ),
+                )
+            } else listOf(
                 pending,
                 TeamMessage(
                     id = "error-${System.nanoTime()}",
@@ -368,6 +392,34 @@ object TeamStore {
             all + (helper.id to list + added)
         }
         loadThreads()
+    }
+
+    private const val OFFLINE_NOTE =
+        "(Answered on your phone with no signal, from what's saved on it. " +
+            "The team hasn't seen this: ask again when you're back online for anything that needs doing.)"
+
+    /**
+     * The phone's own model answers from the business data saved on the phone.
+     * Null when no model is installed, memory is short or it has nothing to say.
+     */
+    private suspend fun offlineAnswer(context: Context, helper: Helper, question: String): String? {
+        if (!LocalLlm.isInstalled(context)) return null
+        val facts = runCatching { AssistantContext().snapshot(emptyList(), emptyList()) }
+            .onFailure { CrashLog.note(context, "TeamStore", "offline snapshot failed: ${it.message}") }
+            .getOrNull() ?: return null
+        val rules = "You are ${helper.title}, one of the owner's helpers in a one-person UK " +
+            "garden maintenance business. There is no internet right now, so answer only from the " +
+            "facts below, in two or three short sentences, in British English. If the facts don't " +
+            "cover it, or it needs something done (sending, booking, emailing), say it will have to " +
+            "wait until there's signal. Never invent names, amounts or times.\n\nFacts:\n"
+        return LocalLlm.generate(
+            context,
+            systemFor = { model -> rules + facts.take(if (model.leanPrompts) 2_500 else 6_000) },
+            question = question,
+            maxTokens = 220,
+            temperature = 0.2,
+            smart = true,
+        )
     }
 
     /**

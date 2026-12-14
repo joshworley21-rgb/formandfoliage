@@ -1037,6 +1037,10 @@ fun SettingsScreen(
         }
 
         item {
+            SiteTrackingCard()
+        }
+
+        item {
             SectionCard(
                 title = "Security",
                 subtitle = "Lock the workspace when the app reopens.",

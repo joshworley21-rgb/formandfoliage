@@ -134,6 +134,15 @@ The foundation is in place:
   clients with jobs still to mark are left out and named) and the notification
   opens Invoices, where Check and send all goes through the drafts. Nothing is
   sent without that check.
+- In-app updates: Home shows "Update available" when the latest GitHub release
+  has a higher build number (the release notes carry "Build N", the APK's
+  versionCode); one tap downloads it and opens Android's installer.
+- Time on site (Settings, off by default): proximity alerts around today's job
+  addresses record arrival and departure on the phone. At 5pm the wrap-up
+  notification opens Mark all with each visit's hours filled in from the time
+  on site, or the booked time where the phone didn't see it.
+- Team chat with no signal: if an on-device model is installed, it answers
+  from the data saved on the phone and says the team hasn't seen it.
 - Client photo history: the camera icon on a client card shows photos from all
   of their jobs (owner only).
 - App lock: optional fingerprint / phone-PIN gate. On by default, toggle in
