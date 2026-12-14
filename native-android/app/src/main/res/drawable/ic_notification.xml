@@ -1,34 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Status-bar silhouette: the Form & Foliage mark, solid white. -->
+<!-- Status-bar silhouette: the leaf tile mark, solid white. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="120"
-    android:viewportHeight="160">
+    android:viewportWidth="100"
+    android:viewportHeight="100">
 
     <path
-        android:pathData="M38,74 A22,22 0 0 1 82,74 L82,124 A22,22 0 0 1 38,124 Z"
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="8"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:pathData="M18,8 H36 A10,10 0 0 1 46,18 V36 A10,10 0 0 1 36,46 H18 A10,10 0 0 1 8,36 V18 A10,10 0 0 1 18,8 Z M18,54 H36 A10,10 0 0 1 46,64 V82 A10,10 0 0 1 36,92 H18 A10,10 0 0 1 8,82 V64 A10,10 0 0 1 18,54 Z M64,54 H82 A10,10 0 0 1 92,64 V82 A10,10 0 0 1 82,92 H64 A10,10 0 0 1 54,82 V64 A10,10 0 0 1 64,54 Z"
+        android:fillColor="#FFFFFFFF" />
     <path
-        android:pathData="M61,30 C61,50 60,58 60,96"
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="8"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M57,38 C50,24 38,27 36,42 C46,47 54,45 57,38 Z"
-        android:fillColor="#FFFFFFFF"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="6"
-        android:strokeLineJoin="round" />
-    <path
-        android:pathData="M63,34 C70,18 85,21 87,38 C76,47 66,44 63,34 Z"
-        android:fillColor="#FFFFFFFF"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="6"
-        android:strokeLineJoin="round" />
+        android:pathData="M54,46 V24 C54,15 61,8 70,8 H92 V30 C92,39 85,46 76,46 Z"
+        android:fillColor="#FFFFFFFF" />
 </vector>

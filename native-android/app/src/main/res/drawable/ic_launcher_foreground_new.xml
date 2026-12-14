@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive-icon foreground: the brand mark inset into the 108dp canvas so
-     nothing falls outside the launcher's safe zone. -->
+<!-- Adaptive-icon foreground: the leaf tile inset into the 108dp canvas so
+     every tile sits inside the launcher's 66dp safe zone. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/ic_brand_mark"
-    android:inset="20dp" />
+    android:drawable="@drawable/ic_launcher_mark"
+    android:inset="25dp" />
