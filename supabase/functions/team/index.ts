@@ -34,6 +34,9 @@ type Input = {
   id?: string;
   index?: number;
   voice?: string;
+  // Team notes: "save" (add, or change when id is given) or "delete".
+  op?: string;
+  content?: string;
 };
 
 const IDS = Object.keys(HELPERS) as HelperId[];
@@ -249,6 +252,39 @@ Deno.serve(
           if (error) throw error;
         }
         return json(await loadVoiceInfo(caller.supabase, userId));
+      }
+
+      case "notes": {
+        // The shared team notes: list them, or add, change or delete one.
+        const op = clean(input.op, 10);
+        const id = clean(input.id, 64);
+        const content = clean(input.content, 300).replace(/\s+/g, " ");
+        if (op === "delete" && id) {
+          const { error } = await admin
+            .from("team_notes")
+            .delete()
+            .eq("user_id", userId)
+            .eq("id", id);
+          if (error) throw error;
+        } else if (op === "save" && content) {
+          const { error } = id
+            ? await admin
+                .from("team_notes")
+                .update({ content, updated_at: new Date().toISOString() })
+                .eq("user_id", userId)
+                .eq("id", id)
+            : await admin
+                .from("team_notes")
+                .insert({ user_id: userId, content, saved_by: "owner" });
+          if (error) throw error;
+        }
+        const { data, error } = await admin
+          .from("team_notes")
+          .select("id, content, saved_by, created_at")
+          .eq("user_id", userId)
+          .order("created_at", { ascending: true });
+        if (error) throw error;
+        return json({ notes: data ?? [] });
       }
 
       case "done": {

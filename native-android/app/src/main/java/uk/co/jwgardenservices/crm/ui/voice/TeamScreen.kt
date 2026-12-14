@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AssistChip
@@ -108,6 +109,7 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
     var calling by rememberSaveable { mutableStateOf(false) }
     var openKey by rememberSaveable { mutableStateOf<String?>(null) }
     var replyOnOpen by rememberSaveable { mutableStateOf(false) }
+    var notesOpen by rememberSaveable { mutableStateOf(false) }
     val requested by TeamNav.requested.collectAsStateWithLifecycle()
 
     LaunchedEffect(requested) {
@@ -117,13 +119,18 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
             calling = target.call
             openKey = target.openKey
             replyOnOpen = target.reply
+            notesOpen = false
             TeamNav.requested.value = null
         }
     }
 
     val helper = helperId?.let { Helper.of(it) }
     when {
-        helper == null -> ThreadList(onOpen = { helperId = it.id })
+        helper == null && notesOpen -> {
+            BackHandler { notesOpen = false }
+            TeamNotesScreen(onBack = { notesOpen = false })
+        }
+        helper == null -> ThreadList(onOpen = { helperId = it.id }, onNotes = { notesOpen = true })
         calling -> {
             BackHandler { calling = false }
             Column(Modifier.fillMaxSize()) {
@@ -230,7 +237,7 @@ private fun Avatar(helper: Helper, size: Int = 44) {
 }
 
 @Composable
-private fun ThreadList(onOpen: (Helper) -> Unit) {
+private fun ThreadList(onOpen: (Helper) -> Unit, onNotes: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val threads by TeamStore.threads.collectAsStateWithLifecycle()
@@ -262,6 +269,9 @@ private fun ThreadList(onOpen: (Helper) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            IconButton(onClick = onNotes) {
+                Icon(Icons.Outlined.EditNote, contentDescription = "Team notes")
             }
             if (checking) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)

@@ -222,6 +222,17 @@ object TeamStore {
     @Serializable
     data class Voice(val voice: String = "", val isDefault: Boolean = false)
 
+    /** A fact every helper reads before answering ("the Smiths are away in January"). */
+    @Serializable
+    data class Note(
+        val id: String,
+        val content: String,
+        @SerialName("saved_by") val savedBy: String = "owner",
+    )
+
+    @Serializable
+    private data class Notes(val notes: List<Note> = emptyList())
+
     @Serializable
     private data class ErrorBody(val error: String? = null)
 
@@ -425,6 +436,34 @@ object TeamStore {
      * The owner's voice and rules, which Fern's posts and Ivy's replies follow.
      * isDefault: nothing saved in the app, so the website's writing rules apply.
      */
+    suspend fun loadNotes(): Result<List<Note>> = runCatching {
+        call("notes", JsonObject(emptyMap()), Notes.serializer()).notes
+    }
+
+    /** Adds a note, or changes the one with [id]. */
+    suspend fun saveNote(content: String, id: String? = null): Result<List<Note>> = runCatching {
+        call(
+            "notes",
+            buildJsonObject {
+                put("op", "save")
+                put("content", content)
+                if (id != null) put("id", id)
+            },
+            Notes.serializer(),
+        ).notes
+    }
+
+    suspend fun deleteNote(id: String): Result<List<Note>> = runCatching {
+        call(
+            "notes",
+            buildJsonObject {
+                put("op", "delete")
+                put("id", id)
+            },
+            Notes.serializer(),
+        ).notes
+    }
+
     suspend fun loadVoice(): Result<Voice> = runCatching {
         call("voice", JsonObject(emptyMap()), Voice.serializer())
     }

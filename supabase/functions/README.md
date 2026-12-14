@@ -32,6 +32,13 @@ free tier (`GEMINI_API_KEY`, model `gemini-3.5-flash-lite`); set
 to override the model. Errors shown in the app are plain-English; the raw
 response from the AI service goes to the function logs.
 
+The Team helpers share two things between their chats (`_shared/team-notes.ts`):
+**team notes**, short facts in `team_notes` that every helper reads before
+answering and saves with `save_note` when the owner tells one of them something
+lasting; and **handovers**, where `hand_over` posts an unread message into a
+teammate's thread so the job is waiting there. The owner edits the notes from
+the Team tab.
+
 `voice-route` holds the AI key and the illustrative rate card, so the
 assistant can answer live-pricing and quote turns without a key inside the APK.
 
