@@ -101,11 +101,16 @@ data class Invoice(
     val status: String = "draft",
     @SerialName("sent_at") val sentAt: String? = null,
     @SerialName("paid_at") val paidAt: String? = null,
+    val received: Double? = null,
     @SerialName("pdf_path") val pdfPath: String? = null,
     val notes: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
-)
+) {
+    @get:androidx.room.Ignore
+    val balance: Double get() = if (status == "paid") 0.0 else
+        uk.co.jwgardenservices.crm.domain.round2((total - (received ?: 0.0)).coerceAtLeast(0.0))
+}
 
 /**
  * One recurring cost of running the business: the van, insurance, tools,
@@ -262,6 +267,8 @@ data class NewInvoiceInput(
     val dueInDays: Int? = null,
     /** Typed lines not tied to a visit: a one-off job. */
     val lines: List<OneOffLine> = emptyList(),
+    val requestId: String = java.util.UUID.randomUUID().toString(),
+    val expectedTotal: Double? = null,
 )
 
 /** One typed line on a one-off invoice: "Fence panels fitted", 6 x £45. */

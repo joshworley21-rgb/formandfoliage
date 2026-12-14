@@ -89,3 +89,9 @@ verify_jwt = false
 # request is checked against RESEND_WEBHOOK_SECRET before anything is written.
 [functions.resend-webhook]
 verify_jwt = false
+
+[functions.invoice-payments]
+verify_jwt = true
+
+[functions.public-invoice]
+verify_jwt = false

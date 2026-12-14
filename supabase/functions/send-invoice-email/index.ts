@@ -17,6 +17,8 @@ import {
 } from "../_shared/templates.ts";
 
 type SendInvoiceInput = {
+  requestId?: string;
+  reminder?: boolean;
   invoiceId?: string;
   pdfBase64?: string;
   // Both are finished text when the app has let them be edited on the way out,
@@ -46,6 +48,9 @@ Deno.serve(
       .single();
     if (error || !invoice) throw new Error("Invoice not found");
 
+    if (input.reminder && invoice.status !== "sent") {
+      return json({ sent: false, reason: "This invoice is no longer awaiting payment." });
+    }
     const client = invoice.clients as { name: string; email: string | null } | null;
 
     const logEvent = async (
@@ -125,6 +130,7 @@ Deno.serve(
     const htmlBody = textToHtml(textBody);
 
     const result = await sendEmail({
+      idempotencyKey: input.requestId ? `invoice-${invoice.id}-${input.requestId}` : undefined,
       from: `${businessName} <${fromEmail}>`,
       replyTo,
       to: client.email,
@@ -147,10 +153,14 @@ Deno.serve(
       throw new Error(withSender);
     }
 
-    await supabase
-      .from("invoices")
+    // Never reopen a settled invoice, even if payment arrived during delivery.
+    const { error: saveError } = await supabase.from("invoices")
       .update({ status: "sent", sent_at: new Date().toISOString(), pdf_path: path })
-      .eq("id", invoice.id);
+      .eq("id", invoice.id).eq("status", "draft");
+    if (saveError) {
+      await logEvent("sent", "Email accepted but status update failed. Check Billing.", result.id);
+      throw new Error("Email accepted but status update failed. Check Billing before resending.");
+    }
 
     await logEvent("sent", `Delivered to ${client.email} via Resend`, result.id);
 

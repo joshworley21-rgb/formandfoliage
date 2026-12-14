@@ -49,7 +49,7 @@ class ReminderWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        if (!canNotify(context)) return Result.success()
+        val notify = canNotify(context)
 
         val database = DatabaseProvider.get(context)
         val summary = buildReminderSummary(
@@ -61,13 +61,15 @@ class ReminderWorker(
         val marking = jobsNeedingMarking(allJobs)
         // Rain tomorrow only matters when there is work booked for it.
         val tomorrow = java.time.LocalDate.now().plusDays(1)
-        val wetTomorrow = summary.tomorrowJobs.isNotEmpty() &&
+        val wetTomorrow = notify && summary.tomorrowJobs.isNotEmpty() &&
             RainPlan.isWet(runCatching { RainForecast.refresh(context) }.getOrDefault(emptyMap())[tomorrow])
         // Last working day of the month: draft every client's invoice, ready to
         // check and send; with no signal, a nudge to raise them by hand.
         if (MonthEnd.isLastWorkingDay(java.time.LocalDate.now())) {
-            monthEnd(summary.unbilledVisits, marking)
+            val complete = monthEnd(database.visitDao().observeAll().first(), marking)
+            if (!complete && runAttemptCount < 5) return Result.retry()
         }
+        if (!notify) return Result.success()
         if (summary.isEmpty && marking.isEmpty()) return Result.success()
 
         val clientRows = database.clientDao().observeAll().first()
@@ -100,7 +102,7 @@ class ReminderWorker(
                 if (jobs.size > 4) add("…and ${jobs.size - 4} more")
             }
             if (summary.overdue.isNotEmpty()) {
-                val total = summary.overdue.sumOf { it.total }
+                val total = summary.overdue.sumOf { it.balance }
                 add(
                     "${summary.overdue.size} overdue ${if (summary.overdue.size == 1) "invoice" else "invoices"} (${money(total)})",
                 )
@@ -150,21 +152,26 @@ class ReminderWorker(
     private suspend fun monthEnd(
         unbilled: List<uk.co.jwgardenservices.crm.data.model.Visit>,
         marking: List<uk.co.jwgardenservices.crm.data.model.ScheduledJob>,
-    ) {
+    ): Boolean {
+        if (!ServiceLocator.isInitialised()) return false
+        if (ServiceLocator.workspaceRole != "owner") return true
+        val owner = runCatching { ServiceLocator.crmRepository.userId() }.getOrNull() ?: return false
         val month = java.time.YearMonth.now().toString()
         val prefs = context.getSharedPreferences(MONTH_END_PREFS, Context.MODE_PRIVATE)
-        if (prefs.getString(DRAFTED_MONTH, null) == month) return
+        if (prefs.getString("$DRAFTED_MONTH-$owner", null) == month) return true
         val drafted = runCatching { draftMonthEnd(marking) }
             .onFailure { CrashLog.note(context, "ReminderWorker", "month-end drafts failed: ${it.message}") }
             .getOrNull()
         if (drafted == null) {
-            monthEndNudge(unbilled)
-            return
+            if (canNotify(context)) monthEndNudge(unbilled)
+            return false
         }
-        prefs.edit().putString(DRAFTED_MONTH, month).apply()
         val (made, plan, failed) = drafted
+        val complete = failed.isEmpty() && plan.heldBack.isEmpty()
+        if (complete) prefs.edit().putString("$DRAFTED_MONTH-$owner", month).apply()
+        if (!canNotify(context)) return complete
         val headline = MonthEnd.draftedHeadline(made.size, made.sumOf { it.total })
-        if (headline == null && plan.heldBack.isEmpty() && failed.isEmpty()) return
+        if (headline == null && plan.heldBack.isEmpty() && failed.isEmpty()) return complete
         val names = DatabaseProvider.get(context).clientDao().observeAll().first().associate { it.id to it.name }
         val lines = buildList {
             if (plan.heldBack.isNotEmpty()) {
@@ -194,6 +201,7 @@ class ReminderWorker(
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
         NotificationManagerCompat.from(context).notify(MONTH_END_ID, notification)
+        return complete
     }
 
     private data class Drafted(
@@ -209,7 +217,7 @@ class ReminderWorker(
         if (!ServiceLocator.isInitialised() || ServiceLocator.workspaceRole != "owner") return null
         // Send anything logged offline first, so today's visits are on the server.
         val sync = ServiceLocator.syncEngine.syncNow()
-        if (!sync.refreshed) return null
+        if (!sync.refreshed || sync.error != null) return null
         val visits = DatabaseProvider.get(context).visitDao().observeAll().first()
         val plan = MonthEnd.plan(visits, marking)
         val made = mutableListOf<MonthEnd.Draft>()
@@ -257,7 +265,7 @@ class ReminderWorker(
     }
 
     companion object {
-        private const val MONTH_END_ID = 4102
+        private const val MONTH_END_ID = 4112
         private const val MONTH_END_PREFS = "month-end"
         private const val DRAFTED_MONTH = "drafted-month"
         private const val CHANNEL = "daily-reminders"

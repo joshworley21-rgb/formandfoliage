@@ -13,6 +13,20 @@ import uk.co.jwgardenservices.crm.data.model.ScheduledJob
 import uk.co.jwgardenservices.crm.data.model.Visit
 
 class VoicePlansTest {
+    @Test
+    fun paymentNeedsAnUnambiguousInstructionAndTarget() {
+        val first = invoice("INV-0012", status = "sent", total = 45.0)
+        val both = listOf(first, first.copy(number = "INV-0013", id = "other"))
+        for (text in listOf("change Smith invoice to unpaid", "mark Smith not paid",
+            "has Smith paid", "Smith has not paid", "mark all Smith invoices paid")) {
+            assertNull(VoicePlans.paymentTarget(text, listOf(first)))
+        }
+        assertNull(VoicePlans.paymentTarget("Smith has paid", both))
+        assertNull(VoicePlans.paymentTarget("mark Smith invoice 14 paid", both))
+        assertEquals(first, VoicePlans.paymentTarget("mark Smith invoice 12 paid", both))
+        assertEquals(first, VoicePlans.paymentTarget("Smith has paid", listOf(first)))
+    }
+
     private val zone = ZoneOffset.UTC
     private val today = LocalDate.of(2026, 11, 26)
     private val now = Instant.parse("2026-11-26T10:00:00Z")

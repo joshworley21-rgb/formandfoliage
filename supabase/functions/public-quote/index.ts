@@ -99,7 +99,7 @@ Deno.serve(
 
     const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 1000) : "";
 
-    const { error } = await supabaseAdmin
+    const { data: saved, error } = await supabaseAdmin
       .from("quotes")
       .update({
         status: decision,
@@ -109,8 +109,9 @@ Deno.serve(
       .eq("id", quote.id)
       // Only move a quote that is still awaiting an answer, so two taps in
       // quick succession cannot overwrite each other.
-      .eq("status", "sent");
+      .eq("status", "sent").select("id").maybeSingle();
     if (error) return json({ error: "Could not record your answer" }, 500);
+    if (!saved) return json({ error: "This quote has already been answered" }, 409);
 
     // Tell the owner (best effort — the customer's answer is already saved).
     try {

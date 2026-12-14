@@ -2,6 +2,9 @@ package uk.co.jwgardenservices.crm.ui
 
 import uk.co.jwgardenservices.crm.ui.common.friendly
 import uk.co.jwgardenservices.crm.data.repository.createInvoiceOrHold
+import uk.co.jwgardenservices.crm.data.repository.invokeFunction
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.LocalDate
@@ -316,13 +319,34 @@ class CrmViewModel(
             repository.createInvoiceOrHold(input)
         }
 
+    suspend fun invoiceLink(id: String, revoke: Boolean): String {
+        val result = repository.invokeFunction("invoice-payments", buildJsonObject {
+            put("action", if (revoke) "revoke" else "link")
+            put("invoiceId", id)
+        })
+        return if (revoke) "" else org.json.JSONObject(result).getString("url")
+    }
+
+    suspend fun recordPayment(invoice: Invoice, pence: Long, request: String) = withSavingResult {
+        repository.invokeFunction("invoice-payments", buildJsonObject {
+            put("action", "record")
+            put("invoiceId", invoice.id)
+            put("requestId", request)
+            put("expectedPence", Math.round(invoice.balance * 100))
+            put("pence", pence)
+        })
+        syncEngine.syncNow().refreshed
+    }
+
     suspend fun sendInvoice(
         invoiceId: String,
         pdfBase64: String,
         message: String? = null,
+        requestId: String = java.util.UUID.randomUUID().toString(),
+        reminder: Boolean = false,
     ): SendInvoiceResult = withSavingResult {
         runCatching { syncEngine.syncNow() }
-        repository.sendInvoice(invoiceId, pdfBase64, message = message)
+        repository.sendInvoice(invoiceId, pdfBase64, message = message, requestId = requestId, reminder = reminder)
     }
 
     suspend fun markInvoiceSent(id: String): Boolean = withSavingResult { repository.markInvoiceSent(id) }

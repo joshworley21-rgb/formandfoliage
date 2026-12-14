@@ -27,7 +27,7 @@ object ClientStatuses {
                 rows.mapNotNull { parseTimestamp(it.startsAt)?.localDate() }.filter { !it.isBefore(today) }.minOrNull()
             }
         val owed = invoices.filter { it.status != "paid" && it.status != "draft" && it.total > 0 }
-            .groupBy { it.clientId }.mapValues { (_, rows) -> rows.sumOf { it.total } }
+            .groupBy { it.clientId }.mapValues { (_, rows) -> rows.sumOf { it.balance } }
         return clients.associate { it.id to ClientStatus(last[it.id], next[it.id], owed[it.id] ?: 0.0) }
     }
 

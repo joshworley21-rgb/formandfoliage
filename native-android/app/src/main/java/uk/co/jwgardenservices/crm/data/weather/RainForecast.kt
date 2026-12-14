@@ -84,8 +84,8 @@ object RainForecast {
         val amounts = daily["precipitation_sum"]?.jsonArray
         return dates.mapIndexedNotNull { i, d ->
             val date = runCatching { LocalDate.parse(d.jsonPrimitive.content) }.getOrNull() ?: return@mapIndexedNotNull null
-            val chance = chances?.getOrNull(i)?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt() ?: 0
-            val mm = amounts?.getOrNull(i)?.jsonPrimitive?.content?.toDoubleOrNull() ?: 0.0
+            val chance = chances?.getOrNull(i)?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt() ?: return@mapIndexedNotNull null
+            val mm = amounts?.getOrNull(i)?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapIndexedNotNull null
             date to DayRain(chance, mm)
         }.toMap()
     }

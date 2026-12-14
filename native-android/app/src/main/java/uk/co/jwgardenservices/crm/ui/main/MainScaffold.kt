@@ -95,6 +95,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     var pendingOpen by remember { mutableStateOf(false) }
     val pendingList by crmViewModel.pendingWriteList.collectAsStateWithLifecycle()
     val pendingErrors by uk.co.jwgardenservices.crm.data.offline.SyncEngine.lastErrors.collectAsStateWithLifecycle()
+    var discardId by remember { mutableStateOf<String?>(null) }
     var signOutWarning by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -105,7 +106,9 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    val unsynced = crmState.pendingWrites + failedWrites.size
+    val unsynced = crmState.pendingWrites + failedWrites.size +
+        crmState.invoices.count { it.id.startsWith("local-") } +
+        crmState.quotes.count { it.id.startsWith("local-") }
     val openHome by PendingNavigation.openHome.collectAsStateWithLifecycle()
     LaunchedEffect(openHome) {
         if (openHome && !isStaff) {
@@ -459,7 +462,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                             pendingErrors[entry.id]?.let { error ->
                                 Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
-                            TextButton(onClick = { crmViewModel.discardFailedWrite(entry.id) }) {
+                            TextButton(onClick = { discardId = entry.id }) {
                                 Text("Discard", color = MaterialTheme.colorScheme.error)
                             }
                         }
@@ -497,7 +500,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                                 TextButton(onClick = { crmViewModel.retryFailedWrite(entry.id) }) {
                                     Text("Retry")
                                 }
-                                TextButton(onClick = { crmViewModel.discardFailedWrite(entry.id) }) {
+                                TextButton(onClick = { discardId = entry.id }) {
                                     Text("Discard", color = MaterialTheme.colorScheme.error)
                                 }
                             }
@@ -511,6 +514,18 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
             dismissButton = {
                 TextButton(onClick = { failedOpen = false }) { Text("Close") }
             },
+        )
+    }
+    discardId?.let { id ->
+        JwAlertDialog(
+            onDismissRequest = { discardId = null },
+            title = { Text("Discard this change?") },
+            text = { Text("The unsynced edit will be lost. Keep it if you want to retry later.") },
+            confirmButton = { TextButton(onClick = {
+                discardId = null
+                crmViewModel.discardFailedWrite(id)
+            }) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { discardId = null }) { Text("Keep edit") } },
         )
     }
 }

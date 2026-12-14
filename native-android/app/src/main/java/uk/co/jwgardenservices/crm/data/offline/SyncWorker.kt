@@ -19,8 +19,12 @@ class SyncWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result = try {
-        ServiceLocator.syncEngine.syncNow()
-        Result.success()
+        val result = ServiceLocator.syncEngine.syncNow()
+        when {
+            result.offline && runAttemptCount < 5 -> Result.retry()
+            !result.refreshed || result.error != null -> Result.failure()
+            else -> Result.success()
+        }
     } catch (error: Exception) {
         if (runAttemptCount < 5) Result.retry() else Result.failure()
     }

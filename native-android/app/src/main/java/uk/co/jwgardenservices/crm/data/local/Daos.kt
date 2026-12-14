@@ -200,10 +200,10 @@ interface OutboxDao {
     @Query("UPDATE outbox SET attempts = attempts + 1, failedReason = :reason WHERE id = :id")
     suspend fun markFailed(id: String, reason: String)
 
-    @Query("UPDATE outbox SET failedReason = NULL WHERE id = :id")
+    @Query("UPDATE outbox SET failedReason = NULL, attempts = 0 WHERE id = :id")
     suspend fun retry(id: String)
 
-    @Query("UPDATE outbox SET failedReason = NULL WHERE failedReason IS NOT NULL")
+    @Query("UPDATE outbox SET failedReason = NULL, attempts = 0 WHERE failedReason IS NOT NULL")
     suspend fun retryAll()
 
     @Query("DELETE FROM outbox")

@@ -20,6 +20,25 @@ import uk.co.jwgardenservices.crm.domain.parseTimestamp
  * counts as unpaid.
  */
 object VoicePlans {
+    // Accept an explicit payment instruction or a statement, never a question or reversal.
+    fun explicitPayment(raw: String): Boolean {
+        val text = raw.trim().lowercase().trimEnd('.')
+        if ('?' in text || Regex("""\b(no|not|never|unpaid|unsettled|don't|dont|wrong|undo|reverse|cancel|without|hasn't|hasnt|haven't|havent|isn't|isnt|all|except|if|whether)\b""").containsMatchIn(text.replace('’', '\''))) return false
+        if (Regex("""^(has|have|is|are|did|who|what|when|how|why|check|tell|show)\b""").containsMatchIn(text)) return false
+        return Regex("""^(?:(?:please|can you|could you) )*(?:mark|set|change)\b.+\bpaid$""").matches(text) ||
+            Regex("""^.+\b(?:has|have) paid(?: me| up| (?:the |their )?invoice)?$""").matches(text)
+    }
+
+    fun paymentTarget(text: String, outstanding: List<Invoice>): Invoice? {
+        if (!explicitPayment(text)) return null
+        val digits = Regex("""\d+""").findAll(text).map { it.value }.toList()
+        if (digits.isEmpty()) return outstanding.singleOrNull()
+        val requested = digits.singleOrNull()?.toLongOrNull() ?: return null
+        return outstanding.singleOrNull {
+            Regex("""\d+""").findAll(it.number).singleOrNull()?.value?.toLongOrNull() == requested
+        }
+    }
+
     fun startOf(job: ScheduledJob, zone: ZoneId = ZoneId.systemDefault()): ZonedDateTime? =
         parseTimestamp(job.startsAt)?.atZone(zone)
 

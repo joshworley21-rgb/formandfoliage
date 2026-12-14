@@ -57,7 +57,7 @@ class SyncEngine(
                 return@withLock SyncResult(
                     synced = flushed.synced,
                     offline = true,
-                    error = flushed.error,
+                    error = failure.message ?: flushed.error,
                 )
             }
             error = failure.message ?: "Could not refresh from the server"
@@ -81,6 +81,7 @@ class SyncEngine(
                 val ops = OfflineJson.decodeFromString<List<QueuedOpDto>>(entry.opsJson)
                 ops.forEach { execute(it) }
                 outbox.delete(entry.id)
+                lastErrors.value = lastErrors.value - entry.id
                 synced += 1
             } catch (failure: Exception) {
                 val message = failure.message ?: failure.javaClass.simpleName
@@ -90,10 +91,10 @@ class SyncEngine(
                     // failing "retryably" (a timeout, a bad gateway): after a
                     // few tries set it aside, so one change can't hold up the
                     // rest — and the refresh — forever.
-                    if (!online()) return FlushResult(synced = synced, offline = true, error = lastError)
+                    if (!online()) return FlushResult(synced = synced, offline = true, error = message)
                     outbox.bumpAttempts(entry.id)
                     if (entry.attempts + 1 < MAX_TRIES) {
-                        return FlushResult(synced = synced, offline = true, error = lastError)
+                        return FlushResult(synced = synced, offline = true, error = message)
                     }
                     outbox.markFailed(entry.id, "Kept failing after $MAX_TRIES tries: $message")
                     lastError = "${entry.label}: $message"

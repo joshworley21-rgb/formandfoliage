@@ -8,6 +8,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChangeGateTest {
+    @Test fun paymentAlwaysWaitsForApproval() = runTest {
+        val gate = ChangeGate().apply { enabled = false }
+        var saved = false
+        gate.commit("Mark paid", mandatory = true) { saved = true; "ok" }
+        assertEquals(false, saved)
+        gate.answer("yes")
+        assertEquals(true, saved)
+    }
     private fun plain(reply: String?) = reply?.trimStart(TtsProsody.FAST, TtsProsody.SLOW)
 
     @Test

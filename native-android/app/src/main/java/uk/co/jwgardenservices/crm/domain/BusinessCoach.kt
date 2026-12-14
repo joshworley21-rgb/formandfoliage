@@ -38,6 +38,7 @@ data class BusinessSnapshot(
     val averageHourlyRate: Double,
     val lowestRateClient: Client?,
     val hasData: Boolean,
+    val monthUnbilled: Double = unbilledTotal,
 )
 
 enum class CoachTone { Attention, Opportunity, Good }
@@ -78,11 +79,11 @@ fun buildBusinessSnapshot(
     val income = round2(monthVisits.sumOf { it.amount })
     val materials = round2(monthVisits.sumOf { it.materialsCost })
     val labour = round2(monthVisits.sumOf { it.hours } * labourRate.coerceAtLeast(0.0))
-    val monthlyCosts = costs.monthlyRunningCosts()
+    val monthlyCosts = round2(costs.monthlyRunningCosts() + costs.oneOffsBetween(month.atDay(1), today))
     val net = round2(income - materials - labour - monthlyCosts)
 
     val outstandingInvoices = invoices.filter { it.status == "sent" }
-    val outstanding = round2(outstandingInvoices.sumOf { it.total })
+    val outstanding = round2(outstandingInvoices.sumOf { it.balance })
     val overdue = overdueInvoices(invoices, today)
     val unbilled = visits.filter { !it.billed && it.invoiceId == null && !it.missed }
 
@@ -123,8 +124,9 @@ fun buildBusinessSnapshot(
         netProfit = net,
         netMargin = if (income > 0.0) net / income else 0.0,
         outstanding = outstanding,
-        overdueTotal = round2(overdue.sumOf { it.total }),
+        overdueTotal = round2(overdue.sumOf { it.balance }),
         overdueCount = overdue.size,
+        monthUnbilled = round2(monthVisits.filter { !it.billed && it.invoiceId == null }.sumOf { it.amount }),
         unbilledTotal = round2(unbilled.sumOf { it.amount }),
         unbilledCount = unbilled.size,
         bookedHours = weekHours,
@@ -166,11 +168,11 @@ private fun scoreParts(snapshot: BusinessSnapshot): List<Pair<String, Pair<Doubl
     }
     val costsScore = 20.0 * (1.0 - ((costsShare - 0.25) / 0.35).coerceIn(0.0, 1.0))
 
-    val billable = snapshot.monthIncome + snapshot.unbilledTotal
+    val billable = snapshot.monthIncome
     val billing = if (billable <= 0.0) {
         15.0
     } else {
-        15.0 * (1.0 - (snapshot.unbilledTotal / billable).coerceIn(0.0, 1.0))
+        15.0 * (1.0 - (snapshot.monthUnbilled / billable).coerceIn(0.0, 1.0))
     }
 
     val capacity = when {

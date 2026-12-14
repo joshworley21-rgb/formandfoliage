@@ -145,11 +145,11 @@ object ChatSnapshot {
             out += "Owed: nothing outstanding."
         } else {
             val top = unpaid.groupBy { it.clientId }
-                .map { (id, rows) -> (names[id]?.name ?: "a client") to rows.sumOf { it.total } }
+                .map { (id, rows) -> (names[id]?.name ?: "a client") to rows.sumOf { it.balance } }
                 .sortedByDescending { it.second }
                 .take(5)
                 .joinToString("; ") { "${it.first} ${money(it.second)}" }
-            out += "Owed: ${money(unpaid.sumOf { it.total })} across ${unpaid.size} invoices. Most: $top."
+            out += "Owed: ${money(unpaid.sumOf { it.balance })} across ${unpaid.size} invoices. Most: $top."
         }
         val unbilled = data.visits.filter { valid(it) && !it.billed && it.amount > 0 }
         if (unbilled.isNotEmpty()) {

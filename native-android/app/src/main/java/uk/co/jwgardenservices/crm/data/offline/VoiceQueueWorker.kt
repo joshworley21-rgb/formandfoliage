@@ -57,22 +57,32 @@ class VoiceQueueWorker(
                 continue
             }
             val answer = reply.answer.trim()
-            runCatching { appendNote(item.clientId, item.transcript, answer) }
+            val attached = runCatching { appendNote(item.id, item.clientId, item.transcript, answer) }
                 .onFailure { CrashLog.note(context, TAG, "note failed: ${it.message}") }
+            if (attached.isFailure) {
+                outstanding++
+                continue
+            }
             dao.markProcessed(item.id, answer.take(600))
             CrashLog.note(context, TAG, "memo ${item.id.take(8)} processed")
         }
-        return if (outstanding > 0 && runAttemptCount < 5) Result.retry() else Result.success()
+        return when {
+            outstanding == 0 -> Result.success()
+            runAttemptCount < 5 -> Result.retry()
+            else -> Result.failure()
+        }
     }
 
     /** Append the memo and the cloud's summary to the client's notes. */
-    private suspend fun appendNote(clientId: String?, transcript: String, answer: String) {
+    private suspend fun appendNote(memoId: String, clientId: String?, transcript: String, answer: String) {
         if (clientId == null) return
         val repository = ServiceLocator.crmRepository
-        val client = repository.observeClients().first().firstOrNull { it.id == clientId } ?: return
+        val client = repository.observeClients().first().firstOrNull { it.id == clientId } ?: error("Client unavailable")
+        val marker = "[memo ${memoId.take(12)}]"
+        if (client.notes?.contains(marker) == true) return
         val combined = buildString {
             client.notes?.trim()?.takeIf { it.isNotEmpty() }?.let { append(it).append('\n') }
-            append(LocalDate.now()).append(": voice memo — ").append(transcript.trim())
+            append(LocalDate.now()).append(": voice memo $marker — ").append(transcript.trim())
             if (answer.isNotBlank()) append(" (").append(answer).append(")")
         }
         repository.updateClient(

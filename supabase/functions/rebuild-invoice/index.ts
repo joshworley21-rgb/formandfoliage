@@ -14,7 +14,7 @@
 // has that document; this copy must go on matching it. The check is on the
 // server rather than only in the app, because the app is not the only thing
 // that can call this.
-import { requireUser } from "../_shared/supabase.ts";
+import { requireUser, adminClient } from "../_shared/supabase.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import {
   groupLines,
@@ -51,11 +51,12 @@ Deno.serve(
       .single();
     if (clientError || !client) throw new Error("Client not found");
 
-    const { data: settings } = await supabase
+    const { data: settings, error: settingsError } = await supabase
       .from("settings")
       .select("*")
       .eq("user_id", userId)
       .maybeSingle();
+    if (settingsError) throw settingsError;
 
     const { data: visitRows, error: visitsError } = await supabase
       .from("visits")
@@ -101,43 +102,15 @@ Deno.serve(
       vatRate,
     );
 
-    // Only the visit-derived lines are replaced; the extras above are left be.
-    const { error: deleteError } = await supabase
-      .from("invoice_items")
-      .delete()
-      .eq("invoice_id", invoiceId)
-      .not("visit_id", "is", null);
-    if (deleteError) throw deleteError;
-
-    if (lines.length > 0) {
-      const { error } = await supabase
-        .from("invoice_items")
-        .insert(lines.map((line) => ({ user_id: userId, invoice_id: invoiceId, ...line })));
-      if (error) throw error;
-    }
-
-    if (released.length > 0) {
-      const { error } = await supabase
-        .from("visits")
-        .update({ billed: false, invoice_id: null })
-        .in(
-          "id",
-          released.map((v) => v.id),
-        );
-      if (error) throw error;
-    }
-
     const dates = billable.map((v) => v.visit_date).sort();
-    const { error: updateError } = await supabase
-      .from("invoices")
-      .update({
-        subtotal,
-        vat_amount: vatAmount,
-        total,
-        period_start: dates[0] ?? null,
-        period_end: dates[dates.length - 1] ?? null,
-      })
-      .eq("id", invoiceId);
+    const { error: updateError } = await adminClient().rpc("save_invoice_snapshot", {
+      p_owner: userId, p_id: invoiceId, p_visits: all, p_lines: lines, p_rebuild: true,
+      p_extra_total: Math.round(extras.reduce((sum, e) => sum + Number(e.amount), 0) * 100) / 100,
+      p_header: {
+        client_id: invoice.client_id, subtotal, vat_amount: vatAmount, total,
+        period_start: dates[0] ?? null, period_end: dates[dates.length - 1] ?? null,
+      },
+    });
     if (updateError) throw updateError;
 
     return json({

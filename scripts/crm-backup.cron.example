@@ -1,0 +1,5 @@
+# Install in the backup user's crontab after validating one manual backup.
+# Configure service crm_backup in that account's PostgreSQL service file.
+PGSERVICE=crm_backup
+CRM_BACKUP_DIR=/srv/encrypted/crm
+15 2 * * * /opt/formandfoliage/scripts/backup-crm.sh

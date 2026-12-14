@@ -1,0 +1,44 @@
+name: Encrypted CRM backup
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/crm-backup.yml'
+      - 'scripts/encrypted-backup.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crm-database-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Pull PostgreSQL client
+        run: docker pull postgres:18
+      - name: Dump, encrypt and check recovery
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.CRM_BACKUP_PASSPHRASE }}
+        run: bash scripts/encrypted-backup.sh
+      - name: Retain encrypted archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: crm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/crm-export/crm.dump.gpg
+            ${{ runner.temp }}/crm-export/SHA256SUMS
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error

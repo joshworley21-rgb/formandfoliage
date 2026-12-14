@@ -17,9 +17,7 @@ fun AppTheme(content: @Composable () -> Unit) {
         .collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
 
     val dark = when (mode) {
-        // "Follow system" now leans light: the bright, fresh look is the app's
-        // identity, and dark mode is opt-in via the appearance setting.
-        ThemeMode.SYSTEM -> false
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }

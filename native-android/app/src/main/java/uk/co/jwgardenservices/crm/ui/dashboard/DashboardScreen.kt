@@ -106,7 +106,12 @@ fun DashboardScreen(
     onOpenSecretary: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val today = LocalDate.now()
+    val today by androidx.compose.runtime.produceState(LocalDate.now()) {
+        while (true) {
+            value = LocalDate.now()
+            kotlinx.coroutines.delay(60_000)
+        }
+    }
     val weekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     val weekEnd = weekStart.plusDays(6)
     val lastWeekStart = weekStart.minusDays(7)
@@ -166,7 +171,7 @@ fun DashboardScreen(
     val weekHours = weekJobs.sumOf { it.durationMinutes / 60.0 }
 
     val outstanding = state.invoices.filter { it.status == "sent" }
-        .sumOf { it.total }
+        .sumOf { it.balance }
     val overdue = remember(state.invoices, today) { overdueInvoices(state.invoices, today) }
     val unbilled = state.visits.filter { !it.billed && it.invoiceId == null && !it.missed }
     val unbilledTotal = unbilled.sumOf { it.amount }
@@ -276,6 +281,9 @@ fun DashboardScreen(
         item {
             TodayCard(jobs = todayJobs, clients = state.clients, onOpenSchedule = onOpenSchedule)
         }
+        item {
+            FieldReviewCard(state, today, onOpenSchedule, onOpenSecretary)
+        }
 
         // What the team is waiting on you for: replies to send, quotes to nudge.
         item {
@@ -286,7 +294,8 @@ fun DashboardScreen(
             ReminderBanner(
                 reminders = reminders,
                 unbilledTotal = unbilledTotal,
-                onClick = onOpenInvoices,
+                onClick = if (reminders.overdue.isEmpty() && unbilledTotal <= 0.0 &&
+                    reminders.tomorrowJobs.isNotEmpty()) onOpenSchedule else onOpenInvoices,
             )
         }
 
@@ -687,7 +696,7 @@ private fun TodayPanel(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "${overdue.size} ${if (overdue.size == 1) "invoice is" else "invoices are"} overdue · ${money(overdue.sumOf { it.total })}",
+                    text = "${overdue.size} ${if (overdue.size == 1) "invoice is" else "invoices are"} overdue · ${money(overdue.sumOf { it.balance })}",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(12.dp),
                 )
@@ -814,7 +823,7 @@ private fun CashPanel(
                         )
                     }
                     Text(
-                        text = money(invoice.total),
+                        text = money(invoice.balance),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
                     )

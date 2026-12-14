@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as EnquireKeyRouteImport } from './routes/enquire.$key'
+import { Route as InvoiceRouteImport } from './routes/invoice'
 import { Route as QuoteKeyRouteImport } from './routes/quote.$key'
 
 const IndexRoute = IndexRouteImport.update({
@@ -23,6 +24,11 @@ const EnquireKeyRoute = EnquireKeyRouteImport.update({
   path: '/enquire/$key',
   getParentRoute: () => rootRouteImport,
 } as any)
+const InvoiceRoute = InvoiceRouteImport.update({
+  id: '/invoice',
+  path: '/invoice',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const QuoteKeyRoute = QuoteKeyRouteImport.update({
   id: '/quote/$key',
   path: '/quote/$key',
@@ -32,30 +38,34 @@ const QuoteKeyRoute = QuoteKeyRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/enquire/$key': typeof EnquireKeyRoute
+  '/invoice': typeof InvoiceRoute
   '/quote/$key': typeof QuoteKeyRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/enquire/$key': typeof EnquireKeyRoute
+  '/invoice': typeof InvoiceRoute
   '/quote/$key': typeof QuoteKeyRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/enquire/$key': typeof EnquireKeyRoute
+  '/invoice': typeof InvoiceRoute
   '/quote/$key': typeof QuoteKeyRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/enquire/$key' | '/quote/$key'
+  fullPaths: '/' | '/enquire/$key' | '/invoice' | '/quote/$key'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/enquire/$key' | '/quote/$key'
-  id: '__root__' | '/' | '/enquire/$key' | '/quote/$key'
+  to: '/' | '/enquire/$key' | '/invoice' | '/quote/$key'
+  id: '__root__' | '/' | '/enquire/$key' | '/invoice' | '/quote/$key'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   EnquireKeyRoute: typeof EnquireKeyRoute
+  InvoiceRoute: typeof InvoiceRoute
   QuoteKeyRoute: typeof QuoteKeyRoute
 }
 
@@ -75,6 +85,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EnquireKeyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/invoice': {
+      id: '/invoice'
+      path: '/invoice'
+      fullPath: '/invoice'
+      preLoaderRoute: typeof InvoiceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/quote/$key': {
       id: '/quote/$key'
       path: '/quote/$key'
@@ -88,6 +105,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   EnquireKeyRoute: EnquireKeyRoute,
+  InvoiceRoute: InvoiceRoute,
   QuoteKeyRoute: QuoteKeyRoute,
 }
 export const routeTree = rootRouteImport

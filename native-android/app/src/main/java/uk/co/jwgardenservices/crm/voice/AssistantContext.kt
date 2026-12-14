@@ -98,7 +98,7 @@ class AssistantContext(
         val invoices = runCatching { repository.observeInvoices().first() }.getOrDefault(emptyList())
         val unpaid = invoices.filter { it.status != "paid" && it.status != "draft" && it.total > 0 }
         if (unpaid.isNotEmpty()) {
-            appendLine("Owed: ${money(unpaid.sumOf { it.total })} across ${unpaid.size} invoices.")
+            appendLine("Owed: ${money(unpaid.sumOf { it.balance })} across ${unpaid.size} invoices.")
         } else {
             appendLine("Owed: nothing outstanding.")
         }

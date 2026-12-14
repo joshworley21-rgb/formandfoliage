@@ -3,6 +3,7 @@ package uk.co.jwgardenservices.crm.ui.invoices
 import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.util.Base64
 import android.widget.Toast
+import uk.co.jwgardenservices.crm.data.repository.isNetworkFailure
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -97,7 +98,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
 
     val invoices = state.invoices
     val unpaid = invoices.filter { it.status == "sent" }
-    val owed = unpaid.sumOf { it.total }
+    val owed = unpaid.sumOf { it.balance }
     val clientNames = remember(state.clients) { state.clients.associate { it.id to it.name } }
     val warning = JwTheme.colors.attention
     val taxRate by TaxReservePrefs.ratePercent.collectAsStateWithLifecycle()
@@ -196,6 +197,9 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
             .ifEmpty { listOfNotNull(parseDate(invoice.periodStart), parseDate(invoice.periodEnd)) }
             .ifEmpty { listOfNotNull(parseDate(invoice.issueDate)) }
         val owner = ownerName.trim().ifBlank { uk.co.jwgardenservices.crm.voice.VoiceLines.OWNER_NAME }
+        if (invoice.status == "sent" && (invoice.received ?: 0.0) > 0) {
+            return "Hi ${uk.co.jwgardenservices.crm.domain.InvoiceMessage.greetingName(client)}, thanks for your payment. The remaining balance for ${invoice.number} is ${money(invoice.balance)}. Thanks, $owner"
+        }
         return uk.co.jwgardenservices.crm.domain.InvoiceMessage.forClient(client, dates, owner)
     }
     // Send / WhatsApp open the message first, to read and edit before it goes.
@@ -244,12 +248,18 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
     }
 
     fun send(invoice: Invoice, message: String? = null) {
-        // No signal: queue it, and it emails itself when the phone is back online.
-        if (!invoice.id.startsWith("local-") &&
+        val requestId = java.util.UUID.randomUUID().toString()
+        val body = message ?: defaultMessage(invoice)
+        fun queueSend() {
+            uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(
+                context, invoice.id, body, requestId, invoice.status, invoice.number, invoice.balance,
+            )
+        }
+        if (invoice.id.startsWith("local-") ||
             !uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.online(context)
         ) {
-            uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id, message ?: defaultMessage(invoice))
-            toast("No signal: ${invoice.number} will send itself when you're back online")
+            queueSend()
+            toast("${invoice.number} queued for email after sync")
             return
         }
         scope.launch {
@@ -264,19 +274,20 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 val base64 = withContext(Dispatchers.IO) {
                     Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
                 }
-                val result = viewModel.sendInvoice(invoice.id, base64, message ?: defaultMessage(invoice))
+                val result = viewModel.sendInvoice(invoice.id, base64, body, requestId, invoice.status == "sent")
                 if (result.sent) {
                     confirmTap()
                     toast("Invoice emailed to ${result.to ?: "the client"}")
                 } else {
                     toast(result.reason ?: "Email is not set up yet")
                 }
-            } catch (error: java.io.IOException) {
-                // The connection dropped mid-send: try again by itself later.
-                uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id, message ?: defaultMessage(invoice))
-                toast("Signal dropped: ${invoice.number} will send itself when you're back online")
             } catch (error: Exception) {
-                toast(error.friendly("Could not send the invoice"))
+                if (isNetworkFailure(error)) {
+                    queueSend()
+                    toast("Signal dropped: ${invoice.number} queued for email after sync")
+                } else {
+                    toast(error.friendly("Could not send the invoice"))
+                }
             } finally {
                 busyId = null
             }
@@ -350,7 +361,48 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
     }
 
 
+    var paying by remember { mutableStateOf<Invoice?>(null) }
+    paying?.let { bill ->
+        val due = Math.round(bill.balance * 100)
+        var entry by remember(bill.id) { mutableStateOf("%.2f".format(java.util.Locale.UK, bill.balance)) }
+        var busy by remember { mutableStateOf(false) }
+        val request = remember(bill.id, entry) { java.util.UUID.randomUUID().toString() }
+        val cents = entry.toBigDecimalOrNull()?.let {
+            if (it.scale() !in 0..2) null else runCatching { it.movePointRight(2).longValueExact() }.getOrNull()
+        } ?: 0L
+        JwAlertDialog(
+            onDismissRequest = { if (!busy) paying = null },
+            title = { Text("Payment for ${bill.number}") },
+            text = {
+                Column {
+                    Text("Balance ${money(bill.balance)}")
+                    OutlinedTextField(value = entry, onValueChange = { entry = it },
+                        enabled = !busy, label = { Text("Received (£)") }, singleLine = true)
+                    Text(if (cents in 1L..due) "Remaining ${money((due - cents) / 100.0)}" else "Enter a positive amount up to the balance")
+                    Text("Records money already received. Requires a connection.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(enabled = !busy && cents in 1L..due, onClick = {
+                busy = true
+                scope.launch {
+                    try {
+                        val fresh = viewModel.recordPayment(bill, cents, request)
+                        paying = null
+                        toast(if (fresh) "Payment recorded" else "Payment recorded. Sync to update Billing.")
+                    } catch (error: Exception) {
+                        toast("Check Billing before retrying. " + error.friendly("Could not confirm payment"))
+                    } finally { busy = false }
+                }
+            }) { Text("Record payment") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { paying = null }) { Text("Cancel") } },
+        )
+    }
+
     fun markPaid(invoice: Invoice) {
+        if (invoice.status == "sent") {
+            paying = invoice
+            return
+        }
         scope.launch {
             try {
                 viewModel.markInvoicePaid(invoice.id)
@@ -540,6 +592,24 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 },
                 onDelete = { deleting = invoice },
             )
+            if (historyId == invoice.id && invoice.status in listOf("sent", "paid")) {
+                fun link(revoke: Boolean) {
+                    scope.launch {
+                        try {
+                            val url = viewModel.invoiceLink(invoice.id, revoke)
+                            if (!revoke) {
+                                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Invoice link", url))
+                            }
+                            toast(if (revoke) "Link revoked" else "New seven-day link copied. Send only to the customer.")
+                        } catch (e: Exception) { toast(e.friendly("Could not update invoice link")) }
+                    }
+                }
+                Row {
+                    TextButton(onClick = { link(false) }) { Text("Copy new 7-day link") }
+                    TextButton(onClick = { link(true) }) { Text("Revoke link") }
+                }
+            }
         }
         }
     }
@@ -797,7 +867,7 @@ internal fun InvoiceCard(
                     )
                 }
                 Text(
-                    text = money(invoice.total),
+                    text = if (invoice.status == "sent") money(invoice.balance) + " due" else money(invoice.total),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
@@ -988,11 +1058,11 @@ internal fun InvoiceCard(
                 if (invoice.status == "draft") {
                     TextButton(onClick = onEdit, enabled = !busy) { Text("Edit draft") }
                 }
-                if (invoice.status != "paid") {
-                    TextButton(onClick = onPaid, enabled = !busy) { Text("Mark paid") }
+                if (invoice.status != "paid" && !invoice.id.startsWith("local-")) {
+                    TextButton(onClick = onPaid, enabled = !busy) { Text(if (invoice.status == "sent") "Payment" else "Mark paid") }
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDelete, enabled = !busy) {
+                TextButton(onClick = onDelete, enabled = !busy && (invoice.received ?: 0.0) == 0.0) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
             }

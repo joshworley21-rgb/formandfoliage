@@ -22,6 +22,7 @@ type InvoiceRow = {
   user_id: string;
   number: string;
   total: number;
+  received: number;
   due_date: string | null;
   sent_at: string;
   client_id: string;
@@ -42,7 +43,7 @@ Deno.serve(
     const { data: invoices, error } = await supabaseAdmin
       .from("invoices")
       .select(
-        "id, user_id, number, total, due_date, sent_at, client_id, clients(name, email, payment_reminders)",
+        "id, user_id, number, total, received, due_date, sent_at, client_id, clients(name, email, payment_reminders)",
       )
       .eq("status", "sent")
       .not("sent_at", "is", null);
@@ -112,8 +113,8 @@ Deno.serve(
       // domain Resend has verified.
       const replyTo = settings?.reply_to_email || null;
       const statusLine = isOverdue
-        ? `Invoice ${invoice.number} for £${Number(invoice.total).toFixed(2)} was due on ${invoice.due_date} and is now ${overdueDays} day${overdueDays === 1 ? "" : "s"} overdue.`
-        : `Just a friendly reminder that invoice ${invoice.number} for £${Number(invoice.total).toFixed(2)} is still showing as unpaid (sent ${daysSinceSent} days ago).`;
+        ? `Invoice ${invoice.number} for £${(Number(invoice.total) - Number(invoice.received ?? 0)).toFixed(2)} was due on ${invoice.due_date} and is now ${overdueDays} day${overdueDays === 1 ? "" : "s"} overdue.`
+        : `Just a friendly reminder that invoice ${invoice.number} for £${(Number(invoice.total) - Number(invoice.received ?? 0)).toFixed(2)} is still showing as unpaid (sent ${daysSinceSent} days ago).`;
 
       const bodyText = [
         `Hi ${client.name},`,
@@ -125,7 +126,15 @@ Deno.serve(
         .filter(Boolean)
         .join("\n\n");
 
+      const { data: current, error: checkError } = await supabaseAdmin.from("invoices")
+        .select("status,received,total").eq("id", invoice.id).maybeSingle();
+      if (checkError || !current || current.status !== "sent" ||
+          current.received !== invoice.received || current.total !== invoice.total) {
+        skipped++;
+        continue;
+      }
       const result = await sendEmail({
+        idempotencyKey: "reminder-" + invoice.id + "-" + now.toISOString().slice(0, 10),
         from: `${businessName} <${fromEmail}>`,
         replyTo,
         to,

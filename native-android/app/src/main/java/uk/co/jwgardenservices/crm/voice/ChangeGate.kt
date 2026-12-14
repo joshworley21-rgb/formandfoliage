@@ -25,8 +25,8 @@ class ChangeGate {
 
     fun pendingSummary(): String? = pending?.summary
 
-    suspend fun commit(summary: String, block: suspend () -> String): String {
-        if (!enabled || approved) return block()
+    suspend fun commit(summary: String, mandatory: Boolean = false, block: suspend () -> String): String {
+        if (!mandatory && (!enabled || approved)) return block()
         pending = Pending(summary, block)
         return "${TtsProsody.SLOW}$summary — shall I go ahead?"
     }

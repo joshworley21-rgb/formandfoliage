@@ -25,6 +25,7 @@ import uk.co.jwgardenservices.crm.data.reminders.ReminderWorker
 import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
 import uk.co.jwgardenservices.crm.data.repository.invoiceItems
 import uk.co.jwgardenservices.crm.data.repository.sendInvoice
+import uk.co.jwgardenservices.crm.data.repository.reconcileLocalInvoices
 import uk.co.jwgardenservices.crm.ui.invoices.InvoicePdf
 import java.util.concurrent.TimeUnit
 
@@ -35,31 +36,44 @@ import java.util.concurrent.TimeUnit
  */
 class InvoiceSendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        val id = inputData.getString(KEY_ID) ?: return Result.failure()
+        val original = inputData.getString(KEY_ID) ?: return Result.failure()
+        val target = original.removePrefix("local-")
         val repository = ServiceLocator.crmRepository
-        // Anything else waiting goes first, so the server has the draft as the phone does.
-        runCatching { SyncScheduler.enqueue(applicationContext) }
-        val invoice = repository.observeInvoices().first().firstOrNull { it.id == id }
-            ?: return Result.failure()
-        if (invoice.status != "draft" && invoice.sentAt != null) return Result.success()
-        val client = repository.client(invoice.clientId) ?: return Result.failure()
         return try {
-            val file = InvoicePdf.build(applicationContext, invoice, client, repository.invoiceItems(id), repository.getSettings())
+            val sync = ServiceLocator.syncEngine.syncNow()
+            check(sync.refreshed && !sync.offline && sync.error == null) { "Sync incomplete" }
+            if (original != target) repository.reconcileLocalInvoices()
+            val invoice = repository.observeInvoices().first().firstOrNull { it.id == target }
+                ?: error("Waiting for invoice")
+            val status = inputData.getString("status") ?: "draft"
+            if (invoice.status != status || invoice.balance != inputData.getDouble("total", invoice.balance)) {
+                notify("Invoice ${invoice.number} not sent", "The invoice changed. Check Billing before sending.")
+                return Result.failure()
+            }
+            val client = repository.client(invoice.clientId) ?: error("Waiting for client")
+            val file = InvoicePdf.build(applicationContext, invoice, client, repository.invoiceItems(target), repository.getSettings())
             // The message as written when it was queued, else the usual one.
-            val message = inputData.getString(KEY_MESSAGE) ?: run {
-                val dates = repository.observeVisits().first().filter { it.invoiceId == id }
+            val message = inputData.getString(KEY_MESSAGE)?.let { body ->
+                val old = inputData.getString("number")
+                if (old.isNullOrBlank()) body else body.replace(old, invoice.number)
+            } ?: run {
+                val dates = repository.observeVisits().first().filter { it.invoiceId == target }
                     .mapNotNull { uk.co.jwgardenservices.crm.domain.parseDate(it.visitDate) }
                 val owner = runCatching {
                     uk.co.jwgardenservices.crm.voice.AssistantPreferences.ownerNameFlow(applicationContext).first()
                 }.getOrDefault("").ifBlank { uk.co.jwgardenservices.crm.voice.VoiceLines.OWNER_NAME }
                 uk.co.jwgardenservices.crm.domain.InvoiceMessage.forClient(client, dates, owner)
             }
-            val result = repository.sendInvoice(id, Base64.encodeToString(file.readBytes(), Base64.NO_WRAP), message = message)
+            val result = repository.sendInvoice(
+                target, Base64.encodeToString(file.readBytes(), Base64.NO_WRAP), message = message,
+                requestId = inputData.getString("request") ?: this.id.toString(),
+                reminder = status == "sent",
+            )
             notify(
                 if (result.sent) "Invoice ${invoice.number} sent" else "Invoice ${invoice.number} not sent",
                 if (result.sent) "Emailed to ${result.to ?: client.name} now you're back online." else result.reason ?: "Email is not set up yet.",
             )
-            Result.success()
+            if (result.sent) Result.success() else Result.failure()
         } catch (error: Exception) {
             CrashLog.note(applicationContext, "InvoiceSend", "queued send failed: ${error.message}")
             if (runAttemptCount < 5) Result.retry() else {
@@ -100,9 +114,15 @@ class InvoiceSendWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
 
         /** Send [invoiceId] as soon as there is signal. Queuing it twice sends it once. */
-        fun queue(context: Context, invoiceId: String, message: String? = null) {
+        fun queue(
+            context: Context, invoiceId: String, message: String?, requestId: String,
+            status: String, number: String, total: Double,
+        ) {
             val request = OneTimeWorkRequestBuilder<InvoiceSendWorker>()
-                .setInputData(workDataOf(KEY_ID to invoiceId, KEY_MESSAGE to message))
+                .setInputData(workDataOf(
+                    KEY_ID to invoiceId, KEY_MESSAGE to message, "request" to requestId,
+                    "status" to status, "number" to number, "total" to total,
+                ))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
                 .build()

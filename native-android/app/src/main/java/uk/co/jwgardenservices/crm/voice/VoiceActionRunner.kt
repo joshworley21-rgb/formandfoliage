@@ -22,7 +22,6 @@ import uk.co.jwgardenservices.crm.data.prices.PriceList
 import uk.co.jwgardenservices.crm.data.prices.SupplierPrice
 import uk.co.jwgardenservices.crm.domain.QuoteMaterials
 import uk.co.jwgardenservices.crm.data.repository.deleteQuote
-import uk.co.jwgardenservices.crm.data.repository.createLocalInvoice
 import uk.co.jwgardenservices.crm.data.repository.createInvoiceOrHold
 import uk.co.jwgardenservices.crm.data.repository.deleteInvoice
 import uk.co.jwgardenservices.crm.data.repository.convertEnquiryToClient
@@ -161,7 +160,9 @@ class VoiceActionRunner(
     fun confirmPending(): Boolean = gate.isPending
 
     private suspend fun commit(summary: String, block: suspend () -> String): String =
-        gate.commit(summary) {
+        gate.commit(summary, mandatory = Regex(
+            """\b(?:paid|cancel|delete|remove|apart|invoice|quote|rate)\b""", RegexOption.IGNORE_CASE,
+        ).containsMatchIn(summary)) {
             block().also {
                 AssistantMemory.lastChange = summary
                 AssistantMemory.lastChangeAt = System.currentTimeMillis()
@@ -378,6 +379,27 @@ class VoiceActionRunner(
      * generic confirmation).
      */
     suspend fun run(transcript: String, intent: IntentResult): String? {
+        val question = transcript.trim().lowercase().trimEnd('?')
+        if (question in setOf("find a two hour slot", "find a two-hour slot", "next free slot", "find a 2 hour slot")) {
+            val slot = uk.co.jwgardenservices.crm.domain.diaryGaps(
+                repository.observeJobs().first(), LocalDate.now().plusDays(1),
+            ).firstOrNull { it.minutes >= 120 }
+            return if (slot == null) "No two hour gap in the next fortnight."
+            else "Try " + slot.start.format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM 'at' HH:mm", java.util.Locale.UK))
+        }
+        if (question in setOf("which gardens earn the least", "which customers earn the least", "what if i charge three pounds more", "what if i charge £3 more")) {
+            val rows = uk.co.jwgardenservices.crm.domain.gardenResults(
+                repository.observeClients().first(), repository.observeVisits().first(), LocalDate.now(),
+                repository.observeSettings().first()?.labourRate ?: 0.0,
+            )
+            if (rows.isEmpty()) return "I need recorded visits with hours first."
+            if (question.startsWith("what if")) {
+                val extra = rows.filter { it.client.billingMode == "hourly" }.sumOf { it.hours } * 3
+                return "At the last ninety days of hourly work, that would add ${money(extra)} over ninety days."
+            }
+            return "Over ninety days, after materials and labour, before travel and overheads: " +
+                rows.take(3).joinToString(", ") { "${it.client.name} at ${money(it.hourly)} an hour" }
+        }
         // Two clients that close together are a question, not a coin flip.
         if (pendingClarification == null && intent.intent in CLIENT_SCOPED) {
             val clients = repository.observeClients().first()
@@ -1770,21 +1792,21 @@ class VoiceActionRunner(
     }
 
     private suspend fun markPaid(text: String): String {
-        val clients = repository.observeClients().first()
-        val client = clientFor(clients, text)
-            ?: return askFor(SpokenIntent.MarkPaid, text, " for ", "Whose invoice has been paid?")
-        val unpaid = VoicePlans.unpaid(repository.observeInvoices().first(), client.id)
-        if (unpaid.isEmpty()) return "${client.name} has nothing outstanding."
-        val summary = if (unpaid.size == 1) {
-            "Mark ${client.name}'s invoice ${unpaid[0].number} for ${money(unpaid[0].total)} as paid"
-        } else {
-            "Mark all ${unpaid.size} of ${client.name}'s unpaid invoices, ${money(unpaid.sumOf { it.total })} in all, as paid"
+        if (!VoicePlans.explicitPayment(text)) return "No payment recorded. Say mark a specific invoice as paid."
+        val client = clientFor(repository.observeClients().first(), text)
+            ?: return "Please say the client name and invoice number together."
+        val outstanding = repository.observeInvoices().first().filter {
+            it.clientId == client.id && it.status == "sent" && it.total > 0.0
         }
-        return commit(summary) {
-            unpaid.forEach { repository.markInvoicePaid(it.id) }
-            CallLedger.record("${client.name}'s ${if (unpaid.size == 1) "invoice" else "invoices"} marked paid")
-            fast("${VoiceLines.pick("Lovely —", "Nice —", "Good stuff —")} ${client.name} is paid up." +
-                if (VoiceLines.chance(2)) " Always nice to see that one in." else "")
+        val invoice = VoicePlans.paymentTarget(text, outstanding)
+            ?: return "No payment recorded. Check the outstanding invoice number in Billing."
+        if ((invoice.received ?: 0.0) > 0) return "A part payment is recorded. Confirm the balance in Billing."
+        return commit("Mark ${client.name}'s invoice ${invoice.number} for ${money(invoice.total)} as paid") {
+            val current = repository.observeInvoices().first().find { it.id == invoice.id }
+            if (current != invoice) return@commit "The invoice changed. Please check Billing."
+            repository.markInvoicePaid(invoice.id)
+            CallLedger.record("Invoice ${invoice.number} marked paid")
+            fast("Marked ${client.name}'s invoice ${invoice.number} paid.")
         }
     }
 
@@ -2323,8 +2345,7 @@ class VoiceActionRunner(
         }
         val expected = round2(visits.sumOf { it.amount })
         val input = NewInvoiceInput(clientId = client.id, visitIds = visits.map { it.id })
-        val made = runCatching { repository.createInvoice(input) }.getOrNull()
-            ?: repository.createLocalInvoice(input, repository.getSettings())
+        val made = runCatching { repository.createInvoiceOrHold(input) }.getOrNull()
             ?: return "I couldn't raise that: the work is still waiting in ready to bill."
 
         val visitsText = if (visits.size == 1) "one visit" else "${visits.size} visits"
@@ -2471,7 +2492,7 @@ class VoiceActionRunner(
         }
         parts += next?.let { "next booked ${NaturalTime.whenPhrase(it.second, now).removePrefix("at ")}" } ?: "nothing booked"
         val money = mutableListOf<String>()
-        if (unpaid.isNotEmpty()) money += "${money(round2(unpaid.sumOf { it.total }))} unpaid"
+        if (unpaid.isNotEmpty()) money += "${money(round2(unpaid.sumOf { it.balance }))} unpaid"
         if (unbilled > 0) money += "${money(unbilled)} of work not invoiced yet"
         val head = "${client.name}: ${parts.joinToString(", ")}." +
             (if (money.isNotEmpty()) " ${money.joinToString(", and ").replaceFirstChar { it.uppercase() }}." else "")
@@ -2541,8 +2562,7 @@ class VoiceActionRunner(
         for ((clientId, rows) in groups) {
             val name = clients.firstOrNull { it.id == clientId }?.name ?: "a client"
             val input = NewInvoiceInput(clientId = clientId, visitIds = rows.map { it.id })
-            val result = runCatching { repository.createInvoice(input) }.getOrNull()
-                ?: repository.createLocalInvoice(input, repository.getSettings())
+            val result = runCatching { repository.createInvoiceOrHold(input) }.getOrNull()
             if (result == null) {
                 failures += name
             } else {
@@ -2784,14 +2804,7 @@ class VoiceActionRunner(
             .maxByOrNull { parseDate(it.issueDate) ?: LocalDate.MIN }
             ?: return "I have no invoices for ${client.name}."
         val lower = text.lowercase()
-        if (lower.contains("paid")) {
-            if (invoice.status == "paid") return "${client.name}'s invoice is already paid."
-            return commit("Mark ${client.name}'s invoice ${invoice.number} for ${money(invoice.total)} as paid") {
-                repository.markInvoicePaid(invoice.id)
-                CallLedger.record("Invoice ${invoice.number} for ${client.name} marked paid")
-                fast("Marked ${client.name}'s invoice ${invoice.number} paid.")
-            }
-        }
+        if ("paid" in lower || "settled" in lower) return markPaid(text)
         if (lower.contains("due")) {
             val date = SpeechNormalizer.relativeDate(text, LocalDate.now())
                 ?: return "What date should ${client.name}'s invoice be due?"
@@ -2887,7 +2900,7 @@ class VoiceActionRunner(
             .filter { !it.billed && it.invoiceId == null && !it.missed && it.amount > 0 }
 
         val owed = HashMap<String, Double>()
-        invoices.forEach { owed.merge(it.clientId, it.total, Double::plus) }
+        invoices.forEach { owed.merge(it.clientId, it.balance, Double::plus) }
         unbilled.forEach { owed.merge(it.clientId, it.amount, Double::plus) }
 
         if (named != null) {
@@ -3531,7 +3544,7 @@ class VoiceActionRunner(
                     it.amount > 0 &&
                     it.id != justLoggedVisitId
             }
-        val invoiceDebt = round2(invoices.sumOf { it.total })
+        val invoiceDebt = round2(invoices.sumOf { it.balance })
         val olderDebt = round2(older.sumOf { it.amount })
         val total = round2(invoiceDebt + olderDebt)
         if (total <= 0.0) return null

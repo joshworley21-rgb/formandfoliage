@@ -105,12 +105,15 @@ suspend fun CrmRepository.createLocalInvoice(
 ): CreateInvoiceResult? {
     val user = userId()
     val rows = input.visitIds.mapNotNull { visits.findById(it) }
-        .filter { !it.billed && it.invoiceId == null }
+        .filter { it.clientId == input.clientId && !it.billed && !it.missed && it.invoiceId == null }
+    if (rows.size != input.visitIds.size || input.visitIds.distinct().size != rows.size) return null
     // A one-off invoice's typed lines are held too, with no visit behind them.
-    val typed = input.lines
+    val typed = if (input.retainerAmount > 0) input.lines + OneOffLine(
+        input.retainerDescription ?: "Maintenance retainer", 1.0, input.retainerAmount,
+    ) else input.lines
     if (rows.isEmpty() && typed.isEmpty()) return null
-    val id = "local-${UUID.randomUUID()}"
-    val subtotal = rows.sumOf { it.amount } + typed.sumOf { round2(it.quantity * it.unitPrice) } + input.retainerAmount
+    val id = "local-${input.requestId}"
+    val subtotal = rows.sumOf { it.amount } + typed.sumOf { round2(it.quantity * it.unitPrice) }
     val vatRate = settings?.vatRate ?: 0.0
     val vat = if (settings?.vatRegistered == true) subtotal * vatRate / 100.0 else 0.0
     val total = subtotal + vat
@@ -135,21 +138,18 @@ suspend fun CrmRepository.createLocalInvoice(
         notes = input.notes,
         createdAt = Instant.now().toString(),
     )
-    // The server's line rules (materials split, rate only when it explains the
-    // figure, repeat visits grouped), so an offline draft reads like an online one.
+    // Retain each source ID until promotion. Only the server groups display lines.
     val client = clients.findById(input.clientId)
-    val lines = uk.co.jwgardenservices.crm.domain.InvoiceLines.groupLines(
-        rows.sortedBy { it.visitDate }.flatMap { visit ->
-            uk.co.jwgardenservices.crm.domain.InvoiceLines.linesForVisit(
-                uk.co.jwgardenservices.crm.domain.InvoiceLines.VisitIn(
-                    visit.id, visit.visitDate, visit.hours, visit.description,
-                    visit.materialsCost, visit.materialsNote, visit.amount,
-                ),
-                fixedPrice = client?.billingMode == "fixed",
-                hourlyRate = client?.hourlyRate ?: 0.0,
-            )
-        },
-    )
+    val lines = rows.sortedBy { it.visitDate }.flatMap { visit ->
+        uk.co.jwgardenservices.crm.domain.InvoiceLines.linesForVisit(
+            uk.co.jwgardenservices.crm.domain.InvoiceLines.VisitIn(
+                visit.id, visit.visitDate, visit.hours, visit.description,
+                visit.materialsCost, visit.materialsNote, visit.amount,
+            ),
+            fixedPrice = client?.billingMode == "fixed",
+            hourlyRate = client?.hourlyRate ?: 0.0,
+        )
+    }
     val typedLines = typed.map { line ->
         uk.co.jwgardenservices.crm.domain.InvoiceLines.Line(
             visitId = null,
@@ -194,30 +194,32 @@ suspend fun CrmRepository.reconcileLocalInvoices(): Int {
     var promoted = 0
     for (invoice in pending) {
         val held = invoiceLines.forInvoice(invoice.id)
-        val visitIds = held.mapNotNull { it.visitId }.distinct()
+        // Older grouped drafts only kept the first ID on each display line.
+        val linked = visits.allNow().filter { it.invoiceId == invoice.id }
+        val visitIds = (linked.map { it.id } + held.mapNotNull { it.visitId }).distinct()
         // Typed lines (a one-off invoice made with no signal) go up as they were written.
         val typed = held.filter { it.visitId == null }.map {
             OneOffLine(it.description, it.quantity, it.unitPrice, it.itemDate)
         }
-        if (visitIds.isEmpty() && typed.isEmpty()) {
-            database.withTransaction {
-                invoices.deleteById(invoice.id)
-                invoiceLines.deleteByInvoice(invoice.id)
-            }
-            continue
-        }
+        if (visitIds.isEmpty() && typed.isEmpty()) continue
         val created = runCatching {
             createInvoice(
                 NewInvoiceInput(
                     clientId = invoice.clientId,
                     visitIds = visitIds,
+                    requestId = invoice.id.removePrefix("local-"),
+                    expectedTotal = invoice.total,
                     lines = typed,
                     notes = invoice.notes,
                     dueDate = invoice.dueDate,
                 ),
             )
         }.getOrNull() ?: continue
+        if (created.total != invoice.total || created.invoiceId != invoice.id.removePrefix("local-")) continue
         database.withTransaction {
+            visits.upsertAll(visits.allNow().filter { it.invoiceId == invoice.id }.map {
+                it.copy(invoiceId = created.invoiceId, billed = true)
+            })
             invoices.deleteById(invoice.id)
             invoiceLines.deleteByInvoice(invoice.id)
         }
@@ -239,6 +241,8 @@ internal fun dueDaysFor(input: NewInvoiceInput, settings: Settings?): Int =
 suspend fun CrmRepository.createInvoice(input: NewInvoiceInput): CreateInvoiceResult {
         val body = buildJsonObject {
             put("clientId", input.clientId)
+            put("requestId", input.requestId)
+            input.expectedTotal?.let { put("expectedTotal", it) }
             put("visitIds", buildJsonArray { input.visitIds.forEach { add(it) } })
             input.retainerDescription?.let { put("retainerDescription", it) }
             put("retainerAmount", input.retainerAmount)
@@ -276,10 +280,14 @@ suspend fun CrmRepository.sendInvoice(
         pdfBase64: String,
         subject: String? = null,
         message: String? = null,
+        requestId: String = UUID.randomUUID().toString(),
+        reminder: Boolean = false,
     ): SendInvoiceResult {
         val body = buildJsonObject {
             put("invoiceId", invoiceId)
             put("pdfBase64", pdfBase64)
+            put("requestId", requestId)
+            put("reminder", reminder)
             subject?.let { put("subject", it) }
             message?.let { put("message", it) }
         }
@@ -349,7 +357,7 @@ suspend fun CrmRepository.markInvoiceSent(id: String): Boolean {
                             put("status", "sent")
                             put("sent_at", updated.sentAt)
                         },
-                        match = idMatch(id),
+                        match = buildJsonObject { put("id", id); put("status", "draft") },
                     ),
                 ),
             )
@@ -373,10 +381,10 @@ suspend fun CrmRepository.markInvoicePaid(id: String) {
                     QueuedOpDto(
                         kind = QueuedOpDto.UPDATE,
                         table = "invoices",
-                        payload = OfflineJson.encodeToJsonElement(
-                            Invoice.serializer(),
-                            updated.copy(createdAt = null, updatedAt = null),
-                        ).jsonObject,
+                        payload = buildJsonObject {
+                            put("status", "paid")
+                            put("paid_at", updated.paidAt)
+                        },
                         match = idMatch(id),
                     ),
                 ),
@@ -386,6 +394,7 @@ suspend fun CrmRepository.markInvoicePaid(id: String) {
     }
 
 suspend fun CrmRepository.deleteInvoice(id: String) {
+        check((invoices.findById(id)?.received ?: 0.0) == 0.0) { "An invoice with recorded receipts cannot be deleted" }
         database.withTransaction {
             invoices.deleteById(id)
             invoiceLines.deleteByInvoice(id)
@@ -434,7 +443,7 @@ suspend fun CrmRepository.deleteInvoice(id: String) {
     }
 
 /**
- * Create on the server; with no signal, a one-off invoice is held on the
+ * Create on the server; with no signal, an invoice is held on the
  * phone as a draft and created properly by [reconcileLocalInvoices] once
  * there is signal. A refusal from the server is still an error.
  */
@@ -442,7 +451,7 @@ suspend fun CrmRepository.createInvoiceOrHold(input: NewInvoiceInput): CreateInv
     try {
         createInvoice(input)
     } catch (error: Exception) {
-        if (input.lines.isEmpty() || !isNetworkFailure(error)) throw error
+        if (!isNetworkFailure(error)) throw error
         createLocalInvoice(input, settings.get()) ?: throw error
     }
 

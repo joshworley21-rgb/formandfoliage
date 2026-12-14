@@ -53,7 +53,7 @@ data class RouteStop(
 )
 
 /**
- * The day's stops in time order, with one Google Maps link and a prefilled
+ * The day's stops in displayed order, with one Google Maps link and a prefilled
  * "on my way" message per client. Addresses are passed as waypoints; Maps does
  * the driving, so no geocoding key or server call is involved.
  */
@@ -65,17 +65,31 @@ fun RouteDialog(
 ) {
     val context = LocalContext.current
     var messaging by remember { mutableStateOf<RouteStop?>(null) }
-    val routable = stops.filter { !it.address.isNullOrBlank() }
+    var groupByArea by remember(stops) { mutableStateOf(false) }
+    val ordered = remember(stops, groupByArea) {
+        if (!groupByArea) stops else {
+            val postcode = Regex("""\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d)[A-Z]{2}\b""")
+            stops.groupBy { stop ->
+                val hit = postcode.find(stop.address.orEmpty().uppercase())
+                if (hit == null) stop else hit.groupValues[1] + " " + hit.groupValues[2]
+            }.values.flatten()
+        }
+    }
+    val routable = ordered.filter { !it.address.isNullOrBlank() }
     val used = routable.take(MAX_STOPS)
 
     JwDialog(onDismissRequest = onDismiss, maxHeight = 640.dp) {
                 DialogTitle(title)
+                TextButton(onClick = { groupByArea = !groupByArea }) {
+                    Text(if (groupByArea) "Restore appointment order" else "Group stops by postcode sector")
+                }
+                if (groupByArea) Text("Preview only. Check appointment times before navigating.")
                 Text(
                     text = when {
                         routable.isEmpty() -> "No client on this day has an address."
                         routable.size > used.size ->
-                            "${used.size} stops in time order; Google Maps takes $MAX_STOPS."
-                        else -> "${used.size} stops in time order."
+                            "${used.size} stops in displayed order; Google Maps takes $MAX_STOPS."
+                        else -> "${used.size} stops in displayed order."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -87,7 +101,7 @@ fun RouteDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    stops.forEach { stop ->
+                    ordered.forEach { stop ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(

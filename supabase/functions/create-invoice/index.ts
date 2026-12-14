@@ -1,10 +1,7 @@
+import { checkSelection, paymentDays } from "../_shared/invoice-policy.ts";
 // Builds an invoice from selected visits, a retainer amount, and/or typed
 // one-off lines (a fencing job, a delivery: work that was never a visit).
 //
-// Ported from the createInvoice server function. Runs server-side because
-// next_invoice_number() is granted to service_role only — the client must not be
-// able to burn or skip invoice numbers. Everything else is done through the
-// caller's own client so RLS still applies.
 import { requireUser, adminClient } from "../_shared/supabase.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import {
@@ -21,6 +18,8 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 type CreateInvoiceInput = {
   clientId?: string;
+  requestId?: string;
+  expectedTotal?: number;
   visitIds?: string[];
   retainerDescription?: string | null;
   retainerAmount?: number;
@@ -41,7 +40,7 @@ function validate(input: CreateInvoiceInput) {
     retainerDescription: input.retainerDescription ?? null,
     retainerAmount: Number(input.retainerAmount ?? 0) || 0,
     notes: input.notes ?? null,
-    dueInDays: Number(input.dueInDays ?? 14) || 14,
+    dueInDays: paymentDays(input.dueInDays),
     dueDate,
     lines: typedLines(input.lines),
   };
@@ -50,7 +49,21 @@ function validate(input: CreateInvoiceInput) {
 Deno.serve(
   serveJson(async (request) => {
     const { userId, supabase } = await requireUser(request);
-    const data = validate((await request.json()) as CreateInvoiceInput);
+    const input = (await request.json()) as CreateInvoiceInput;
+    const data = validate(input);
+    const invoiceId = input.requestId ?? crypto.randomUUID();
+    if (input.requestId) {
+      const { data: existing, error } = await supabase.from("invoices")
+        .select("id, number, total, client_id").eq("user_id", userId).eq("id", invoiceId).maybeSingle();
+      if (error) throw error;
+      if (existing) {
+        if (existing.client_id !== data.clientId ||
+            (input.expectedTotal != null && Number(existing.total) !== input.expectedTotal)) {
+          throw new Error("Existing invoice differs from local draft");
+        }
+        return json({ invoiceId, number: existing.number, total: Number(existing.total) });
+      }
+    }
 
     const { data: client, error: clientError } = await supabase
       .from("clients")
@@ -59,11 +72,12 @@ Deno.serve(
       .single();
     if (clientError || !client) throw new Error("Client not found");
 
-    const { data: settings } = await supabase
+    const { data: settings, error: settingsError } = await supabase
       .from("settings")
       .select("*")
       .eq("user_id", userId)
       .maybeSingle();
+    if (settingsError) throw settingsError;
 
     let visits: VisitRow[] = [];
     if (data.visitIds.length > 0) {
@@ -84,6 +98,7 @@ Deno.serve(
       );
     }
 
+    checkSelection(data.visitIds, visits);
     if (visits.length === 0 && data.retainerAmount <= 0 && data.lines.length === 0) {
       throw new Error("Nothing to invoice — select visits, add a retainer amount or add a line");
     }
@@ -96,10 +111,9 @@ Deno.serve(
     const vatAmount = Math.round(subtotal * (vatRate / 100) * 100) / 100;
     const total = Math.round((subtotal + vatAmount) * 100) / 100;
 
-    const { data: number, error: numberError } = await adminClient().rpc("next_invoice_number", {
-      _user_id: userId,
-    });
-    if (numberError) throw numberError;
+    if (input.expectedTotal != null && total !== input.expectedTotal) {
+      throw new Error("Invoice total changed. Check the draft before billing.");
+    }
 
     const dates = [
       ...visits.map((v) => v.visit_date),
@@ -110,24 +124,14 @@ Deno.serve(
       data.dueDate ??
       new Date(issueDate.getTime() + data.dueInDays * 86400000).toISOString().slice(0, 10);
 
-    const { data: invoice, error: invoiceError } = await supabase
-      .from("invoices")
-      .insert({
-        user_id: userId,
-        client_id: data.clientId,
-        number: number as string,
-        issue_date: issueDate.toISOString().slice(0, 10),
-        due_date: dueDate,
-        period_start: dates[0] ?? null,
-        period_end: dates[dates.length - 1] ?? null,
-        subtotal,
-        vat_amount: vatAmount,
-        total,
-        notes: data.notes,
-      })
-      .select("*")
-      .single();
-    if (invoiceError) throw invoiceError;
+    const header = {
+      client_id: data.clientId,
+      issue_date: issueDate.toISOString().slice(0, 10),
+      due_date: dueDate,
+      period_start: dates[0] ?? null,
+      period_end: dates[dates.length - 1] ?? null,
+      subtotal, vat_amount: vatAmount, total, notes: data.notes,
+    };
 
     // Materials get a line of their own rather than being folded into the
     // labour one, so both lines multiply out and the materials can be named.
@@ -140,12 +144,12 @@ Deno.serve(
           hourlyRate: Number(client.hourly_rate ?? 0),
         }),
       ),
-    ).map((line) => ({ user_id: userId, invoice_id: invoice.id, ...line }));
+    ).map((line) => ({ user_id: userId, invoice_id: invoiceId, ...line }));
 
     if (data.retainerAmount > 0) {
       items.push({
         user_id: userId,
-        invoice_id: invoice.id,
+        invoice_id: invoiceId,
         visit_id: null,
         item_date: issueDate.toISOString().slice(0, 10),
         description: data.retainerDescription || "Maintenance retainer",
@@ -160,7 +164,7 @@ Deno.serve(
     for (const line of data.lines) {
       items.push({
         user_id: userId,
-        invoice_id: invoice.id,
+        invoice_id: invoiceId,
         visit_id: null,
         item_date: line.date ?? issueDate.toISOString().slice(0, 10),
         description: line.description,
@@ -171,22 +175,11 @@ Deno.serve(
       });
     }
 
-    if (items.length > 0) {
-      const { error } = await supabase.from("invoice_items").insert(items);
-      if (error) throw error;
-    }
-
-    if (visits.length > 0) {
-      const { error } = await supabase
-        .from("visits")
-        .update({ billed: true, invoice_id: invoice.id })
-        .in(
-          "id",
-          visits.map((v) => v.id),
-        );
-      if (error) throw error;
-    }
-
-    return json({ invoiceId: invoice.id as string, number: invoice.number as string, total });
+    const { data: number, error } = await adminClient().rpc("save_invoice_snapshot", {
+      p_owner: userId, p_id: invoiceId, p_header: header, p_visits: visits,
+      p_lines: items, p_rebuild: false, p_extra_total: 0,
+    });
+    if (error) throw error;
+    return json({ invoiceId, number, total });
   }),
 );
