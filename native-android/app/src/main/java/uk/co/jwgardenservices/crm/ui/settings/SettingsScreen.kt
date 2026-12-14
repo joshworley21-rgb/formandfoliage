@@ -7,6 +7,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import uk.co.jwgardenservices.crm.ui.common.JwCard
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -147,6 +151,10 @@ fun SettingsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // Null: the short menu of groups. Otherwise just that group's cards.
+    var group by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
+    androidx.activity.compose.BackHandler(enabled = group != null) { group = null }
 
     var form by remember { mutableStateOf(SettingsForm()) }
     var initialised by remember { mutableStateOf(false) }
@@ -329,8 +337,9 @@ fun SettingsScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         CompactScreenHeader(
-            title = "Settings",
-            subtitle = "Business details and preferences",
+            title = group?.title ?: "Settings",
+            subtitle = group?.summary ?: "Choose what to change",
+            onBack = group?.let { { group = null } },
             actions = {
                 saveNote?.let {
                     Text(
@@ -349,6 +358,12 @@ fun SettingsScreen(
             contentPadding = PaddingValues(JwTokens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+        if (group == null) {
+            item {
+                SettingsMenu(onOpen = { group = it })
+            }
+        }
+
         if (error != null) {
             item {
                 Text(
@@ -359,7 +374,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.APP) item {
             SectionCard(
                 title = "Appearance",
                 subtitle = "How the app looks on this phone.",
@@ -385,7 +400,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.ASSISTANT) item {
             SectionCard(
                 title = "Secretary",
                 subtitle = "Voice, personality and local models.",
@@ -406,11 +421,11 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.WORK) item {
             CalendarSyncSection()
         }
 
-        item {
+        if (group == SettingsGroup.BUSINESS) item {
             SectionCard(
                 title = "Business details",
                 subtitle = "The identity carried on every document.",
@@ -548,7 +563,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.BUSINESS) item {
             SectionCard(
                 title = "Website and enquiries",
                 subtitle = "Where quote links and the enquiry form live.",
@@ -595,7 +610,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.BUSINESS) item {
             SectionCard(
                 title = "Business knowledge",
                 subtitle = "What Secretary knows about what you do.",
@@ -755,7 +770,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.ASSISTANT) item {
             SectionCard(
                 title = "Team access",
                 subtitle = "The people who can see the round.",
@@ -837,7 +852,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.MONEY) item {
             SectionCard(
                 title = "Invoicing",
                 subtitle = "Numbering, VAT and payment terms.",
@@ -894,7 +909,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.MONEY) item {
             SectionCard(
                 title = "Tax",
                 subtitle = "What to put aside from each invoice.",
@@ -1036,11 +1051,11 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.WORK) item {
             SiteTrackingCard()
         }
 
-        item {
+        if (group == SettingsGroup.APP) item {
             SectionCard(
                 title = "Security",
                 subtitle = "Lock the workspace when the app reopens.",
@@ -1060,7 +1075,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.MONEY) item {
             SectionCard(
                 title = "Export for your accountant",
                 subtitle = "Spreadsheets for the books.",
@@ -1109,7 +1124,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.MONEY) item {
             SectionCard(
                 title = "Invoice email",
                 subtitle = "The subject and body customers receive.",
@@ -1142,7 +1157,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        if (group == SettingsGroup.MONEY) item {
             SectionCard(
                 title = "Quotes",
                 subtitle = "Validity and the default terms.",
@@ -1170,21 +1185,14 @@ fun SettingsScreen(
             }
         }
 
-        item {
-            Text(
-                text = "Changes save on their own a moment after you stop typing.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        item {
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Text(
-                text = "Settings changes save on this device and sync when you have signal.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (group != null) {
+            item {
+                Text(
+                    text = "Changes save on their own a moment after you stop typing, and sync when you have signal.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
     }
@@ -1230,6 +1238,52 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+}
+
+/** The five groups the Settings menu opens, in the order they're listed. */
+enum class SettingsGroup(
+    val title: String,
+    val summary: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+) {
+    BUSINESS("Your business", "Name, logo, website and what the AI knows", Icons.Outlined.Business),
+    MONEY("Invoices and money", "Invoicing, emails, quotes, tax and exports", Icons.AutoMirrored.Outlined.ReceiptLong),
+    WORK("Your working day", "Time on site and calendar", Icons.Outlined.Place),
+    ASSISTANT("Assistant and team", "Voice, AI models and who can sign in", Icons.Outlined.Mic),
+    APP("This phone", "Appearance and app lock", Icons.Outlined.PhoneAndroid),
+}
+
+/** The Settings front page: one row per group instead of every card at once. */
+@Composable
+private fun SettingsMenu(onOpen: (SettingsGroup) -> Unit) {
+    JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+        SettingsGroup.entries.forEachIndexed { index, entry ->
+            if (index > 0) HorizontalDivider(Modifier.padding(start = 56.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpen(entry) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Icon(entry.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        entry.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
