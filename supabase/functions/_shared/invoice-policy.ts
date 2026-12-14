@@ -6,8 +6,11 @@ export function paymentDays(value?: number | null) {
 
 export function checkSelection(ids: string[], eligible: { id: string }[]) {
   const selected = new Set(ids);
-  if (selected.size !== ids.length || eligible.length !== ids.length ||
-      eligible.some((row) => !selected.delete(row.id))) {
+  if (
+    selected.size !== ids.length ||
+    eligible.length !== ids.length ||
+    eligible.some((row) => !selected.delete(row.id))
+  ) {
     throw new Error("Selected visits changed. Refresh and check the full invoice.");
   }
 }

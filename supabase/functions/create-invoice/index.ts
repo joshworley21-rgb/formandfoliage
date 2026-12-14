@@ -53,12 +53,18 @@ Deno.serve(
     const data = validate(input);
     const invoiceId = input.requestId ?? crypto.randomUUID();
     if (input.requestId) {
-      const { data: existing, error } = await supabase.from("invoices")
-        .select("id, number, total, client_id").eq("user_id", userId).eq("id", invoiceId).maybeSingle();
+      const { data: existing, error } = await supabase
+        .from("invoices")
+        .select("id, number, total, client_id")
+        .eq("user_id", userId)
+        .eq("id", invoiceId)
+        .maybeSingle();
       if (error) throw error;
       if (existing) {
-        if (existing.client_id !== data.clientId ||
-            (input.expectedTotal != null && Number(existing.total) !== input.expectedTotal)) {
+        if (
+          existing.client_id !== data.clientId ||
+          (input.expectedTotal != null && Number(existing.total) !== input.expectedTotal)
+        ) {
           throw new Error("Existing invoice differs from local draft");
         }
         return json({ invoiceId, number: existing.number, total: Number(existing.total) });
@@ -130,7 +136,10 @@ Deno.serve(
       due_date: dueDate,
       period_start: dates[0] ?? null,
       period_end: dates[dates.length - 1] ?? null,
-      subtotal, vat_amount: vatAmount, total, notes: data.notes,
+      subtotal,
+      vat_amount: vatAmount,
+      total,
+      notes: data.notes,
     };
 
     // Materials get a line of their own rather than being folded into the
@@ -176,8 +185,13 @@ Deno.serve(
     }
 
     const { data: number, error } = await adminClient().rpc("save_invoice_snapshot", {
-      p_owner: userId, p_id: invoiceId, p_header: header, p_visits: visits,
-      p_lines: items, p_rebuild: false, p_extra_total: 0,
+      p_owner: userId,
+      p_id: invoiceId,
+      p_header: header,
+      p_visits: visits,
+      p_lines: items,
+      p_rebuild: false,
+      p_extra_total: 0,
     });
     if (error) throw error;
     return json({ invoiceId, number, total });

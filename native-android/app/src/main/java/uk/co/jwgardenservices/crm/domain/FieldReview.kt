@@ -75,7 +75,7 @@ fun dryAlternatives(
     return jobs.filter { it.status == "scheduled" }.sortedBy { it.startsAt }.mapNotNull { job ->
         val day = parseTimestamp(job.startsAt)?.atZone(zone)?.toLocalDate() ?: return@mapNotNull null
         if (day < from || !RainPlan.isWet(forecast[day])) return@mapNotNull null
-        val index = gaps.indexOf { it.start.toLocalDate() > day && it.minutes >= job.durationMinutes }
+        val index = gaps.indexOfFirst { it.start.toLocalDate() > day && it.minutes >= job.durationMinutes }
         val slot = if (index < 0) null else gaps.removeAt(index)
         if (slot != null && slot.minutes - job.durationMinutes >= 30) {
             val used = job.durationMinutes + 15

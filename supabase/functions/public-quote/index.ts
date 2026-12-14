@@ -109,7 +109,9 @@ Deno.serve(
       .eq("id", quote.id)
       // Only move a quote that is still awaiting an answer, so two taps in
       // quick succession cannot overwrite each other.
-      .eq("status", "sent").select("id").maybeSingle();
+      .eq("status", "sent")
+      .select("id")
+      .maybeSingle();
     if (error) return json({ error: "Could not record your answer" }, 500);
     if (!saved) return json({ error: "This quote has already been answered" }, 409);
 

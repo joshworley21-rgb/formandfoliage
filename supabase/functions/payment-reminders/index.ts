@@ -126,10 +126,18 @@ Deno.serve(
         .filter(Boolean)
         .join("\n\n");
 
-      const { data: current, error: checkError } = await supabaseAdmin.from("invoices")
-        .select("status,received,total").eq("id", invoice.id).maybeSingle();
-      if (checkError || !current || current.status !== "sent" ||
-          current.received !== invoice.received || current.total !== invoice.total) {
+      const { data: current, error: checkError } = await supabaseAdmin
+        .from("invoices")
+        .select("status,received,total")
+        .eq("id", invoice.id)
+        .maybeSingle();
+      if (
+        checkError ||
+        !current ||
+        current.status !== "sent" ||
+        current.received !== invoice.received ||
+        current.total !== invoice.total
+      ) {
         skipped++;
         continue;
       }

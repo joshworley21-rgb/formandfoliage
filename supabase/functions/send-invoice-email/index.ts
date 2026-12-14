@@ -154,9 +154,11 @@ Deno.serve(
     }
 
     // Never reopen a settled invoice, even if payment arrived during delivery.
-    const { error: saveError } = await supabase.from("invoices")
+    const { error: saveError } = await supabase
+      .from("invoices")
       .update({ status: "sent", sent_at: new Date().toISOString(), pdf_path: path })
-      .eq("id", invoice.id).eq("status", "draft");
+      .eq("id", invoice.id)
+      .eq("status", "draft");
     if (saveError) {
       await logEvent("sent", "Email accepted but status update failed. Check Billing.", result.id);
       throw new Error("Email accepted but status update failed. Check Billing before resending.");

@@ -104,11 +104,19 @@ Deno.serve(
 
     const dates = billable.map((v) => v.visit_date).sort();
     const { error: updateError } = await adminClient().rpc("save_invoice_snapshot", {
-      p_owner: userId, p_id: invoiceId, p_visits: all, p_lines: lines, p_rebuild: true,
+      p_owner: userId,
+      p_id: invoiceId,
+      p_visits: all,
+      p_lines: lines,
+      p_rebuild: true,
       p_extra_total: Math.round(extras.reduce((sum, e) => sum + Number(e.amount), 0) * 100) / 100,
       p_header: {
-        client_id: invoice.client_id, subtotal, vat_amount: vatAmount, total,
-        period_start: dates[0] ?? null, period_end: dates[dates.length - 1] ?? null,
+        client_id: invoice.client_id,
+        subtotal,
+        vat_amount: vatAmount,
+        total,
+        period_start: dates[0] ?? null,
+        period_end: dates[dates.length - 1] ?? null,
       },
     });
     if (updateError) throw updateError;
