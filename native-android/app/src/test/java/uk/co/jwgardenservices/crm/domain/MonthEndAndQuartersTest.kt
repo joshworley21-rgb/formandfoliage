@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uk.co.jwgardenservices.crm.data.model.Invoice
 import uk.co.jwgardenservices.crm.data.model.RunningCost
+import uk.co.jwgardenservices.crm.data.model.ScheduledJob
 import uk.co.jwgardenservices.crm.data.model.Visit
 
 class MonthEndAndQuartersTest {
@@ -24,6 +25,44 @@ class MonthEndAndQuartersTest {
         assertEquals("Month end: 4 clients have unbilled work, £1,240.00", MonthEnd.headline(4, 1240.0))
         assertEquals("Month end: 1 client has unbilled work, £70.00", MonthEnd.headline(1, 70.0))
         assertNull(MonthEnd.headline(0, 0.0))
+    }
+
+    private fun visit(id: String, client: String, amount: Double, date: String = "2026-12-10", billed: Boolean = false, invoice: String? = null, missed: Boolean = false) =
+        Visit(id = id, userId = "u", clientId = client, visitDate = date, amount = amount, billed = billed, invoiceId = invoice, missed = missed)
+
+    @Test
+    fun `month end drafts one invoice per client from unbilled visits, biggest first`() {
+        val plan = MonthEnd.plan(
+            visits = listOf(
+                visit("a2", "smith", 40.0, date = "2026-12-20"),
+                visit("a1", "smith", 40.0, date = "2026-12-06"),
+                visit("b1", "jones", 120.0),
+                visit("x1", "jones", 50.0, billed = true),
+                visit("x2", "jones", 50.0, invoice = "inv"),
+                visit("x3", "brown", 30.0, missed = true),
+                visit("x4", "green", 0.0),
+            ),
+            jobsToMark = emptyList(),
+        )
+        assertEquals(listOf("jones", "smith"), plan.drafts.map { it.clientId })
+        assertEquals(listOf("a1", "a2"), plan.drafts[1].visitIds)
+        assertEquals(200.0, plan.total, 0.001)
+        assertTrue(plan.heldBack.isEmpty())
+    }
+
+    @Test
+    fun `a client with a job still to mark is held back`() {
+        val job = ScheduledJob(id = "j", userId = "u", clientId = "smith", startsAt = "2026-12-31T09:00:00Z")
+        val plan = MonthEnd.plan(listOf(visit("a", "smith", 40.0), visit("b", "jones", 60.0)), listOf(job))
+        assertEquals(listOf("jones"), plan.drafts.map { it.clientId })
+        assertEquals(listOf("smith"), plan.heldBack)
+    }
+
+    @Test
+    fun `the drafted headline counts invoices`() {
+        assertEquals("Month end: 5 invoices drafted, £1,240.00", MonthEnd.draftedHeadline(5, 1240.0))
+        assertEquals("Month end: 1 invoice drafted, £70.00", MonthEnd.draftedHeadline(1, 70.0))
+        assertNull(MonthEnd.draftedHeadline(0, 0.0))
     }
 
     private val today = LocalDate.of(2026, 12, 2)

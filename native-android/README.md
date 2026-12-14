@@ -129,6 +129,11 @@ The foundation is in place:
 - Settings: CSV export of invoices and visits for your accountant.
 - Ready to bill: one tap creates an invoice from every unbilled visit a client
   has, from the top of the Invoices screen.
+  Draft all does every client at once. On the evening of the last working day
+  of the month, the 6pm reminder drafts them itself (once, after syncing;
+  clients with jobs still to mark are left out and named) and the notification
+  opens Invoices, where Check and send all goes through the drafts. Nothing is
+  sent without that check.
 - Client photo history: the camera icon on a client card shows photos from all
   of their jobs (owner only).
 - App lock: optional fingerprint / phone-PIN gate. On by default, toggle in

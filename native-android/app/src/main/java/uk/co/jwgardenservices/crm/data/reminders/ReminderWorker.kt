@@ -33,6 +33,11 @@ import uk.co.jwgardenservices.crm.domain.priceVisit
 import uk.co.jwgardenservices.crm.domain.RainPlan
 import uk.co.jwgardenservices.crm.data.weather.RainForecast
 import uk.co.jwgardenservices.crm.ui.dashboard.jobsNeedingMarking
+import uk.co.jwgardenservices.crm.data.model.NewInvoiceInput
+import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
+import uk.co.jwgardenservices.crm.data.repository.createInvoice
+import uk.co.jwgardenservices.crm.domain.MonthEnd
+import uk.co.jwgardenservices.crm.core.CrashLog
 
 /**
  * Evening nudge built entirely from the offline cache, so it works without
@@ -58,9 +63,10 @@ class ReminderWorker(
         val tomorrow = java.time.LocalDate.now().plusDays(1)
         val wetTomorrow = summary.tomorrowJobs.isNotEmpty() &&
             RainPlan.isWet(runCatching { RainForecast.refresh(context) }.getOrDefault(emptyMap())[tomorrow])
-        // Last working day of the month: one tap to the invoices to raise the drafts.
-        if (uk.co.jwgardenservices.crm.domain.MonthEnd.isLastWorkingDay(java.time.LocalDate.now())) {
-            monthEndNudge(summary.unbilledVisits)
+        // Last working day of the month: draft every client's invoice, ready to
+        // check and send; with no signal, a nudge to raise them by hand.
+        if (MonthEnd.isLastWorkingDay(java.time.LocalDate.now())) {
+            monthEnd(summary.unbilledVisits, marking)
         }
         if (summary.isEmpty && marking.isEmpty()) return Result.success()
 
@@ -136,9 +142,97 @@ class ReminderWorker(
         return Result.success()
     }
 
+    /**
+     * Drafts this month's invoices once, on the evening of the last working
+     * day. Nothing is sent: the owner checks them and taps Check and send all.
+     * Falls back to the plain nudge when the drafts cannot be made.
+     */
+    private suspend fun monthEnd(
+        unbilled: List<uk.co.jwgardenservices.crm.data.model.Visit>,
+        marking: List<uk.co.jwgardenservices.crm.data.model.ScheduledJob>,
+    ) {
+        val month = java.time.YearMonth.now().toString()
+        val prefs = context.getSharedPreferences(MONTH_END_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(DRAFTED_MONTH, null) == month) return
+        val drafted = runCatching { draftMonthEnd(marking) }
+            .onFailure { CrashLog.note(context, "ReminderWorker", "month-end drafts failed: ${it.message}") }
+            .getOrNull()
+        if (drafted == null) {
+            monthEndNudge(unbilled)
+            return
+        }
+        prefs.edit().putString(DRAFTED_MONTH, month).apply()
+        val (made, plan, failed) = drafted
+        val headline = MonthEnd.draftedHeadline(made.size, made.sumOf { it.total })
+        if (headline == null && plan.heldBack.isEmpty() && failed.isEmpty()) return
+        val names = DatabaseProvider.get(context).clientDao().observeAll().first().associate { it.id to it.name }
+        val lines = buildList {
+            if (plan.heldBack.isNotEmpty()) {
+                add("Not drafted, jobs still to mark: ${plan.heldBack.joinToString { names[it] ?: "a client" }}")
+            }
+            if (failed.isNotEmpty()) {
+                add("Couldn't draft: ${failed.joinToString { names[it] ?: "a client" }}. Use Bill all.")
+            }
+            if (made.isNotEmpty()) add("Check them, then tap Check and send all.")
+        }
+        ensureChannel(context)
+        val open = PendingIntent.getActivity(
+            context,
+            1,
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MainActivity.EXTRA_OPEN_BILLING, true),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(headline ?: "Month end: nothing drafted yet")
+            .setContentText(lines.firstOrNull())
+            .setStyle(NotificationCompat.InboxStyle().also { style -> lines.forEach(style::addLine) })
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        NotificationManagerCompat.from(context).notify(MONTH_END_ID, notification)
+    }
+
+    private data class Drafted(
+        val made: List<MonthEnd.Draft>,
+        val plan: MonthEnd.Plan,
+        val failed: List<String>,
+    )
+
+    /** Null when the drafts can't be made now (signed out, no signal, not the owner). */
+    private suspend fun draftMonthEnd(
+        marking: List<uk.co.jwgardenservices.crm.data.model.ScheduledJob>,
+    ): Drafted? {
+        if (!ServiceLocator.isInitialised() || ServiceLocator.workspaceRole != "owner") return null
+        // Send anything logged offline first, so today's visits are on the server.
+        val sync = ServiceLocator.syncEngine.syncNow()
+        if (!sync.refreshed) return null
+        val visits = DatabaseProvider.get(context).visitDao().observeAll().first()
+        val plan = MonthEnd.plan(visits, marking)
+        val made = mutableListOf<MonthEnd.Draft>()
+        val failed = mutableListOf<String>()
+        for (draft in plan.drafts) {
+            try {
+                ServiceLocator.crmRepository.createInvoice(
+                    NewInvoiceInput(clientId = draft.clientId, visitIds = draft.visitIds),
+                )
+                made += draft
+            } catch (error: Exception) {
+                // Lost signal part-way: keep what was made, list the rest.
+                CrashLog.note(context, "ReminderWorker", "month-end draft ${draft.clientId}: ${error.message}")
+                failed += draft.clientId
+            }
+        }
+        if (made.isEmpty() && failed.isNotEmpty()) return null
+        return Drafted(made, plan, failed)
+    }
+
     private fun monthEndNudge(unbilled: List<uk.co.jwgardenservices.crm.data.model.Visit>) {
         val billable = unbilled.filter { !it.missed && it.invoiceId == null && !it.billed }
-        val headline = uk.co.jwgardenservices.crm.domain.MonthEnd.headline(
+        val headline = MonthEnd.headline(
             billable.map { it.clientId }.distinct().size,
             billable.sumOf { it.amount },
         ) ?: return
@@ -164,6 +258,8 @@ class ReminderWorker(
 
     companion object {
         private const val MONTH_END_ID = 4102
+        private const val MONTH_END_PREFS = "month-end"
+        private const val DRAFTED_MONTH = "drafted-month"
         private const val CHANNEL = "daily-reminders"
         private const val NOTIFICATION_ID = 4101
         private const val UNIQUE = "crm-daily-reminder"

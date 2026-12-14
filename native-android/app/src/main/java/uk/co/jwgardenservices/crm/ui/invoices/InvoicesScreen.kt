@@ -458,6 +458,23 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                         }
                     }
                 },
+                onCreateAll = { everyone ->
+                    scope.launch {
+                        val failed = mutableListOf<String>()
+                        everyone.forEach { (client, visitIds) ->
+                            try {
+                                viewModel.createInvoice(NewInvoiceInput(clientId = client.id, visitIds = visitIds))
+                            } catch (error: Exception) {
+                                failed += client.name
+                            }
+                        }
+                        val made = everyone.size - failed.size
+                        toast(
+                            "$made ${if (made == 1) "draft" else "drafts"} ready" +
+                                if (failed.isEmpty()) "" else ". Couldn't draft ${failed.joinToString()}: use Bill all.",
+                        )
+                    }
+                },
             )
         }
 
@@ -1496,9 +1513,11 @@ internal fun ReadyToBillCard(
     vatRate: Double = 0.0,
     settings: uk.co.jwgardenservices.crm.data.model.Settings? = null,
     onCreate: (Client, List<String>) -> Unit,
+    onCreateAll: ((List<Pair<Client, List<String>>>) -> Unit)? = null,
 ) {
     // Bill all shows the invoice it would make first; nothing is created until Create draft.
     var preview by remember { mutableStateOf<Pair<Client, List<Visit>>?>(null) }
+    var confirmAll by remember { mutableStateOf(false) }
     preview?.let { (client, rows) ->
         BillPreviewDialog(
             client = client,
@@ -1524,6 +1543,29 @@ internal fun ReadyToBillCard(
     if (groups.isEmpty()) return
     val totalReady = groups.sumOf { it.third }
     val visitCount = groups.sumOf { it.second.size }
+    val everyone = groups.mapNotNull { (clientId, rows, _) ->
+        clients.firstOrNull { it.id == clientId }?.let { it to rows.map { visit -> visit.id } }
+    }
+    if (confirmAll && onCreateAll != null) {
+        JwAlertDialog(
+            onDismissRequest = { confirmAll = false },
+            title = { Text("Draft ${everyone.size} invoices?") },
+            text = {
+                Text(
+                    "One draft each for " +
+                        everyone.joinToString { it.first.name } +
+                        ", ${money(totalReady)} in all. Nothing is sent: check them, then tap Check and send all.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmAll = false
+                    onCreateAll(everyone)
+                }) { Text("Draft all") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAll = false }) { Text("Cancel") } },
+        )
+    }
     JwCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(
@@ -1571,6 +1613,15 @@ internal fun ReadyToBillCard(
                     )
                 }
                 HorizontalDivider()
+            }
+            if (onCreateAll != null && everyone.size >= 2) {
+                Button(
+                    onClick = { confirmAll = true },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                ) { Text("Draft all ${everyone.size} invoices · ${money(totalReady)}") }
             }
             Text(
                 text = "You'll see the invoice before anything is made.",
