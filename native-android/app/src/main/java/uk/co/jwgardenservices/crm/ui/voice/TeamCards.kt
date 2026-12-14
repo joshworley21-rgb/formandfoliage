@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -324,7 +325,7 @@ private fun SortEmailsButton(label: String, done: Boolean, onDone: () -> Unit) {
                         toast(context, it)
                         onDone()
                     }
-                    .onFailure { toast(context, it.message ?: "Couldn't sort") }
+                    .onFailure { toast(context, it.friendly("Couldn't sort")) }
                 working = false
             }
         },
@@ -382,7 +383,7 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
                                     onDone()
                                     toast(context, "Saved in Drafts — send it from Outlook")
                                 }
-                                .onFailure { toast(context, it.message ?: "Couldn't save the draft") }
+                                .onFailure { toast(context, it.friendly("Couldn't save the draft")) }
                         }
                     },
                 ) { Text("Save to Drafts") }
@@ -486,7 +487,7 @@ private fun LogWorkCard(action: ChatAction, viewModel: CrmViewModel, onDone: () 
                         }.onSuccess {
                             onDone()
                             toast(context, "Logged")
-                        }.onFailure { toast(context, it.message ?: "Couldn't log it") }
+                        }.onFailure { toast(context, it.friendly("Couldn't log it")) }
                         saving = false
                     }
                 },

@@ -192,6 +192,23 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
         }
     }
 
+    // A brand-new workspace: the essentials once, before the app itself.
+    var setupDone by remember { mutableStateOf(uk.co.jwgardenservices.crm.ui.settings.FirstRunSetup.isDone(appContext)) }
+    val setupSettings = crmState.settings
+    if (!isStaff && !setupDone && setupSettings != null &&
+        uk.co.jwgardenservices.crm.ui.settings.FirstRunSetup.needed(setupSettings)
+    ) {
+        uk.co.jwgardenservices.crm.ui.settings.FirstRunSetupScreen(
+            viewModel = crmViewModel,
+            settings = setupSettings,
+            onDone = {
+                uk.co.jwgardenservices.crm.ui.settings.FirstRunSetup.markDone(appContext)
+                setupDone = true
+            },
+        )
+        return
+    }
+
     CompositionLocalProvider(LocalSecretaryLinks provides secretaryLinks) {
     Scaffold(
         containerColor = glassBackdropFoot(),

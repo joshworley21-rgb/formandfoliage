@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import kotlinx.coroutines.flow.first
 import uk.co.jwgardenservices.crm.data.model.Client
 import uk.co.jwgardenservices.crm.data.model.ClientDraft
@@ -2278,7 +2279,7 @@ class VoiceActionRunner(
                 },
             )
             val made = runCatching { repository.createInvoiceOrHold(input) }.getOrElse { error ->
-                return@commit "I couldn't raise it: ${error.message ?: "the server said no"}."
+                return@commit "I couldn't raise it: ${error.friendly("the server said no")}."
             }
             if (made.invoiceId.startsWith("local-")) {
                 pendingSend = null

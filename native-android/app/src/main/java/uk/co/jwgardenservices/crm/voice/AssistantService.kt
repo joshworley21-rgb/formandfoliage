@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -1273,7 +1274,7 @@ class AssistantService : Service() {
             OpenFromCall.Result.Blocked -> "I can't put it on your screen while notifications are off for Secretary. " +
                 "It's in Invoices — tap Send there."
         }
-    }.getOrElse { "I couldn't get that ready: ${it.message ?: "unknown error"}." }
+    }.getOrElse { "I couldn't get that ready: ${it.friendly("unknown error")}." }
 
     /** "Hi [name] … my invoice for [months] … Thanks Josh.", as on the app's Send screen. */
     private suspend fun usualInvoiceMessage(
@@ -1333,7 +1334,7 @@ class AssistantService : Service() {
         } else {
             OpenFromCall.spoken(result, "for ${client.name}") + if (result == OpenFromCall.Result.Blocked) "" else paste
         }
-    }.getOrElse { "I couldn't open WhatsApp: ${it.message ?: "unknown error"}." }
+    }.getOrElse { "I couldn't open WhatsApp: ${it.friendly("unknown error")}." }
 
     /** Close the microphone but keep the service (and the loaded model) alive. */
     fun pauseListening() {
@@ -3188,7 +3189,7 @@ class AssistantService : Service() {
         )
         CrashLog.note(this, TAG, "running-late WhatsApp: $result")
         OpenFromCall.spoken(result, "for ${client.name}")
-    }.getOrElse { "I couldn't open that message: ${it.message ?: "unknown error"}." }
+    }.getOrElse { "I couldn't open that message: ${it.friendly("unknown error")}." }
 
     /** "Message Louisa on WhatsApp" -> Louisa; null for "send it on WhatsApp". */
     private fun whatsAppRecipient(text: String): String? {

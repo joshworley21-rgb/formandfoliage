@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.auth
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -78,7 +79,7 @@ class AuthViewModel(
             } catch (error: Exception) {
                 state = state.copy(
                     busy = false,
-                    error = error.message ?: "Could not complete that",
+                    error = error.friendly("Could not complete that"),
                 )
             }
         }

@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import uk.co.jwgardenservices.crm.data.repository.createInvoiceOrHold
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -455,7 +456,7 @@ class CrmViewModel(
 
     private suspend fun syncNow() {
         val result = runCatching { syncEngine.syncNow() }
-            .getOrElse { SyncResult(error = it.message ?: "Could not sync") }
+            .getOrElse { SyncResult(error = it.friendly("Could not sync")) }
         offline.value = result.offline
         syncError.value = result.error
         if (!result.offline) {

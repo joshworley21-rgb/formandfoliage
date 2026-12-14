@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.quotes
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.widget.Toast
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -181,7 +182,7 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                 editorError = null
                 editor = QuoteEditorState(quote, items)
             } catch (error: Exception) {
-                toast(error.message ?: "Could not open the quote")
+                toast(error.friendly("Could not open the quote"))
             } finally {
                 busyId = null
             }
@@ -216,7 +217,7 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                 viewModel.setQuoteStatus(quote.id, status)
                 toast("${quote.number} marked $status")
             } catch (error: Exception) {
-                toast(error.message ?: "Could not update the quote")
+                toast(error.friendly("Could not update the quote"))
             }
         }
     }
@@ -228,7 +229,7 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                 viewModel.duplicateQuote(quote.id)
                 toast("${quote.number} copied as a new draft quote")
             } catch (error: Exception) {
-                toast(error.message ?: "Could not duplicate the quote")
+                toast(error.friendly("Could not duplicate the quote"))
             } finally {
                 busyId = null
             }
@@ -242,7 +243,7 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                 deleting = null
                 toast("${quote.number} deleted")
             } catch (error: Exception) {
-                toast(error.message ?: "Could not delete the quote")
+                toast(error.friendly("Could not delete the quote"))
             }
         }
     }
@@ -444,7 +445,7 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                             toast("Quote saved")
                         }
                     } catch (error: Exception) {
-                        editorError = error.message ?: "Could not save the quote"
+                        editorError = error.friendly("Could not save the quote")
                     }
                 }
             },
@@ -478,7 +479,7 @@ fun QuotesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                             }
                             sendingQuote = null
                         } catch (error: Exception) {
-                            sendError = error.message ?: "Could not send the quote"
+                            sendError = error.friendly("Could not send the quote")
                         }
                     }
                 }

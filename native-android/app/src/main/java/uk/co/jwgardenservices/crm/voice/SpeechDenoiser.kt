@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.content.Context
 import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserGtcrnModelConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserModelConfig
@@ -71,7 +72,7 @@ object SpeechDenoiser {
             } catch (error: Exception) {
                 if (!isActive) return@launch
                 CrashLog.note(app, TAG, "download failed: ${error.message}")
-                _state.value = State.Failed(error.message ?: "The download failed.")
+                _state.value = State.Failed(error.friendly("The download failed."))
             }
         }
     }

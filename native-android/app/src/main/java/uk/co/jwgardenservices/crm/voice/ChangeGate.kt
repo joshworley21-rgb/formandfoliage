@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -45,7 +46,7 @@ class ChangeGate {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    "Sorry, that didn't save: ${error.message ?: "something went wrong"}."
+                    "Sorry, that didn't save: ${error.friendly("something went wrong")}."
                 } finally {
                     approved = false
                 }

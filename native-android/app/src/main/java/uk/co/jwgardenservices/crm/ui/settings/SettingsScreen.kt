@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.settings
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -98,7 +99,7 @@ import uk.co.jwgardenservices.crm.ui.common.CompactScreenHeader
 import uk.co.jwgardenservices.crm.ui.common.PillButton
 import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
 
-private data class SettingsForm(
+internal data class SettingsForm(
     val businessName: String = "Form & Foliage",
     val address: String = "",
     val phone: String = "",
@@ -119,7 +120,27 @@ private data class SettingsForm(
         "Hi {{client_name}},\n\nPlease find attached invoice {{invoice_number}} for recent garden work.\n\nTotal due: {{total}}{{due_clause}}.\n\nMany thanks,\n{{business_name}}",
 )
 
-private fun formOf(settings: Settings?): SettingsForm = if (settings == null) {
+internal fun SettingsForm.toDraft() = SettingsDraft(
+    businessName = businessName,
+    address = address,
+    phone = phone,
+    email = email,
+    replyToEmail = replyToEmail,
+    publicSiteUrl = publicSiteUrl,
+    labourRate = labourRate.toDoubleOrNull() ?: 0.0,
+    vatRegistered = vatRegistered,
+    vatNumber = vatNumber,
+    vatRate = vatRate.toDoubleOrNull() ?: 0.0,
+    invoicePrefix = invoicePrefix,
+    paymentTerms = paymentTerms,
+    bankDetails = bankDetails,
+    quoteValidityDays = quoteValidityDays.toIntOrNull() ?: 30,
+    quoteTerms = quoteTerms,
+    emailSubjectTemplate = emailSubjectTemplate,
+    emailBodyTemplate = emailBodyTemplate,
+)
+
+internal fun formOf(settings: Settings?): SettingsForm = if (settings == null) {
     SettingsForm()
 } else {
     SettingsForm(
@@ -201,7 +222,7 @@ fun SettingsScreen(
                 inviteName = ""
                 Toast.makeText(context, "Employee invited", Toast.LENGTH_SHORT).show()
             } catch (failure: Exception) {
-                inviteError = failure.message ?: "Could not invite"
+                inviteError = failure.friendly("Could not invite")
             }
         }
     }
@@ -215,7 +236,7 @@ fun SettingsScreen(
             } catch (failure: Exception) {
                 Toast.makeText(
                     context,
-                    failure.message ?: "Could not remove access",
+                    failure.friendly("Could not remove access"),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -271,32 +292,14 @@ fun SettingsScreen(
                     (if (result.pages.size == 1) "page on this phone." else "pages on this phone.")
                 Toast.makeText(context, "Website read on this phone", Toast.LENGTH_SHORT).show()
             } catch (failure: Exception) {
-                knowledgeError = failure.message ?: "Could not read that website"
+                knowledgeError = failure.friendly("Could not read that website")
             } finally {
                 knowledgeOnPhoneBusy = false
             }
         }
     }
 
-    fun draftOf(form: SettingsForm) = SettingsDraft(
-        businessName = form.businessName,
-        address = form.address,
-        phone = form.phone,
-        email = form.email,
-        replyToEmail = form.replyToEmail,
-        publicSiteUrl = form.publicSiteUrl,
-        labourRate = form.labourRate.toDoubleOrNull() ?: 0.0,
-        vatRegistered = form.vatRegistered,
-        vatNumber = form.vatNumber,
-        vatRate = form.vatRate.toDoubleOrNull() ?: 0.0,
-        invoicePrefix = form.invoicePrefix,
-        paymentTerms = form.paymentTerms,
-        bankDetails = form.bankDetails,
-        quoteValidityDays = form.quoteValidityDays.toIntOrNull() ?: 30,
-        quoteTerms = form.quoteTerms,
-        emailSubjectTemplate = form.emailSubjectTemplate,
-        emailBodyTemplate = form.emailBodyTemplate,
-    )
+    fun draftOf(form: SettingsForm) = form.toDraft()
 
     // A short pause after the last keystroke, then save quietly.
     LaunchedEffect(form) {
@@ -311,7 +314,7 @@ fun SettingsScreen(
             error = null
         } catch (failure: Exception) {
             saveNote = null
-            error = failure.message ?: "Could not save settings"
+            error = failure.friendly("Could not save settings")
         }
     }
     // Leaving before the pause is up still saves what was typed.
@@ -759,7 +762,7 @@ fun SettingsScreen(
                     }
 
                     Text(
-                        text = "On-phone is free and needs no API key; it keeps the services, " +
+                        text = "On-phone is free and needs no account or key; it keeps the services, " +
                             "areas, credentials and contact details it can read. Use AI for a " +
                             "better written profile — that one uses the free Gemini AI. Both read " +
                             "the home page plus about, services, areas and contact pages.",
@@ -1075,6 +1078,10 @@ fun SettingsScreen(
             }
         }
 
+        if (group == SettingsGroup.APP) item {
+            AboutCard()
+        }
+
         if (group == SettingsGroup.MONEY) item {
             SectionCard(
                 title = "Export for your accountant",
@@ -1233,7 +1240,7 @@ fun SettingsScreen(
                         }
                         Toast.makeText(context, "Business knowledge saved", Toast.LENGTH_SHORT).show()
                     } catch (failure: Exception) {
-                        knowledgeError = failure.message ?: "Could not save the profile"
+                        knowledgeError = failure.friendly("Could not save the profile")
                     }
                 }
             },
@@ -1251,7 +1258,7 @@ enum class SettingsGroup(
     MONEY("Invoices and money", "Invoicing, emails, quotes, tax and exports", Icons.AutoMirrored.Outlined.ReceiptLong),
     WORK("Your working day", "Time on site and calendar", Icons.Outlined.Place),
     ASSISTANT("Assistant and team", "Voice, AI models and who can sign in", Icons.Outlined.Mic),
-    APP("This phone", "Appearance and app lock", Icons.Outlined.PhoneAndroid),
+    APP("This phone", "Appearance, app lock and updates", Icons.Outlined.PhoneAndroid),
 }
 
 /** The Settings front page: one row per group instead of every card at once. */

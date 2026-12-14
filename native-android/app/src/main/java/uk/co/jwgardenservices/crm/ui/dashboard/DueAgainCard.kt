@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.dashboard
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -101,7 +102,7 @@ fun DueAgainCard(state: CrmUiState, viewModel: CrmViewModel) {
                         confirmTap()
                         booking = null
                     } catch (failure: Exception) {
-                        error = failure.message ?: "Could not book the job"
+                        error = failure.friendly("Could not book the job")
                     }
                 }
             },
@@ -113,7 +114,7 @@ fun DueAgainCard(state: CrmUiState, viewModel: CrmViewModel) {
                         confirmTap()
                         booking = null
                     } catch (failure: Exception) {
-                        error = failure.message ?: "Could not book the run"
+                        error = failure.friendly("Could not book the run")
                     }
                 }
             },

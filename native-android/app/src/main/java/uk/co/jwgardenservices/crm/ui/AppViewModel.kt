@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -141,7 +142,7 @@ class AppViewModel(
                 )
             } else {
                 _workspace.value = WorkspaceState.Error(
-                    error.message ?: "Could not load your workspace",
+                    error.friendly("Could not load your workspace"),
                 )
             }
         }

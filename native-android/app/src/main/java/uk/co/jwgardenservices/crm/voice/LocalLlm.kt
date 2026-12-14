@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.app.ActivityManager
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
@@ -127,7 +128,7 @@ object LocalLlm {
                 throw cancelled
             } catch (error: Exception) {
                 CrashLog.note(app, TAG, "${model.id} download failed: ${error.message}")
-                flow.value = State.Failed(error.message ?: "Download failed.")
+                flow.value = State.Failed(error.friendly("Download failed."))
             }
         }
     }

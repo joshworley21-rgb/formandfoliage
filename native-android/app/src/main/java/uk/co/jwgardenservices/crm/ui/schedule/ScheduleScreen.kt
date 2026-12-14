@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.schedule
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.outlined.WaterDrop
 import uk.co.jwgardenservices.crm.domain.RainPlan
@@ -292,7 +293,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             } catch (error: Exception) {
                 Toast.makeText(
                     appContext,
-                    error.message ?: "Could not move the job",
+                    error.friendly("Could not move the job"),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -654,7 +655,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         viewModel.saveJob(draft)
                         closeDialogs()
                     } catch (error: Exception) {
-                        saveError = error.message ?: "Could not book the job"
+                        saveError = error.friendly("Could not book the job")
                     }
                 }
             },
@@ -665,7 +666,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         viewModel.bookSeries(draft)
                         closeDialogs()
                     } catch (error: Exception) {
-                        saveError = error.message ?: "Could not book the run"
+                        saveError = error.friendly("Could not book the run")
                     }
                 }
             },
@@ -687,7 +688,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         viewModel.saveJob(draft)
                         closeDialogs()
                     } catch (error: Exception) {
-                        saveError = error.message ?: "Could not save the job"
+                        saveError = error.friendly("Could not save the job")
                     }
                 }
             },
@@ -713,7 +714,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                             closeDialogs()
                             android.widget.Toast.makeText(calendarContext, "Run updated", android.widget.Toast.LENGTH_SHORT).show()
                         } catch (error: Exception) {
-                            saveError = error.message ?: "Could not change the run"
+                            saveError = error.friendly("Could not change the run")
                         }
                     }
                 }
@@ -728,7 +729,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         )
                         closeDialogs()
                     } catch (error: Exception) {
-                        saveError = error.message ?: "Could not delete the job"
+                        saveError = error.friendly("Could not delete the job")
                     }
                 }
             },
@@ -759,7 +760,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                             viewModel.completeJobWithVisit(job.id, visit.id)
                             closeDialogs()
                         } catch (error: Exception) {
-                            saveError = error.message ?: "Could not complete the job"
+                            saveError = error.friendly("Could not complete the job")
                         }
                     }
                 }
@@ -772,7 +773,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                             viewModel.staffCompleteJob(job.id, hours, description)
                             closeDialogs()
                         } catch (error: Exception) {
-                            saveError = error.message ?: "Could not complete the job"
+                            saveError = error.friendly("Could not complete the job")
                         }
                     }
                 } else {
@@ -796,7 +797,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                                 )
                                 closeDialogs()
                             } catch (error: Exception) {
-                                saveError = error.message ?: "Could not complete the job"
+                                saveError = error.friendly("Could not complete the job")
                             }
                         }
                     }
@@ -844,7 +845,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                                 }
                                 rainMove = null
                             } catch (error: Exception) {
-                                saveError = error.message ?: "Could not move those jobs"
+                                saveError = error.friendly("Could not move those jobs")
                             }
                         }
                     },
@@ -930,7 +931,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                                 android.widget.Toast.LENGTH_SHORT,
                             ).show()
                         } catch (error: Exception) {
-                            saveError = error.message ?: "Could not mark them done"
+                            saveError = error.friendly("Could not mark them done")
                         }
                     }
                 },
@@ -972,7 +973,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                                 android.widget.Toast.LENGTH_SHORT,
                             ).show()
                         } catch (error: Exception) {
-                            saveError = error.message ?: "Could not move the run"
+                            saveError = error.friendly("Could not move the run")
                         }
                     }
                 }
@@ -999,7 +1000,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         )
                         movingJob = null
                     } catch (error: Exception) {
-                        saveError = error.message ?: "Could not move the job"
+                        saveError = error.friendly("Could not move the job")
                     }
                 }
             },
@@ -1032,7 +1033,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                             } catch (error: Exception) {
                                 Toast.makeText(
                                     appContext,
-                                    error.message ?: "Could not move the run",
+                                    error.friendly("Could not move the run"),
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
@@ -1071,7 +1072,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         viewModel.editSeries(input)
                         seriesJob = null
                     } catch (error: Exception) {
-                        saveError = error.message ?: "Could not update the run"
+                        saveError = error.friendly("Could not update the run")
                     }
                 }
             },

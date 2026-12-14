@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -113,7 +114,7 @@ fun SecretarySocial(modifier: Modifier = Modifier) {
                     scope.launch {
                         SocialPostsClient.write(platform, note)
                             .onSuccess { SocialDrafts.put(platform, it) }
-                            .onFailure { toast(context, it.message ?: "Could not write posts") }
+                            .onFailure { toast(context, it.friendly("Could not write posts")) }
                         writing = false
                     }
                 },
@@ -244,7 +245,7 @@ internal suspend fun shareWithPhoto(context: Context, source: Uri, text: String)
         }
     }
     val uri = shared.getOrElse {
-        toast(context, it.message ?: "Could not use that photo")
+        toast(context, it.friendly("Could not use that photo"))
         return
     }
     copy(context, text, "Caption copied — paste it in if the app doesn't fill it")
@@ -311,7 +312,7 @@ private fun VoiceCard() {
                     editing = false
                     toast(context, message)
                 }
-                .onFailure { toast(context, it.message ?: "Couldn't save") }
+                .onFailure { toast(context, it.friendly("Couldn't save")) }
             saving = false
         }
     }

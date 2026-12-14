@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.dashboard
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -118,7 +119,7 @@ fun NeedsMarkingCard(state: CrmUiState, viewModel: CrmViewModel) {
                 confirmTap()
                 after()
             } catch (failure: Exception) {
-                error = failure.message ?: "Could not save that visit"
+                error = failure.friendly("Could not save that visit")
             }
         }
     }

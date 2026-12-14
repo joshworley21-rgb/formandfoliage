@@ -85,13 +85,13 @@ object AppUpdater {
      * Looks for a newer release, at most every few hours unless [force]d.
      * Never throws: no signal or a GitHub hiccup just means no update shown.
      */
-    suspend fun check(context: Context, force: Boolean = false) = withContext(Dispatchers.IO) {
-        if (_state.value is State.Downloading) return@withContext
+    suspend fun check(context: Context, force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        if (_state.value is State.Downloading) return@withContext true
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         // Once when the app starts, then every few hours while it stays open.
         if (!force && checkedThisRun && now - prefs.getLong(CHECKED_AT, 0) < CHECK_EVERY_MS) {
-            return@withContext
+            return@withContext true
         }
         runCatching {
             val request = Request.Builder()
@@ -111,7 +111,7 @@ object AppUpdater {
                 return@runCatching
             }
             _state.value = State.Available(Release(release.tag, build, apk.url, apk.size))
-        }.onFailure { CrashLog.note(context, TAG, "update check failed: ${it.message}") }
+        }.onFailure { CrashLog.note(context, TAG, "update check failed: ${it.message}") }.isSuccess
     }
 
     private fun apkFile(context: Context, release: Release): File =

@@ -270,7 +270,7 @@ object KokoroHqDownloader {
                 }
                 val appending = response.code == 206 && have > 0
                 if (!response.isSuccessful) {
-                    throw IOException("Download failed: HTTP ${response.code}")
+                    throw IOException("The download didn't work (the server said ${response.code}). Check your signal and try again.")
                 }
                 val body = response.body ?: throw IOException("The download returned no body")
                 var written = if (appending) have else 0L
@@ -369,7 +369,7 @@ object KokoroHqDownloader {
                 // A server that ignores Range answers 200 from the first byte.
                 val appending = response.code == 206 && have > 0
                 if (!response.isSuccessful) {
-                    throw IOException("Download failed: HTTP ${response.code}")
+                    throw IOException("The download didn't work (the server said ${response.code}). Check your signal and try again.")
                 }
                 val body = response.body ?: throw IOException("The download returned no body")
                 var written = if (appending) have else 0L

@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.schedule
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -107,7 +108,7 @@ fun JobSheetDialog(
             photos = viewModel.jobPhotos(job.id)
             photoError = null
         } catch (error: Exception) {
-            photoError = error.message ?: "Could not load photos"
+            photoError = error.friendly("Could not load photos")
         } finally {
             photosLoading = false
         }
@@ -133,7 +134,7 @@ fun JobSheetDialog(
                 photos = viewModel.jobPhotos(job.id)
                 toast(if (uris.size == 1) "Photo added" else "Photos added")
             } catch (error: Exception) {
-                photoError = error.message ?: "Upload failed"
+                photoError = error.friendly("Upload failed")
             } finally {
                 uploading = false
             }
@@ -232,7 +233,7 @@ fun JobSheetDialog(
                                     try {
                                         viewModel.setJobTaskDone(task, checked)
                                     } catch (error: Exception) {
-                                        toast(error.message ?: "Could not update the task")
+                                        toast(error.friendly("Could not update the task"))
                                     }
                                 }
                             },
@@ -254,7 +255,7 @@ fun JobSheetDialog(
                                     try {
                                         viewModel.deleteJobTask(task.id)
                                     } catch (error: Exception) {
-                                        toast(error.message ?: "Could not remove the task")
+                                        toast(error.friendly("Could not remove the task"))
                                     }
                                 }
                             },
@@ -291,7 +292,7 @@ fun JobSheetDialog(
                                     viewModel.addJobTask(job.id, newTask, tasks.size)
                                     newTask = ""
                                 } catch (error: Exception) {
-                                    toast(error.message ?: "Could not add the task")
+                                    toast(error.friendly("Could not add the task"))
                                 }
                             }
                         },
@@ -397,7 +398,7 @@ fun JobSheetDialog(
                                                             it.photo.id != item.photo.id
                                                         }
                                                     } catch (error: Exception) {
-                                                        toast(error.message ?: "Could not remove the photo")
+                                                        toast(error.friendly("Could not remove the photo"))
                                                     }
                                                 }
                                             },
@@ -469,7 +470,7 @@ fun JobSheetDialog(
                                 }
                                 editingPhoto = null
                             } catch (error: Exception) {
-                                toast(error.message ?: "Could not save the caption")
+                                toast(error.friendly("Could not save the caption"))
                             }
                         }
                     },

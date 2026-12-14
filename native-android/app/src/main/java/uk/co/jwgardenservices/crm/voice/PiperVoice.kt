@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -301,7 +302,7 @@ object PiperVoiceDownloader {
                 if (!isActive) return@launch
                 CrashLog.note(appContext, TAG, "download failed (${voice.id}): ${error.message}")
                 Log.w(TAG, "Piper download failed", error)
-                _state.value = State.Failed(voice, error.message ?: "The download failed.")
+                _state.value = State.Failed(voice, error.friendly("The download failed."))
             }
         }
     }
@@ -392,7 +393,7 @@ object PiperVoiceDownloader {
             call.execute().use { response ->
                 val appending = response.code == 206 && have > 0
                 if (!response.isSuccessful) {
-                    throw IOException("Download failed: HTTP ${response.code}")
+                    throw IOException("The download didn't work (the server said ${response.code}). Check your signal and try again.")
                 }
                 val body = response.body ?: throw IOException("The download returned no body")
                 var written = if (appending) have else 0L

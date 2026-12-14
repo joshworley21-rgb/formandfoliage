@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -872,7 +873,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                             val samples = outcome.getOrNull()
                             if (samples == null || samples < 2_000) {
                                 micTestNote = "No audio was captured. " +
-                                    (outcome.exceptionOrNull()?.message ?: "Check the microphone " +
+                                    (outcome.exceptionOrNull()?.let { it.friendly("Check the microphone permission and try again.") } ?: "Check the microphone " +
                                         "permission.")
                             } else {
                                 micTestNote = "Playing it back — you should hear a beep, then you."

@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -355,7 +356,7 @@ private fun ThreadScreen(
 
     LaunchedEffect(helper.id) {
         TeamStore.loadThread(helper).onFailure {
-            Toast.makeText(context, it.message ?: "Couldn't load the thread", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, it.friendly("Couldn't load the thread"), Toast.LENGTH_SHORT).show()
         }
         loading = false
         TeamStore.markRead(helper)

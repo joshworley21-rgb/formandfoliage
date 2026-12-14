@@ -62,7 +62,7 @@ fun ReceiptField(
                     ?: error("Could not read that photo")
                 onPath(upload(bytes))
             } catch (failure: Exception) {
-                error = failure.message ?: "Couldn't add the receipt"
+                error = failure.friendly("Couldn't add the receipt")
             } finally {
                 busy = false
             }
@@ -114,7 +114,7 @@ fun ReceiptField(
                     scope.launch {
                         runCatching { linkFor(path) }
                             .onSuccess { url -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                            .onFailure { error = "Couldn't open it: ${it.message ?: "no signal"}" }
+                            .onFailure { error = "Couldn't open it: ${it.friendly("no signal")}" }
                     }
                 }) { Text("View") }
                 TextButton(enabled = !busy, onClick = { onPath(null) }) {

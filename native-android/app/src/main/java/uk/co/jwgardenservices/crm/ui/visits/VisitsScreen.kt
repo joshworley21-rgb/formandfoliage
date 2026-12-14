@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.visits
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import uk.co.jwgardenservices.crm.domain.formatDayMonth
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
@@ -299,7 +300,7 @@ fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                         viewModel.saveVisit(draft)
                         closeEditor()
                     } catch (error: Exception) {
-                        saveError = error.message ?: "Could not save the visit"
+                        saveError = error.friendly("Could not save the visit")
                     }
                 }
             },
@@ -313,7 +314,7 @@ fun VisitsScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null
                                 viewModel.deleteVisit(visit.id)
                                 closeEditor()
                             } catch (error: Exception) {
-                                saveError = error.message ?: "Could not delete the visit"
+                                saveError = error.friendly("Could not delete the visit")
                             }
                         }
                         Unit

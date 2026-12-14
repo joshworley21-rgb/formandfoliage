@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.voice
 
+import uk.co.jwgardenservices.crm.ui.common.serverProblem
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -152,7 +153,7 @@ object Mailbox {
                     val text = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         val reason = runCatching { json.decodeFromString<ErrorBody>(text).error }.getOrNull()
-                        error(reason ?: "The inbox couldn't be reached (HTTP ${response.code}).")
+                        error(reason ?: serverProblem(response.code, "Reaching the inbox"))
                     }
                     json.decodeFromString(serializer, text)
                 }

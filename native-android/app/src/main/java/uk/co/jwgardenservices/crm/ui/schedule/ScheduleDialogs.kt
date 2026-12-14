@@ -1,6 +1,7 @@
 package uk.co.jwgardenservices.crm.ui.schedule
 
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -390,7 +391,7 @@ internal fun JobEditorDialog(
                                             onSave(draft)
                                         }
                                     } catch (error: Exception) {
-                                        clientError = error.message ?: "Couldn't add the client"
+                                        clientError = error.friendly("Couldn't add the client")
                                     } finally {
                                         creatingClient = false
                                     }

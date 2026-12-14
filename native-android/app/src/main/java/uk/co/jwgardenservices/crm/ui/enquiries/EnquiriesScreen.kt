@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.enquiries
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -87,7 +88,7 @@ fun EnquiriesScreen(viewModel: CrmViewModel, onStartQuote: (Enquiry) -> Unit, ta
                 viewModel.convertEnquiry(enquiry)
                 toast("${enquiry.name} added to clients")
             } catch (error: Exception) {
-                toast(error.message ?: "Could not convert the enquiry")
+                toast(error.friendly("Could not convert the enquiry"))
             } finally {
                 busyId = null
             }
@@ -123,7 +124,7 @@ fun EnquiriesScreen(viewModel: CrmViewModel, onStartQuote: (Enquiry) -> Unit, ta
             try {
                 viewModel.updateEnquiryStatus(enquiry.id, status)
             } catch (error: Exception) {
-                toast(error.message ?: "Could not update the enquiry")
+                toast(error.friendly("Could not update the enquiry"))
             }
         }
     }
@@ -135,7 +136,7 @@ fun EnquiriesScreen(viewModel: CrmViewModel, onStartQuote: (Enquiry) -> Unit, ta
                 deleting = null
                 toast("Enquiry deleted")
             } catch (error: Exception) {
-                toast(error.message ?: "Could not delete the enquiry")
+                toast(error.friendly("Could not delete the enquiry"))
             }
         }
     }

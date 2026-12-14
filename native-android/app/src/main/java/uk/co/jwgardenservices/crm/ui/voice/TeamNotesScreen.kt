@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -63,7 +64,7 @@ fun TeamNotesScreen(onBack: () -> Unit) {
         result
             .onSuccess { notes = it }
             .onFailure { error ->
-                Toast.makeText(context, error.message ?: "Couldn't reach the team.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, error.friendly("Couldn't reach the team."), Toast.LENGTH_SHORT).show()
             }
     }
 

@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.voice
 
+import uk.co.jwgardenservices.crm.ui.common.serverProblem
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,7 +78,7 @@ object EnquiryReplyClient {
                     val text = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         val reason = runCatching { json.decodeFromString<ErrorBody>(text).error }.getOrNull()
-                        error(reason ?: "Secretary could not draft a reply (HTTP ${response.code})")
+                        error(reason ?: serverProblem(response.code, "Drafting the reply"))
                     }
                     json.decodeFromString<EnquiryDraft>(text)
                 }

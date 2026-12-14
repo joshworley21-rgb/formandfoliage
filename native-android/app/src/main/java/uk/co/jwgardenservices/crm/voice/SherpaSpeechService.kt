@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -1457,7 +1458,7 @@ class SherpaSpeechService(private val context: Context) : AutoCloseable {
             finish(engine, stream)
         } catch (error: Exception) {
             Log.e(TAG, "Recognition loop failed", error)
-            if (!released) fail(error.message ?: "Speech recognition failed.")
+            if (!released) fail(error.friendly("Speech recognition failed."))
         } finally {
             denoise?.release()
             runCatching { vad?.release() }
@@ -1705,7 +1706,7 @@ class SherpaSpeechService(private val context: Context) : AutoCloseable {
             }
         } catch (error: Exception) {
             Log.e(TAG, "Offline loop failed", error)
-            if (!released) fail(error.message ?: "Speech recognition failed.")
+            if (!released) fail(error.friendly("Speech recognition failed."))
         } finally {
             denoise?.release()
             runCatching { vad?.release() }

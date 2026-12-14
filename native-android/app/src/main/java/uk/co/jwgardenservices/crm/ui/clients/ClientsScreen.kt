@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.clients
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -240,7 +241,7 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         bookingFor = null
                         booked()
                     } catch (error: Exception) {
-                        bookError = error.message ?: "Could not book the job"
+                        bookError = error.friendly("Could not book the job")
                     }
                 }
             },
@@ -251,7 +252,7 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         bookingFor = null
                         booked()
                     } catch (error: Exception) {
-                        bookError = error.message ?: "Could not book the run"
+                        bookError = error.friendly("Could not book the run")
                     }
                 }
             },
@@ -299,7 +300,7 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         creating = false
                         editing = null
                     } catch (error: Exception) {
-                        saveError = error.message ?: "Could not save the client"
+                        saveError = error.friendly("Could not save the client")
                     }
                 }
             },
@@ -311,7 +312,7 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                             creating = false
                             editing = null
                         } catch (error: Exception) {
-                            saveError = error.message ?: "Could not delete the client"
+                            saveError = error.friendly("Could not delete the client")
                         }
                     }
                     Unit
@@ -683,7 +684,7 @@ private fun ClientPhotosDialog(
         try {
             photos = viewModel.clientPhotos(client.id)
         } catch (failure: Exception) {
-            error = failure.message ?: "Could not load photos"
+            error = failure.friendly("Could not load photos")
         }
     }
 

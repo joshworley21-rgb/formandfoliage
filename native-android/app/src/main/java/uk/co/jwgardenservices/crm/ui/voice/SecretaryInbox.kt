@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.voice
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -232,7 +233,7 @@ fun SecretaryInbox(
                 scope.launch {
                     Mailbox.sync()
                         .onSuccess { toast(context, it) }
-                        .onFailure { toast(context, it.message ?: "Couldn't fetch email") }
+                        .onFailure { toast(context, it.friendly("Couldn't fetch email")) }
                 }
             },
             onAutoSort = { on -> scope.launch { Mailbox.setAutoSort(on) } },
@@ -275,7 +276,7 @@ fun SecretaryInbox(
                                     val result = EnquiryReplyClient.draft(enquiry.id)
                                     result.onSuccess { InboxDrafts.put(it) }
                                     if (result.isFailure) {
-                                        toast(context, result.exceptionOrNull()?.message ?: "Couldn't sort")
+                                        toast(context, result.exceptionOrNull().friendly("Couldn't sort"))
                                         break
                                     }
                                 }
@@ -296,7 +297,7 @@ fun SecretaryInbox(
                             scope.launch {
                                 Mailbox.sortAll()
                                     .onSuccess { toast(context, it) }
-                                    .onFailure { toast(context, it.message ?: "Couldn't sort") }
+                                    .onFailure { toast(context, it.friendly("Couldn't sort")) }
                                 sortingMail = false
                             }
                         },
@@ -447,7 +448,7 @@ private fun ConnectMailboxCard() {
                                 toast(context, "Email connected — fetching your inbox")
                                 Mailbox.sync()
                             }
-                            .onFailure { problem = it.message ?: "Couldn't connect" }
+                            .onFailure { problem = it.friendly("Couldn't connect") }
                         working = false
                     }
                 },
@@ -636,7 +637,7 @@ private fun MessageReader(
                     result.onSuccess {
                         replyBody = it.body
                         replySubject = it.subject
-                    }.onFailure { toast(context, it.message ?: "Couldn't draft a reply") }
+                    }.onFailure { toast(context, it.friendly("Couldn't draft a reply")) }
                 }
                 is InboxItem.Mail -> {
                     val instruction = when (newTone) {
@@ -649,7 +650,7 @@ private fun MessageReader(
                             replyBody = it.body
                             replySubject = it.subject
                         }
-                        .onFailure { toast(context, it.message ?: "Couldn't draft a reply") }
+                        .onFailure { toast(context, it.friendly("Couldn't draft a reply")) }
                 }
             }
             writing = false
@@ -755,7 +756,7 @@ private fun MessageReader(
                                             scope.launch {
                                                 Mailbox.move(item.message.id, key)
                                                     .onSuccess { toast(context, "Moved to $label") }
-                                                    .onFailure { toast(context, it.message ?: "Couldn't move it") }
+                                                    .onFailure { toast(context, it.friendly("Couldn't move it")) }
                                             }
                                         },
                                     )
@@ -771,7 +772,7 @@ private fun MessageReader(
                                             viewModel.refresh()
                                             toast(context, "Added to enquiries")
                                         }
-                                        .onFailure { toast(context, it.message ?: "Couldn't add it") }
+                                        .onFailure { toast(context, it.friendly("Couldn't add it")) }
                                 }
                             }) { Text("Add as enquiry") }
                         } else {
@@ -851,7 +852,7 @@ private fun MessageReader(
                                                 savedLink = link
                                                 toast(context, "Saved in Drafts — open Outlook to check and send it")
                                             }
-                                            .onFailure { toast(context, it.message ?: "Couldn't save the draft") }
+                                            .onFailure { toast(context, it.friendly("Couldn't save the draft")) }
                                     }
                                 },
                                 enabled = replyBody.isNotBlank(),

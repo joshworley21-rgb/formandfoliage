@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.ui.invoices
 
+import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.util.Base64
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
@@ -160,7 +161,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 }
                 previewing = invoice to pages
             } catch (error: Exception) {
-                toast(error.message ?: "Could not build the PDF")
+                toast(error.friendly("Could not build the PDF"))
             } finally {
                 busyId = null
             }
@@ -179,7 +180,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 }
                 PdfSharing.share(context, file)
             } catch (error: Exception) {
-                toast(error.message ?: "Could not build the PDF")
+                toast(error.friendly("Could not build the PDF"))
             } finally {
                 busyId = null
             }
@@ -235,7 +236,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                         },
                 )
             } catch (error: Exception) {
-                toast(error.message ?: "Could not build the PDF")
+                toast(error.friendly("Could not build the PDF"))
             } finally {
                 busyId = null
             }
@@ -275,7 +276,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.queue(context, invoice.id, message ?: defaultMessage(invoice))
                 toast("Signal dropped: ${invoice.number} will send itself when you're back online")
             } catch (error: Exception) {
-                toast(error.message ?: "Could not send the invoice")
+                toast(error.friendly("Could not send the invoice"))
             } finally {
                 busyId = null
             }
@@ -356,7 +357,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 confirmTap()
                 toast("${invoice.number} marked paid")
             } catch (error: Exception) {
-                toast(error.message ?: "Could not mark it paid")
+                toast(error.friendly("Could not mark it paid"))
             }
         }
     }
@@ -368,7 +369,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 deleting = null
                 toast("${invoice.number} deleted")
             } catch (error: Exception) {
-                toast(error.message ?: "Could not delete the invoice")
+                toast(error.friendly("Could not delete the invoice"))
             }
         }
     }
@@ -454,7 +455,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                             )
                             toast("Invoice ${result.number} created for ${client.name}")
                         } catch (error: Exception) {
-                            toast(error.message ?: "Could not create the invoice")
+                            toast(error.friendly("Could not create the invoice"))
                         }
                     }
                 },
@@ -564,7 +565,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                         creating = false
                         toast("Invoice ${result.number} created")
                     } catch (error: Exception) {
-                        createError = error.message ?: "Could not create the invoice"
+                        createError = error.friendly("Could not create the invoice")
                     }
                 }
             },
@@ -597,7 +598,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                             },
                         )
                     } catch (error: Exception) {
-                        createError = error.message ?: "Could not create the invoice"
+                        createError = error.friendly("Could not create the invoice")
                     }
                 }
             },
@@ -623,7 +624,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                         editingDraft = null
                         toast("Invoice updated")
                     } catch (error: Exception) {
-                        draftError = error.message ?: "Could not update the invoice"
+                        draftError = error.friendly("Could not update the invoice")
                     }
                 }
             },
@@ -641,7 +642,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                             },
                         )
                     } catch (error: Exception) {
-                        draftError = error.message ?: "Could not add that"
+                        draftError = error.friendly("Could not add that")
                     }
                 }
             },
@@ -661,7 +662,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                                 ", ${money(result.total)}",
                         )
                     } catch (error: Exception) {
-                        draftError = error.message ?: "Could not rebuild the invoice"
+                        draftError = error.friendly("Could not rebuild the invoice")
                     }
                 }
             },
@@ -1482,7 +1483,7 @@ internal fun BillPreviewDialog(
                                 withContext(Dispatchers.IO) {
                                     InvoicePreview.render(InvoicePreview.build(context, client, visits, settings))
                                 }
-                            }.onFailure { pdfError = it.message ?: "Could not build the preview" }.getOrNull()
+                            }.onFailure { pdfError = it.friendly("Could not build the preview") }.getOrNull()
                             building = false
                         }
                     },
