@@ -86,7 +86,13 @@ Deno.serve(
       .eq("user_id", owner.user_id)
       .gte("created_at", since);
     if ((recent ?? 0) >= HOURLY_LIMIT) {
-      return json({ error: "We've had a lot of enquiries in the last hour. Please try again later or give us a call." }, 429);
+      return json(
+        {
+          error:
+            "We've had a lot of enquiries in the last hour. Please try again later or give us a call.",
+        },
+        429,
+      );
     }
 
     const { error } = await supabaseAdmin.from("enquiries").insert({
