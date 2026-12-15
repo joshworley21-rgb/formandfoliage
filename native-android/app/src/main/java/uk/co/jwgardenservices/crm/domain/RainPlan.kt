@@ -2,8 +2,32 @@ package uk.co.jwgardenservices.crm.domain
 
 import java.time.LocalDate
 
-/** One day of the forecast: the chance of rain and how much is expected. */
-data class DayRain(val chancePercent: Int, val millimetres: Double)
+/**
+ * One day of the forecast: the chance of rain and how much is expected, plus
+ * the day's high and its WMO weather code (for the little icon by the date)
+ * when the forecast has them.
+ */
+data class DayRain(
+    val chancePercent: Int,
+    val millimetres: Double,
+    val highC: Int? = null,
+    val weatherCode: Int? = null,
+)
+
+/** What the sky is doing, from a WMO weather code, for the icon beside the date. */
+enum class Sky { Clear, PartCloud, Cloud, Fog, Rain, Snow, Storm }
+
+fun skyFor(code: Int?): Sky? = when (code) {
+    null -> null
+    0, 1 -> Sky.Clear
+    2 -> Sky.PartCloud
+    3 -> Sky.Cloud
+    45, 48 -> Sky.Fog
+    in 51..67, in 80..82 -> Sky.Rain
+    in 71..77, 85, 86 -> Sky.Snow
+    in 95..99 -> Sky.Storm
+    else -> Sky.Cloud
+}
 
 /**
  * When a day is too wet for garden work, and where its jobs could go.

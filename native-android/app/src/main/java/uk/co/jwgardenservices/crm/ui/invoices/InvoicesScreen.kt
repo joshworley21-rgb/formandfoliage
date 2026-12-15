@@ -842,7 +842,7 @@ private fun OwedBand(
         SectionLabel("Outstanding", onForest = true)
         Text(
             text = money(owed),
-            style = MaterialTheme.typography.displaySmall.copy(fontSize = 46.sp, lineHeight = 48.sp),
+            style = MaterialTheme.typography.displaySmall.copy(fontSize = 40.sp, lineHeight = 44.sp),
             color = ink,
             modifier = Modifier.padding(top = 8.dp, bottom = 10.dp),
         )

@@ -9,16 +9,15 @@ import androidx.compose.ui.unit.sp
 import uk.co.jwgardenservices.crm.R
 
 /**
- * Meadow pairing: Instrument Serif for the few display lines that carry the
- * brand (screen titles, the next client's name, the big money figures), IBM
- * Plex Sans for everything read at arm's length, and IBM Plex Mono for the
- * small labels and times (NEXT VISIT, 08:30), with tabular figures for columns.
- *
- * Instrument Serif ships in one weight, so every display style asks for
- * Normal: asking for Bold would make Android fake a smudgy bold.
+ * One modern geometric sans, Plus Jakarta Sans, for everything: bold and
+ * tightly spaced for screen titles and big figures, regular for text read at
+ * arm's length, with tabular figures so columns of money and times line up.
+ * IBM Plex Mono is kept for the odd code-like value.
  */
 internal val DisplayFamily = FontFamily(
-    Font(R.font.instrument_serif_400, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_600, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_700, FontWeight.Bold),
+    Font(R.font.plus_jakarta_sans_800, FontWeight.ExtraBold),
 )
 
 internal val MonoFamily = FontFamily(
@@ -26,9 +25,11 @@ internal val MonoFamily = FontFamily(
 )
 
 private val BodyFamily = FontFamily(
-    Font(R.font.ibm_plex_sans_400, FontWeight.Normal),
-    Font(R.font.ibm_plex_sans_500, FontWeight.Medium),
-    Font(R.font.ibm_plex_sans_600, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_400, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_500, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans_600, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_700, FontWeight.Bold),
+    Font(R.font.plus_jakarta_sans_800, FontWeight.ExtraBold),
 )
 
 val JwTypography = Typography(
@@ -36,28 +37,28 @@ val JwTypography = Typography(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
         fontFeatureSettings = "tnum",
         fontFamily = DisplayFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 40.sp,
-        lineHeight = 42.sp,
-        letterSpacing = (-0.4).sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
+        letterSpacing = (-1.0).sp,
     ),
     headlineMedium = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
         fontFeatureSettings = "tnum",
         fontFamily = DisplayFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 30.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 26.sp,
         lineHeight = 32.sp,
-        letterSpacing = (-0.3).sp,
+        letterSpacing = (-0.6).sp,
     ),
     headlineSmall = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
         fontFeatureSettings = "tnum",
         fontFamily = DisplayFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 24.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.2).sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 21.sp,
+        lineHeight = 27.sp,
+        letterSpacing = (-0.3).sp,
     ),
     titleLarge = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
@@ -128,9 +129,8 @@ val JwTypography = Typography(
     labelSmall = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
         fontFeatureSettings = "tnum",
-        // Plex Mono, as in the Meadow design: the small print reads as a label.
-        fontFamily = MonoFamily,
-        fontWeight = FontWeight.Medium,
+        fontFamily = BodyFamily,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 11.sp,
         lineHeight = 14.sp,
         letterSpacing = 0.6.sp,

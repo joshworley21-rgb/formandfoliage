@@ -14,6 +14,7 @@ import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.EventAvailable
+import androidx.compose.material.icons.outlined.EditCalendar
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -84,6 +85,22 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var bookingFor by remember { mutableStateOf<Client?>(null) }
+    // A client already on the rota: their next booked job, opened to edit.
+    var editingJob by remember { mutableStateOf<uk.co.jwgardenservices.crm.data.model.ScheduledJob?>(null) }
+    var editError by remember { mutableStateOf<String?>(null) }
+    val nextJobs = remember(state.jobs) {
+        val now = java.time.Instant.now()
+        state.jobs
+            .filter { it.status == "scheduled" }
+            .mapNotNull { job ->
+                uk.co.jwgardenservices.crm.domain.parseTimestamp(job.startsAt)?.let { starts ->
+                    (job to starts).takeIf { starts.plusSeconds(job.durationMinutes * 60L).isAfter(now) }
+                }
+            }
+            .sortedBy { it.second }
+            .groupBy({ it.first.clientId }, { it.first })
+            .mapValues { it.value.first() }
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Client?>(null) }
@@ -216,9 +233,72 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                     },
                     onPhotos = { photoHistory = client },
                     onBook = if (isStaff) null else ({ bookingFor = client }),
+                    nextJob = nextJobs[client.id],
+                    onEditJob = if (isStaff) null else ({ job ->
+                        editError = null
+                        editingJob = job
+                    }),
                 )
             }
         }
+    }
+
+    // "Edit" on a client already booked: the Rota's own editor for their next job.
+    editingJob?.let { job ->
+        val context = androidx.compose.ui.platform.LocalContext.current
+        uk.co.jwgardenservices.crm.ui.schedule.JobEditorDialog(
+            existing = job,
+            clients = state.clients,
+            saving = state.saving,
+            errorMessage = editError,
+            onDismiss = { if (!state.saving) editingJob = null },
+            onSave = { draft ->
+                scope.launch {
+                    editError = null
+                    try {
+                        viewModel.saveJob(draft)
+                        editingJob = null
+                    } catch (error: Exception) {
+                        editError = error.friendly("Could not save the job")
+                    }
+                }
+            },
+            onBookSeries = {},
+            onSaveRun = job.seriesId?.let { seriesId ->
+                { time: String, minutes: Int, notes: String?, weekday: java.time.DayOfWeek? ->
+                    scope.launch {
+                        editError = null
+                        try {
+                            viewModel.editSeries(
+                                uk.co.jwgardenservices.crm.data.model.SeriesEditInput(
+                                    seriesId = seriesId, startTime = time, frequency = null,
+                                    durationMinutes = minutes, notes = notes,
+                                    weekday = weekday, alsoRetime = weekday != null,
+                                ),
+                            )
+                            editingJob = null
+                            android.widget.Toast.makeText(context, "Run updated", android.widget.Toast.LENGTH_SHORT).show()
+                        } catch (error: Exception) {
+                            editError = error.friendly("Could not change the run")
+                        }
+                    }
+                }
+            },
+            onDelete = { wholeSeries ->
+                scope.launch {
+                    editError = null
+                    try {
+                        viewModel.deleteJob(
+                            id = job.id,
+                            wholeSeriesId = if (wholeSeries) job.seriesId else null,
+                        )
+                        editingJob = null
+                    } catch (error: Exception) {
+                        editError = error.friendly("Could not delete the job")
+                    }
+                }
+            },
+        )
     }
 
     // "Add to rota" straight from the client: the Rota's booking window, with them picked.
@@ -331,6 +411,9 @@ private fun ClientCard(
     status: uk.co.jwgardenservices.crm.domain.ClientStatus? = null,
     /** Book them onto the rota; null for staff. */
     onBook: (() -> Unit)? = null,
+    /** Their next booked job, if they are already on the rota: the button edits it instead. */
+    nextJob: uk.co.jwgardenservices.crm.data.model.ScheduledJob? = null,
+    onEditJob: ((uk.co.jwgardenservices.crm.data.model.ScheduledJob) -> Unit)? = null,
     today: java.time.LocalDate = java.time.LocalDate.now(),
 ) {
     JwCard(
@@ -426,15 +509,27 @@ private fun ClientCard(
                     modifier = Modifier.size(22.dp),
                 )
             }
-            onBook?.let { book ->
-                androidx.compose.material3.TextButton(onClick = book) {
+            if (nextJob != null && onEditJob != null) {
+                androidx.compose.material3.TextButton(onClick = { onEditJob(nextJob) }) {
                     Icon(
-                        Icons.Outlined.EventAvailable,
+                        Icons.Outlined.EditCalendar,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Add to rota")
+                    Text("Edit")
+                }
+            } else {
+                onBook?.let { book ->
+                    androidx.compose.material3.TextButton(onClick = book) {
+                        Icon(
+                            Icons.Outlined.EventAvailable,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add to rota")
+                    }
                 }
             }
         }

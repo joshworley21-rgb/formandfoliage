@@ -100,6 +100,8 @@ fun CompactScreenHeader(
     backLabel: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
     footer: (@Composable ColumnScope.() -> Unit)? = null,
+    /** Shown after the subtitle on the same line: Home's weather. */
+    subtitleTrailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val ink = MaterialTheme.colorScheme.onBackground
     Column(modifier = modifier.fillMaxWidth()) {
@@ -132,13 +134,17 @@ fun CompactScreenHeader(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (subtitle != null) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            subtitleTrailing?.invoke(this)
+                        }
                     }
                 }
             }

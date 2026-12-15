@@ -21,6 +21,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Thunderstorm
+import androidx.compose.material.icons.outlined.AcUnit
+import androidx.compose.material.icons.outlined.Umbrella
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.WbCloudy
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
@@ -127,6 +133,11 @@ fun DashboardScreen(
     var tab by remember { mutableStateOf(HomeTab.Week) }
     var projected by remember { mutableStateOf(false) }
     var statDrag by remember { mutableStateOf(0f) }
+    val forecast by uk.co.jwgardenservices.crm.data.weather.RainForecast.days.collectAsStateWithLifecycle()
+    val weatherContext = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        uk.co.jwgardenservices.crm.data.weather.RainForecast.refresh(weatherContext)
+    }
 
     val clientNames = remember(state.clients) { state.clients.associate { it.id to it.name } }
     val weekVisits = state.visits.filter { visit ->
@@ -211,6 +222,7 @@ fun DashboardScreen(
                 else -> "Evening"
             }}, ${VoiceLines.OWNER_NAME}",
             subtitle = today.formatWeekday(),
+            subtitleTrailing = { TodayWeather(forecast[today]) },
             actions = {
                 HeaderIconAction(
                     icon = Icons.Outlined.NotificationsNone,
@@ -1048,5 +1060,31 @@ private fun TaxPotBand(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** The little weather beside Home's date: an icon for the sky and the day's high. */
+@Composable
+private fun TodayWeather(day: uk.co.jwgardenservices.crm.domain.DayRain?) {
+    val sky = uk.co.jwgardenservices.crm.domain.skyFor(day?.weatherCode) ?: return
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val (icon, label) = when (sky) {
+        uk.co.jwgardenservices.crm.domain.Sky.Clear -> androidx.compose.material.icons.Icons.Outlined.WbSunny to "Sunny"
+        uk.co.jwgardenservices.crm.domain.Sky.PartCloud -> androidx.compose.material.icons.Icons.Outlined.WbCloudy to "Partly cloudy"
+        uk.co.jwgardenservices.crm.domain.Sky.Cloud -> androidx.compose.material.icons.Icons.Outlined.Cloud to "Cloudy"
+        uk.co.jwgardenservices.crm.domain.Sky.Fog -> androidx.compose.material.icons.Icons.Outlined.Cloud to "Foggy"
+        uk.co.jwgardenservices.crm.domain.Sky.Rain -> androidx.compose.material.icons.Icons.Outlined.Umbrella to "Rain"
+        uk.co.jwgardenservices.crm.domain.Sky.Snow -> androidx.compose.material.icons.Icons.Outlined.AcUnit to "Snow"
+        uk.co.jwgardenservices.crm.domain.Sky.Storm -> androidx.compose.material.icons.Icons.Outlined.Thunderstorm to "Thunderstorms"
+    }
+    Text(" · ", style = MaterialTheme.typography.bodySmall, color = muted)
+    Icon(
+        icon,
+        contentDescription = label,
+        tint = if (sky == uk.co.jwgardenservices.crm.domain.Sky.Clear) JwTheme.colors.peach else muted,
+        modifier = Modifier.size(15.dp),
+    )
+    day?.highC?.let {
+        Text(" ${it}°C", style = MaterialTheme.typography.bodySmall, color = muted)
     }
 }
