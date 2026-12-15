@@ -4,7 +4,7 @@ package uk.co.jwgardenservices.crm.voice
 object LlmDownload {
     private val RANGE = Regex("""^bytes\s+(?:\d+-\d+|\*)/(\d+)\s*$""", RegexOption.IGNORE_CASE)
 
-    /** The total from "bytes 0-99/1000" or "bytes */1000"; null when absent or unknown ("/*"). */
+    /** The total from "bytes 0-99/1000" or an unsatisfied range's "bytes *" + "/1000"; null when absent or unknown. */
     fun totalFromContentRange(header: String?): Long? =
         header?.trim()?.let { RANGE.find(it) }?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0 }
 
