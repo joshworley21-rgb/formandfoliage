@@ -99,4 +99,32 @@ class LlmModelTest {
         assertEquals(2_588_147_712L, LlmModel.Best.bytes)
         assertEquals(LlmModel.Best, LlmModel.fromId("gemma4-e2b"))
     }
+
+    @Test
+    fun `Gemma 4 E4B comes first for chat when installed, then E2B, then LFM2_5`() {
+        val every = LlmModel.entries.toSet()
+        assertEquals(LlmModel.Deep, LlmModel.cleverest(every))
+        assertEquals(
+            listOf(LlmModel.Deep, LlmModel.Best, LlmModel.Large, LlmModel.Small),
+            LlmModel.candidates(LlmModel.Deep, every, availableMb = 6_000),
+        )
+        assertEquals(
+            listOf(LlmModel.Best, LlmModel.Large, LlmModel.Small),
+            LlmModel.candidates(LlmModel.Deep, every, availableMb = LlmModel.Deep.minFreeMb - 1),
+        )
+        assertEquals(
+            listOf(LlmModel.Small, LlmModel.Large, LlmModel.Best, LlmModel.Deep),
+            LlmModel.candidates(LlmModel.Small, every, availableMb = 6_000),
+        )
+    }
+
+    @Test
+    fun `only the Gemma 4 models use multi-token prediction`() {
+        assertEquals(
+            setOf(LlmModel.Best, LlmModel.Deep),
+            LlmModel.entries.filter { it.multiTokenPrediction }.toSet(),
+        )
+        assertEquals(3_659_530_240L, LlmModel.Deep.bytes)
+        assertEquals(LlmModel.Deep, LlmModel.fromId("gemma4-e4b"))
+    }
 }

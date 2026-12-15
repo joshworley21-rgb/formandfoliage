@@ -5,10 +5,11 @@ package uk.co.jwgardenservices.crm.voice
  * litert-community repositories on Hugging Face, downloaded directly.
  *
  * Each has one job. [Small] answers quickly, so it labels sentences and gives
- * short replies on a phone call, where a wait is felt. [Large] and [Best] are
- * the clever ones, used for typed chat, where a slower reply is fine and no
- * listening model is competing for memory. [Best] (Gemma 4 E2B) is optional:
- * when it is installed and fits, chat uses it; otherwise [Large] answers.
+ * short replies on a phone call, where a wait is felt. [Large], [Best] and
+ * [Deep] are the clever ones, used for typed chat, where a slower reply is fine
+ * and no listening model is competing for memory. [Best] (Gemma 4 E2B) and
+ * [Deep] (Gemma 4 E4B) are optional downloads: chat uses the cleverest one that
+ * is installed and fits, and falls back down the list.
  */
 enum class LlmModel(
     val id: String,
@@ -25,6 +26,11 @@ enum class LlmModel(
     val cpuMinFreeMb: Long = minFreeMb,
     /** Built for a phone's graphics chip: try that first, then the processor. */
     val prefersGpu: Boolean = false,
+    /**
+     * Ships a multi-token prediction drafter (Gemma 4): the runtime guesses several words
+     * at once and keeps the right ones, up to ~2x faster writing with the same answer.
+     */
+    val multiTokenPrediction: Boolean = false,
     /** Models that reason by default bury the answer in a long preamble unless told not to. */
     val reasonsByDefault: Boolean,
     /** Slower models take a short prompt: time to the first word is mostly prefill. */
@@ -76,6 +82,22 @@ enum class LlmModel(
         reasonsByDefault = true,
         leanPrompts = false,
         prefersGpu = true,
+        multiTokenPrediction = true,
+    ),
+    Deep(
+        id = "gemma4-e4b",
+        label = "Gemma 4 E4B (thinks hardest, slower)",
+        fileName = "gemma-4-E4B-it.litertlm",
+        url = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/" +
+            "gemma-4-E4B-it.litertlm",
+        bytes = 3_659_530_240L,
+        // Google: about 2.5 GB on a phone; 3.3 GB peak on the processor of a Galaxy S26 Ultra.
+        minFreeMb = 2_500L,
+        cpuMinFreeMb = 4_000L,
+        reasonsByDefault = true,
+        leanPrompts = false,
+        prefersGpu = true,
+        multiTokenPrediction = true,
     ),
     ;
 
@@ -87,7 +109,7 @@ enum class LlmModel(
         }
 
         /** The clever models, cleverest first. */
-        val clever: List<LlmModel> = listOf(Best, Large)
+        val clever: List<LlmModel> = listOf(Deep, Best, Large)
 
         /**
          * The models to try, best first: the one wanted when it is installed and

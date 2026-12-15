@@ -1909,6 +1909,13 @@ private fun LocalModelsCard() {
                     "graphics chip; without it LFM2.5 answers. Run the phone check after " +
                     "downloading to compare their speed on this phone.",
             )
+            LocalModelRow(
+                model = LlmModel.Deep,
+                blurb = "Thinks hardest. Gemma 4 E4B: the strongest reasoning that fits a phone, " +
+                    "but about half the speed of E2B. When installed, typed chat uses it first. " +
+                    "A 3.7 GB download, best on Wi-Fi. Needs about 2.5 GB of free memory; " +
+                    "without it E2B or LFM2.5 answers. Remove it to go back to faster replies.",
+            )
         }
     }
 }

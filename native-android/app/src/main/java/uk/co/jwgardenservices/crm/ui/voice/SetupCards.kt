@@ -244,7 +244,9 @@ fun PhoneCheckCard() {
                         answer.isNullOrBlank() -> "${model.label}: FAILED to answer (memory or files)"
                         used != null && used != model ->
                             "${model.label}: could not load, ${used.label} answered instead (${"%.1f".format(seconds)} s)"
-                        else -> "${model.label}: works on the ${LocalLlm.lastBackend}, answered in ${"%.1f".format(seconds)} s (including loading)"
+                        else -> "${model.label}: works on the ${LocalLlm.lastBackend}" +
+                            (if (LocalLlm.lastMtp) " with multi-token prediction" else "") +
+                            ", answered in ${"%.1f".format(seconds)} s (including loading)"
                     }
                     if (model != LlmModel.Small && !answer.isNullOrBlank() && used == model) {
                         // A second question with the model already loaded: the speed chat
