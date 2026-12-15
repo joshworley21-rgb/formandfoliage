@@ -77,7 +77,7 @@ private fun progressOf(item: RecommendedSetup.Item): Float? = when (item) {
     RecommendedSetup.Item.FastModel ->
         (LocalLlm.stateFor(LlmModel.Small).collectAsStateWithLifecycle().value as? LocalLlm.State.Working)?.progress
     RecommendedSetup.Item.CleverModel ->
-        (LocalLlm.stateFor(LlmModel.Large).collectAsStateWithLifecycle().value as? LocalLlm.State.Working)?.progress
+        (LocalLlm.stateFor(LlmModel.Best).collectAsStateWithLifecycle().value as? LocalLlm.State.Working)?.progress
 }
 
 /**

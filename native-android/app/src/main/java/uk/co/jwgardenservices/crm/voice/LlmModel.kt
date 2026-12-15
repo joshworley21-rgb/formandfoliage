@@ -5,11 +5,10 @@ package uk.co.jwgardenservices.crm.voice
  * litert-community repositories on Hugging Face, downloaded directly.
  *
  * Each has one job. [Small] answers quickly, so it labels sentences and gives
- * short replies on a phone call, where a wait is felt. [Large], [Best] and
- * [Deep] are the clever ones, used for typed chat, where a slower reply is fine
- * and no listening model is competing for memory. [Best] (Gemma 4 E2B) and
- * [Deep] (Gemma 4 E4B) are optional downloads: chat uses the cleverest one that
- * is installed and fits, and falls back down the list.
+ * short replies on a phone call, where a wait is felt. [Best] (Gemma 4 E2B) is
+ * the main model for typed chat, where a slower reply is fine and no listening
+ * model is competing for memory. [Large] (LFM3 1.7B) is its lighter backup, for
+ * when Gemma is missing or memory is short.
  */
 enum class LlmModel(
     val id: String,
@@ -55,22 +54,34 @@ enum class LlmModel(
         leanPrompts = false,
     ),
     Large(
-        id = "lfm2.5-1.2b",
-        label = "LFM2.5 1.2B (clever, for chat)",
-        fileName = "lfm2.5-1.2b-instruct-int4-v0200.litertlm",
-        // The int4 export made for LiteRT-LM 0.20, which runs on the graphics chip and the processor.
-        url = "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/main/" +
-            "LFM2.5-1.2B-Instruct_int4_v0200.litertlm",
-        bytes = 737_427_456L,
-        minFreeMb = 1_300L,
-        reasonsByDefault = false,
+        id = "lfm3-1.7b",
+        label = "LFM3 1.7B (backup for chat)",
+        fileName = "LFM3-1.7B_mixed_int4_ekv4096.litertlm",
+        // Liquid AI's successor to LFM2.5, the mixed int4 build (the one recommended
+        // for the processor too). About 1 GB on a phone's graphics chip. It answers
+        // chat when Gemma 4 E2B is missing or does not fit in memory.
+        url = "https://huggingface.co/litert-community/LFM3-1.7B-LiteRT/resolve/main/" +
+            "LFM3-1.7B_mixed_int4_ekv4096.litertlm",
+        bytes = 1_441_693_696L,
+        minFreeMb = 1_400L,
+        cpuMinFreeMb = 2_600L,
+        // Thinks by default; switched off, and ThinkFilter catches what slips through.
+        reasonsByDefault = true,
+        // It only answers when memory is short, so it gets the shorter prompt.
         leanPrompts = true,
         prefersGpu = true,
-        retiredFiles = listOf("qwen3-1.7b-wi4b32.litertlm", "lfm2.5-1.2b-instruct-int4-gpu.litertlm"),
+        retiredFiles = listOf(
+            "qwen3-1.7b-wi4b32.litertlm",
+            "lfm2.5-1.2b-instruct-int4-gpu.litertlm",
+            // LFM2.5 1.2B, replaced by LFM3: Gemma 4 E2B and LFM3 both answer better.
+            "lfm2.5-1.2b-instruct-int4-v0200.litertlm",
+            // Gemma 4 E4B: needs more free memory than an 8 GB phone has.
+            "gemma-4-E4B-it.litertlm",
+        ),
     ),
     Best(
         id = "gemma4-e2b",
-        label = "Gemma 4 E2B (cleverest, for chat)",
+        label = "Gemma 4 E2B (main model for chat)",
         fileName = "gemma-4-E2B-it.litertlm",
         // Google's own LiteRT-LM build, for the graphics chip and the processor.
         url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/" +
@@ -85,52 +96,18 @@ enum class LlmModel(
         prefersGpu = true,
         multiTokenPrediction = true,
     ),
-    Lfm3(
-        id = "lfm3-1.7b",
-        label = "LFM3 1.7B (clever, lighter than Gemma)",
-        fileName = "LFM3-1.7B_mixed_int4_ekv4096.litertlm",
-        // The mixed int4 file: the one recommended for the processor too, and the
-        // smallest. Its 4,096-token memory fits chat's business summary.
-        url = "https://huggingface.co/litert-community/LFM3-1.7B-LiteRT/resolve/main/" +
-            "LFM3-1.7B_mixed_int4_ekv4096.litertlm",
-        bytes = 1_441_693_696L,
-        // About 1 GB peak on a Galaxy S26's graphics chip, 2.2 GB on its processor.
-        minFreeMb = 1_400L,
-        cpuMinFreeMb = 2_600L,
-        // Thinks by default; switched off, and ThinkFilter catches what slips through.
-        reasonsByDefault = true,
-        leanPrompts = false,
-        prefersGpu = true,
-    ),
-    Deep(
-        id = "gemma4-e4b",
-        label = "Gemma 4 E4B (thinks hardest, slower)",
-        fileName = "gemma-4-E4B-it.litertlm",
-        url = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/" +
-            "gemma-4-E4B-it.litertlm",
-        // Measured on the phone, as for E2B.
-        bytes = 3_486_040_064L,
-        // Google: about 2.5 GB on a phone, 3.3 GB peak on the processor of a Galaxy S26
-        // Ultra. On an 8 GB Galaxy S22+ the graphics chip load was killed for memory with
-        // 2.5 GB free, so it waits for far more.
-        minFreeMb = 3_800L,
-        cpuMinFreeMb = 4_000L,
-        reasonsByDefault = true,
-        leanPrompts = false,
-        prefersGpu = true,
-        multiTokenPrediction = true,
-    ),
     ;
 
     companion object {
         fun fromId(id: String?): LlmModel = when (id) {
-            // The clever model before LFM2.5.
-            "qwen3-1.7b" -> Large
+            // Earlier clever models.
+            "qwen3-1.7b", "lfm2.5-1.2b" -> Large
+            "gemma4-e4b" -> Best
             else -> entries.firstOrNull { it.id == id } ?: Small
         }
 
         /** The clever models, cleverest first. */
-        val clever: List<LlmModel> = listOf(Deep, Best, Lfm3, Large)
+        val clever: List<LlmModel> = listOf(Best, Large)
 
         /**
          * The models to try, best first: the one wanted when it is installed and
