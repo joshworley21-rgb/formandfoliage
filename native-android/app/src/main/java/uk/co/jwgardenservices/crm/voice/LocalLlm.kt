@@ -380,7 +380,7 @@ object LocalLlm {
             }
             if (engine == null) {
                 if (free < model.cpuMinFreeMb) {
-                    // Gemma 4 E2B on the processor needs ~3.3 GB; rather than risk the
+                    // Gemma 4 E2B on the processor peaks near 1.7 GB; rather than risk the
                     // app being killed, let the next model answer.
                     CrashLog.note(app, TAG, "${model.id}: too little memory for the processor ($free MB)")
                     continue

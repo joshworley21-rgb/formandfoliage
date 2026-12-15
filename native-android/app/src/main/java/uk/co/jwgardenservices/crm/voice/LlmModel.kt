@@ -20,7 +20,7 @@ enum class LlmModel(
     val minFreeMb: Long,
     /**
      * Free memory needed to run on the processor instead. Gemma 4 E2B needs far more
-     * there (about 3.3 GB peak) than on the graphics chip (about 0.7 GB).
+     * there (about 1.7 GB peak on a Galaxy S26 Ultra) than on the graphics chip (about 0.7 GB).
      */
     val cpuMinFreeMb: Long = minFreeMb,
     /** Built for a phone's graphics chip: try that first, then the processor. */
@@ -71,7 +71,7 @@ enum class LlmModel(
             "gemma-4-E2B-it.litertlm",
         bytes = 2_588_147_712L,
         minFreeMb = 1_800L,
-        cpuMinFreeMb = 3_600L,
+        cpuMinFreeMb = 2_300L,
         // Gemma 4 can think before answering; chat wants the answer straight away.
         reasonsByDefault = true,
         leanPrompts = false,
