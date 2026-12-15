@@ -77,7 +77,11 @@ class InvoiceSendWorker(context: Context, params: WorkerParameters) : CoroutineW
         } catch (error: Exception) {
             CrashLog.note(applicationContext, "InvoiceSend", "queued send failed: ${error.message}")
             if (runAttemptCount < 5) Result.retry() else {
-                notify("Invoice ${invoice.number} not sent", "It couldn't be sent. Open Billing and tap Send to try again.")
+                val number = inputData.getString("number")?.takeIf { it.isNotBlank() }
+                notify(
+                    if (number != null) "Invoice $number not sent" else "Invoice not sent",
+                    "It couldn't be sent. Open Billing and tap Send to try again.",
+                )
                 Result.failure()
             }
         }
