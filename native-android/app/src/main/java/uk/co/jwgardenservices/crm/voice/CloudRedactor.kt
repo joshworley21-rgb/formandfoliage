@@ -13,7 +13,7 @@ import uk.co.jwgardenservices.crm.data.repository.ServiceLocator
  */
 object CloudRedactor {
     private val EMAIL = Regex("""[\w.+-]+@[\w-]+(?:\.[\w-]+)+""")
-    private val PHONE = Regex("""(?<!\w)(?:\+44\s?\(?0?\)?\s?|0)(?:\d[\s-]?){9,10}(?!\d)""")
+    private val PHONE = Regex("""(?<!\w)(?:\+44\s?\(?0?\)?\s?|0)\d(?:[\s-]?\d){8,9}(?!\d)""")
     private val POSTCODE = Regex("""\b([A-Z]{1,2}\d[A-Z\d]?)\s*\d[A-Z]{2}\b""", RegexOption.IGNORE_CASE)
     private val STREET = Regex(
         """\b\d+[a-zA-Z]?,?\s+(?:[A-Z][a-z']+\s+){1,3}""" +
