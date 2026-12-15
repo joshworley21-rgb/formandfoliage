@@ -85,6 +85,23 @@ enum class LlmModel(
         prefersGpu = true,
         multiTokenPrediction = true,
     ),
+    Lfm3(
+        id = "lfm3-1.7b",
+        label = "LFM3 1.7B (clever, lighter than Gemma)",
+        fileName = "LFM3-1.7B_mixed_int4_ekv4096.litertlm",
+        // The mixed int4 file: the one recommended for the processor too, and the
+        // smallest. Its 4,096-token memory fits chat's business summary.
+        url = "https://huggingface.co/litert-community/LFM3-1.7B-LiteRT/resolve/main/" +
+            "LFM3-1.7B_mixed_int4_ekv4096.litertlm",
+        bytes = 1_441_693_696L,
+        // About 1 GB peak on a Galaxy S26's graphics chip, 2.2 GB on its processor.
+        minFreeMb = 1_400L,
+        cpuMinFreeMb = 2_600L,
+        // Thinks by default; switched off, and ThinkFilter catches what slips through.
+        reasonsByDefault = true,
+        leanPrompts = false,
+        prefersGpu = true,
+    ),
     Deep(
         id = "gemma4-e4b",
         label = "Gemma 4 E4B (thinks hardest, slower)",
@@ -113,7 +130,7 @@ enum class LlmModel(
         }
 
         /** The clever models, cleverest first. */
-        val clever: List<LlmModel> = listOf(Deep, Best, Large)
+        val clever: List<LlmModel> = listOf(Deep, Best, Lfm3, Large)
 
         /**
          * The models to try, best first: the one wanted when it is installed and

@@ -1910,6 +1910,14 @@ private fun LocalModelsCard() {
                     "downloading to compare their speed on this phone.",
             )
             LocalModelRow(
+                model = LlmModel.Lfm3,
+                blurb = "Clever and light. Liquid AI's LFM3 1.7B, the successor to LFM2.5: " +
+                    "rated close to Gemma 4 E2B on independent tests, in about 1 GB of memory. " +
+                    "Chat uses it when Gemma 4 E2B is not installed or does not fit. " +
+                    "A 1.4 GB download. To compare it with Gemma in chat, remove Gemma for a while; " +
+                    "the phone check tests both either way.",
+            )
+            LocalModelRow(
                 model = LlmModel.Deep,
                 blurb = "Thinks hardest. Gemma 4 E4B: the strongest reasoning that fits a phone, " +
                     "but about half the speed of E2B. When installed, typed chat uses it first. " +

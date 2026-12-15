@@ -225,9 +225,11 @@ object LocalLlm {
                 val message = conversation.sendMessage(question)
                 note(app, ready.model, "answered", started)
                 logBenchmark(app, ready.model, conversation)
-                message.contents.contents
-                    .filterIsInstance<Content.Text>()
-                    .joinToString(" ") { it.text }
+                ThinkFilter.clean(
+                    message.contents.contents
+                        .filterIsInstance<Content.Text>()
+                        .joinToString(" ") { it.text },
+                )
             } finally {
                 runCatching { conversation.close() }
             }
@@ -267,12 +269,15 @@ object LocalLlm {
         )
         var finished = false
         var firstWord = true
+        val thoughts = ThinkFilter()
         val started = System.nanoTime()
         try {
             conversation.sendMessageAsync(question).collect { message ->
-                val text = message.contents.contents
-                    .filterIsInstance<Content.Text>()
-                    .joinToString("") { it.text }
+                val text = thoughts.feed(
+                    message.contents.contents
+                        .filterIsInstance<Content.Text>()
+                        .joinToString("") { it.text },
+                ).let { if (firstWord) it.trimStart() else it }
                 if (text.isNotEmpty()) {
                     if (firstWord) {
                         firstWord = false
@@ -281,6 +286,7 @@ object LocalLlm {
                     emit(text)
                 }
             }
+            thoughts.finish().takeIf { it.isNotBlank() }?.let { emit(it) }
             finished = true
             note(app, ready.model, "reply finished", started)
             logBenchmark(app, ready.model, conversation)

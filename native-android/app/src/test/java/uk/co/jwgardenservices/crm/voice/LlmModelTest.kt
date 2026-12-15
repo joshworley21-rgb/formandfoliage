@@ -105,15 +105,15 @@ class LlmModelTest {
         val every = LlmModel.entries.toSet()
         assertEquals(LlmModel.Deep, LlmModel.cleverest(every))
         assertEquals(
-            listOf(LlmModel.Deep, LlmModel.Best, LlmModel.Large, LlmModel.Small),
+            listOf(LlmModel.Deep, LlmModel.Best, LlmModel.Lfm3, LlmModel.Large, LlmModel.Small),
             LlmModel.candidates(LlmModel.Deep, every, availableMb = 6_000),
         )
         assertEquals(
-            listOf(LlmModel.Best, LlmModel.Large, LlmModel.Small),
+            listOf(LlmModel.Best, LlmModel.Lfm3, LlmModel.Large, LlmModel.Small),
             LlmModel.candidates(LlmModel.Deep, every, availableMb = LlmModel.Deep.minFreeMb - 1),
         )
         assertEquals(
-            listOf(LlmModel.Small, LlmModel.Large, LlmModel.Best, LlmModel.Deep),
+            listOf(LlmModel.Small, LlmModel.Large, LlmModel.Lfm3, LlmModel.Best, LlmModel.Deep),
             LlmModel.candidates(LlmModel.Small, every, availableMb = 6_000),
         )
     }
@@ -126,5 +126,19 @@ class LlmModelTest {
         )
         assertEquals(3_486_040_064L, LlmModel.Deep.bytes)
         assertEquals(LlmModel.Deep, LlmModel.fromId("gemma4-e4b"))
+    }
+
+    @Test
+    fun `LFM3 sits between Gemma 4 E2B and LFM2_5 for chat`() {
+        val noGemma = setOf(LlmModel.Small, LlmModel.Large, LlmModel.Lfm3)
+        assertEquals(LlmModel.Lfm3, LlmModel.cleverest(noGemma))
+        assertEquals(
+            listOf(LlmModel.Lfm3, LlmModel.Large, LlmModel.Small),
+            LlmModel.candidates(LlmModel.Lfm3, noGemma, availableMb = 3_000),
+        )
+        assertEquals(LlmModel.Best, LlmModel.cleverest(noGemma + LlmModel.Best))
+        assertTrue(LlmModel.Lfm3.reasonsByDefault)
+        assertEquals(false, LlmModel.Lfm3.multiTokenPrediction)
+        assertEquals(LlmModel.Lfm3, LlmModel.fromId("lfm3-1.7b"))
     }
 }
