@@ -59,7 +59,7 @@ enum class Helper(
         "Rowan",
         "Sales",
         "Quotes gone quiet, rebooking, reviews.",
-        listOf("Who should I chase?", "Nudge the oldest quote", "Which quotes are still open?"),
+        listOf("Who should I chase?", "Chances on my open quotes?", "Price a garden clearance", "Nudge the oldest quote"),
     ),
     Fern(
         "fern",
@@ -73,14 +73,14 @@ enum class Helper(
         "Basil",
         "Books",
         "Invoices, money owed, payments and costs.",
-        listOf("Who owes me money?", "What's overdue?", "How much is unbilled?"),
+        listOf("How's this month looking?", "Who owes me money?", "Which clients earn least per hour?", "Any payments that don't add up?"),
     ),
     Sage(
         "sage",
         "Sage",
         "Rota & jobs",
         "Your round, the rota and logging work.",
-        listOf("What's on today?", "What's on tomorrow?", "Log 2 hours at …"),
+        listOf("What's on today?", "Will tomorrow run over?", "Log 2 hours at …"),
     ),
     /** The floating button's general helper: not one of the team threads. */
     Assistant(
@@ -506,6 +506,26 @@ object TeamStore {
             Notes.serializer(),
         ).notes
     }
+
+    @Serializable
+    private data class Learned(val rule: String = "")
+
+    /**
+     * The owner changed a drafted [original] into [edited] before sending it:
+     * a lasting preference to offer as a team note, or null. Never saves.
+     */
+    suspend fun learn(kind: String, original: String, edited: String): String? = runCatching {
+        if (original.trim() == edited.trim()) return@runCatching null
+        call(
+            "learn",
+            buildJsonObject {
+                put("kind", kind)
+                put("original", original.take(4000))
+                put("edited", edited.take(4000))
+            },
+            Learned.serializer(),
+        ).rule.trim().ifBlank { null }
+    }.getOrNull()
 
     suspend fun deleteNote(id: String): Result<List<Note>> = runCatching {
         call(

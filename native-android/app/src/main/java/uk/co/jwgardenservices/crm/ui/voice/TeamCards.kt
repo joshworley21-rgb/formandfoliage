@@ -78,6 +78,7 @@ import uk.co.jwgardenservices.crm.voice.ChatAction
 import uk.co.jwgardenservices.crm.voice.MissedCalls
 import uk.co.jwgardenservices.crm.voice.SecretaryStore
 import uk.co.jwgardenservices.crm.voice.SocialPost
+import uk.co.jwgardenservices.crm.voice.TeamStore
 
 /**
  * A card under a helper's message: a draft to send, work to log, posts to
@@ -152,9 +153,16 @@ internal fun ActionCard(
     var body by remember(action.type, action.callKey, action.quoteId, action.draft?.enquiryId) {
         mutableStateOf(initialBody)
     }
+    var learned by remember(action.type, action.callKey, action.quoteId, action.draft?.enquiryId) {
+        mutableStateOf<String?>(null)
+    }
 
     fun afterSend() {
         onDone()
+        if (body.trim() != initialBody.trim()) {
+            val sent = body
+            scope.launch { learned = TeamStore.learn(action.type, initialBody, sent) }
+        }
         when (action.type) {
             "enquiry_reply" -> action.draft?.enquiryId?.let { id ->
                 val enquiry = state.enquiries.firstOrNull { it.id == id }
@@ -247,6 +255,7 @@ internal fun ActionCard(
                     phone?.let { launchIntent(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$it")), "No phone app found") }
                 }) { Text("Call instead") }
             }
+            learned?.let { rule -> LearnOffer(rule = rule, onClose = { learned = null }) }
         }
     }
 }
@@ -344,6 +353,8 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
     val scope = rememberCoroutineScope()
     var body by remember(action.emailId) { mutableStateOf(action.body.orEmpty()) }
     var link by remember(action.emailId) { mutableStateOf<String?>(null) }
+    var learned by remember(action.emailId) { mutableStateOf<String?>(null) }
+    val drafted = action.body.orEmpty()
     Surface(
         shape = RoundedCornerShape(JwTokens.cardRadius),
         color = MaterialTheme.colorScheme.surface,
@@ -382,6 +393,9 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
                                     link = it
                                     onDone()
                                     toast(context, "Saved in Drafts — send it from Outlook")
+                                    if (body.trim() != drafted.trim()) {
+                                        learned = TeamStore.learn("email_reply", drafted, body)
+                                    }
                                 }
                                 .onFailure { toast(context, it.friendly("Couldn't save the draft")) }
                         }
@@ -397,6 +411,49 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
                     }) { Text("Open the draft") }
                 }
                 TextButton(onClick = { onOpen("inbox") }) { Text("Open Inbox") }
+            }
+            learned?.let { rule -> LearnOffer(rule = rule, onClose = { learned = null }) }
+        }
+    }
+}
+
+/**
+ * After the owner changed a draft before sending it: "Remember for next time?"
+ * with the lasting preference the team saw in the change. Saved as a team note
+ * only on a tap, so every helper follows it from then on.
+ */
+@Composable
+private fun LearnOffer(rule: String, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saving by remember(rule) { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(JwTokens.cardRadius),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Remember for next time?", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Text(rule, style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !saving,
+                    onClick = {
+                        saving = true
+                        scope.launch {
+                            TeamStore.saveNote(rule)
+                                .onSuccess {
+                                    toast(context, "Noted for the whole team")
+                                    onClose()
+                                }
+                                .onFailure {
+                                    saving = false
+                                    toast(context, it.friendly("Couldn't save the note"))
+                                }
+                        }
+                    },
+                ) { Text("Save as team note") }
+                TextButton(onClick = onClose) { Text("No thanks") }
             }
         }
     }

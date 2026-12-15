@@ -22,6 +22,13 @@ import { aiChat } from "./ai.ts";
 import { businessBriefing } from "./briefing.ts";
 import { forgetNote, handOver, loadNotes, notesForPrompt, saveNote } from "./team-notes.ts";
 import {
+  businessNumbers,
+  clientProfitability,
+  jobLengths,
+  priceFromHistory,
+  quoteOdds,
+} from "./insight-tools.ts";
+import {
   draftEmailReply,
   loadConnection,
   mailSummary,
@@ -181,6 +188,53 @@ const TOOLS = [
     parameters: { type: "object", properties: {} },
   },
   {
+    name: "business_numbers",
+    description:
+      "Worked-out money figures: outstanding and overdue invoices, work not yet invoiced, this month and last month (work done, materials, running costs, profit, money in), the next four weeks' likely cash flow, and payments that don't add up (underpaid, marked paid but short, bank payments not yet marked against an invoice). Use for any question about money, profit, cash flow or how the business is doing.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "client_profitability",
+    description:
+      "What each client earns per hour on site over the last 12 months (after materials), and which earn below the owner's target rate. Use for 'who is worth it', 'underpriced work', 'which clients should I put my prices up for'.",
+    parameters: {
+      type: "object",
+      properties: {
+        target_hourly: { type: "number", description: "The owner's target £ per hour, if they said one." },
+      },
+    },
+  },
+  {
+    name: "price_check",
+    description:
+      "Price a job from similar jobs already done: their usual hours, materials and charge, and a suggested price at the owner's rate. Give a short job description (e.g. 'garden clearance', 'hedge trimming'). If the owner gave a price, pass it to compare.",
+    parameters: {
+      type: "object",
+      properties: {
+        job: { type: "string", description: "A few words: the kind of job." },
+        proposed_price: { type: "number", description: "The price the owner is thinking of, in £." },
+        target_hourly: { type: "number", description: "The owner's target £ per hour, if they said one." },
+      },
+      required: ["job"],
+    },
+  },
+  {
+    name: "job_lengths",
+    description:
+      "For a day's jobs: how long each client's visits usually take from past visits, against the time booked, where one would run into the next, and free gaps. Use for planning the day, overruns, or fitting in another job.",
+    parameters: {
+      type: "object",
+      properties: { day: { type: "string", description: "'today', 'tomorrow' or YYYY-MM-DD" } },
+      required: ["day"],
+    },
+  },
+  {
+    name: "quote_chances",
+    description:
+      "The rough chance each open quote is accepted, from the owner's own past quotes (how often quotes still unanswered after so many days, and at that price, went on to be won). Says plainly when there isn't enough history yet.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
     name: "find_client",
     description:
       "Look up a client by name: contact details, recent visits, unpaid invoices and open quotes.",
@@ -321,7 +375,7 @@ export const HELPERS: Record<
   rowan: {
     name: "Rowan",
     role: "Sales",
-    focus: "quotes going quiet, rebooking past clients, review requests",
+    focus: "quotes going quiet and their chances, pricing jobs from past work, rebooking past clients, review requests",
     manner: "upbeat and keen; never lets a quote go cold, likes a good follow-up",
   },
   fern: {
@@ -333,13 +387,13 @@ export const HELPERS: Record<
   basil: {
     name: "Basil",
     role: "Books",
-    focus: "invoices, money owed, payments and costs",
+    focus: "invoices, money owed, payments, costs, profit and cash flow",
     manner: "precise and a little dry; talks in exact figures",
   },
   sage: {
     name: "Sage",
     role: "Rota & jobs",
-    focus: "the day's round, the rota, logging work and visits",
+    focus: "the day's round, the rota, how long jobs really take, logging work and visits",
     manner: "calm and practical; thinks about the day ahead",
   },
   assistant: {
@@ -364,6 +418,11 @@ export const TOOL_OWNER: Record<string, HelperId> = {
   draft_quote_nudge: "rowan",
   write_social_posts: "fern",
   unpaid_invoices: "basil",
+  business_numbers: "basil",
+  client_profitability: "basil",
+  price_check: "rowan",
+  quote_chances: "rowan",
+  job_lengths: "sage",
   schedule: "sage",
   prepare_log_work: "sage",
   save_voice_rule: "fern",
@@ -407,6 +466,12 @@ ${notes}
 How to work:
 - Use the tools for every fact about the business. Never guess names, money,
   dates or counts. If a tool returns nothing, say so plainly.
+- Never do sums yourself: no adding, averaging, percentages or profit. For
+  money, profit and cash flow call business_numbers; for earnings per client
+  client_profitability; for pricing a job price_check; for how long jobs take
+  job_lengths; for the odds on quotes quote_chances. Quote their figures as
+  given and say briefly what they're based on. When a tool says there isn't
+  enough history, say that rather than giving a number.
 - Keep replies short: a few sentences or a short list. British English.
 - Plain text only: no markdown, no asterisks, no # headings. For a list, use
   short lines starting with "- ".
@@ -653,6 +718,38 @@ export async function runTool(
         }));
       return { day, jobs };
     }
+
+    case "business_numbers":
+      return await businessNumbers(supabase, today);
+
+    case "client_profitability":
+      return await clientProfitability(supabase, today, Number(args.target_hourly) || undefined);
+
+    case "price_check": {
+      const job = clean(args.job, 80);
+      if (!job) return { error: "What kind of job?" };
+      return await priceFromHistory(
+        supabase,
+        today,
+        job,
+        Number(args.proposed_price) || undefined,
+        Number(args.target_hourly) || undefined,
+      );
+    }
+
+    case "job_lengths": {
+      const dayArg = clean(args.day, 12).toLowerCase();
+      const day =
+        dayArg === "tomorrow"
+          ? addDays(today, 1)
+          : /^\d{4}-\d{2}-\d{2}$/.test(dayArg)
+            ? dayArg
+            : today;
+      return await jobLengths(supabase, day);
+    }
+
+    case "quote_chances":
+      return await quoteOdds(supabase, today);
 
     case "unpaid_invoices": {
       const { data, error } = await supabase
