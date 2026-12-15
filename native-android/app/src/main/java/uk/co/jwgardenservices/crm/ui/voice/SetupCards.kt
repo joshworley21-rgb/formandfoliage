@@ -225,6 +225,11 @@ fun PhoneCheckCard() {
                         lines += "${model.label}: not downloaded"
                         continue
                     }
+                    if (LocalLlm.crashedLoading(context, model)) {
+                        lines += "${model.label}: SKIPPED — the app was shut down while loading it last time " +
+                            "(usually out of memory). Remove and download it again to retry."
+                        continue
+                    }
                     step = "Testing ${model.label}…"
                     val started = SystemClock.elapsedRealtime()
                     val answer = runCatching {

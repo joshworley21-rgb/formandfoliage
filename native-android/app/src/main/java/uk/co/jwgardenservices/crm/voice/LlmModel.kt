@@ -93,8 +93,10 @@ enum class LlmModel(
             "gemma-4-E4B-it.litertlm",
         // Measured on the phone, as for E2B.
         bytes = 3_486_040_064L,
-        // Google: about 2.5 GB on a phone; 3.3 GB peak on the processor of a Galaxy S26 Ultra.
-        minFreeMb = 2_500L,
+        // Google: about 2.5 GB on a phone, 3.3 GB peak on the processor of a Galaxy S26
+        // Ultra. On an 8 GB Galaxy S22+ the graphics chip load was killed for memory with
+        // 2.5 GB free, so it waits for far more.
+        minFreeMb = 3_800L,
         cpuMinFreeMb = 4_000L,
         reasonsByDefault = true,
         leanPrompts = false,

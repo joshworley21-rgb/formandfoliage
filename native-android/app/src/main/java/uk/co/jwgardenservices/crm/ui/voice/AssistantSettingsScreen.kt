@@ -1913,8 +1913,9 @@ private fun LocalModelsCard() {
                 model = LlmModel.Deep,
                 blurb = "Thinks hardest. Gemma 4 E4B: the strongest reasoning that fits a phone, " +
                     "but about half the speed of E2B. When installed, typed chat uses it first. " +
-                    "A 3.5 GB download, best on Wi-Fi. Needs about 2.5 GB of free memory; " +
-                    "without it E2B or LFM2.5 answers. Remove it to go back to faster replies.",
+                    "A 3.5 GB download, best on Wi-Fi. Needs about 3.8 GB of free memory, which an " +
+                    "8 GB phone rarely has; without it E2B or LFM2.5 answers. Remove it to go back " +
+                    "to faster replies.",
             )
         }
     }
@@ -1957,6 +1958,14 @@ private fun LocalModelRow(model: LlmModel, blurb: String) {
             )
             TextButton(onClick = { LocalLlm.cancel(model) }) { Text("Cancel") }
         } else if (installed) {
+            if (LocalLlm.crashedLoading(context, model)) {
+                Text(
+                    text = "Not used: the phone shut the app down while loading it, usually for lack " +
+                        "of memory. Remove it to free the space, or download it again to retry.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "Installed",

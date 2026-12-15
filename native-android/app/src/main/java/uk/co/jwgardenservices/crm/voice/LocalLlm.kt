@@ -179,6 +179,7 @@ object LocalLlm {
     fun remove(context: Context, model: LlmModel = LlmModel.Small) {
         cancel(model)
         release()
+        forgetCrash(context, model)
         file(context, model).delete()
         partFile(context, model).delete()
         states.getValue(model).value = State.Idle
@@ -380,7 +381,9 @@ object LocalLlm {
     }
 
     private fun load(app: Context, smart: Boolean = false, only: LlmModel? = null): Loaded? = synchronized(loadLock) {
-        val installed = LlmModel.entries.filter { isInstalled(app, it) }.toSet()
+        // A model that took the app down while loading is not tried again until it
+        // is removed and downloaded afresh, or the owner asks for it again.
+        val installed = LlmModel.entries.filter { isInstalled(app, it) && !GpuGuard.isBad(app, it, LOAD) }.toSet()
         val wanted = when {
             only != null -> only
             smart -> LlmModel.cleverest(installed)
@@ -401,28 +404,50 @@ object LocalLlm {
             return@synchronized null
         }
         for (model in options) {
-            // The clever model's file is built for a phone's graphics chip, where it runs
-            // several times faster than on the processor. Try that first, once a device has
-            // not crashed on it, and fall back to the processor.
-            var engine: Engine? = null
-            if (model.prefersGpu) {
-                engine = openWithMtp(app, model, gpu = true)
-                if (engine != null) lastBackend = "graphics chip"
-            }
-            if (engine == null) {
-                if (free < model.cpuMinFreeMb) {
-                    // Gemma 4 E2B on the processor peaks near 1.7 GB; rather than risk the
-                    // app being killed, let the next model answer.
-                    CrashLog.note(app, TAG, "${model.id}: too little memory for the processor ($free MB)")
-                    continue
-                }
-                engine = openWithMtp(app, model, gpu = false)
-                if (engine != null) lastBackend = "processor"
-            }
+            // Written down before anything is opened: if the phone runs out of memory
+            // and kills the app mid-load, the next start finds it unfinished and skips
+            // this model, so typed chat never crashes on it again.
+            if (!GpuGuard.allowed(app, model, LOAD)) continue
+            CrashLog.note(app, TAG, "${model.id}: loading with $free MB free")
+            GpuGuard.starting(app, model, LOAD)
+            val engine = openOn(app, model, free)
+            GpuGuard.finished(app, model, worked = true, what = LOAD)
             if (engine != null) return@synchronized Loaded(engine, model, smart).also { loaded = it }
         }
         null
     }
+
+    private fun openOn(app: Context, model: LlmModel, free: Long): Engine? {
+        // The clever model's file is built for a phone's graphics chip, where it runs
+        // several times faster than on the processor. Try that first, once a device has
+        // not crashed on it, and fall back to the processor.
+        var engine: Engine? = null
+        if (model.prefersGpu) {
+            engine = openWithMtp(app, model, gpu = true)
+            if (engine != null) lastBackend = "graphics chip"
+        }
+        if (engine == null) {
+            if (free < model.cpuMinFreeMb) {
+                // Gemma 4 E2B on the processor peaks near 1.7 GB; rather than risk the
+                // app being killed, let the next model answer.
+                CrashLog.note(app, TAG, "${model.id}: too little memory for the processor ($free MB)")
+                return null
+            }
+            engine = openWithMtp(app, model, gpu = false)
+            if (engine != null) lastBackend = "processor"
+        }
+        return engine
+    }
+
+    /** True when [model] took the app down while loading and is being skipped. */
+    fun crashedLoading(context: Context, model: LlmModel): Boolean =
+        GpuGuard.isBad(context.applicationContext, model, LOAD) ||
+            GpuGuard.wasInterrupted(context.applicationContext, model, LOAD)
+
+    /** Lets a model that crashed while loading be tried again. */
+    fun forgetCrash(context: Context, model: LlmModel) = GpuGuard.reset(context.applicationContext, model)
+
+    private const val LOAD = "load"
 
     /**
      * Opens [model] with multi-token prediction when it has a drafter, and without
@@ -510,6 +535,21 @@ object LocalLlm {
                 "bad" -> false
                 else -> true
             }
+        }
+
+        fun isBad(app: Context, model: LlmModel, what: String): Boolean =
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(model, what), null) == "bad"
+
+        fun wasInterrupted(app: Context, model: LlmModel, what: String): Boolean =
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(model, what), null) == "trying"
+
+        /** Forgets every crash noted for [model], on every backend. */
+        fun reset(app: Context, model: LlmModel) {
+            val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val edit = prefs.edit()
+            prefs.all.keys.filter { it == "state-${model.id}" || it.startsWith("state-${model.id}-") }
+                .forEach { edit.remove(it) }
+            edit.commit()
         }
 
         fun starting(app: Context, model: LlmModel, what: String = GPU) {
