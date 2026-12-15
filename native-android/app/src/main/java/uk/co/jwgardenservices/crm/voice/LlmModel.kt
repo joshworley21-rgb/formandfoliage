@@ -75,7 +75,8 @@ enum class LlmModel(
         // Google's own LiteRT-LM build, for the graphics chip and the processor.
         url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/" +
             "gemma-4-E2B-it.litertlm",
-        bytes = 2_588_147_712L,
+        // Measured on the phone: the server ends the file here and refuses a range past it.
+        bytes = 2_481_831_936L,
         minFreeMb = 1_800L,
         cpuMinFreeMb = 2_300L,
         // Gemma 4 can think before answering; chat wants the answer straight away.
@@ -90,7 +91,8 @@ enum class LlmModel(
         fileName = "gemma-4-E4B-it.litertlm",
         url = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/" +
             "gemma-4-E4B-it.litertlm",
-        bytes = 3_659_530_240L,
+        // Measured on the phone, as for E2B.
+        bytes = 3_486_040_064L,
         // Google: about 2.5 GB on a phone; 3.3 GB peak on the processor of a Galaxy S26 Ultra.
         minFreeMb = 2_500L,
         cpuMinFreeMb = 4_000L,

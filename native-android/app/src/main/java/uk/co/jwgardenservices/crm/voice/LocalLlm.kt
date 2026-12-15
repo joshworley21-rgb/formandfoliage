@@ -51,6 +51,10 @@ object LocalLlm {
     private const val TAG = "LocalLlm"
     private const val DIR = "local-llm"
     private const val IDLE_CLOSE_MS = 300_000L
+    private const val SIZES = "llm-sizes"
+
+    /** Tries per download: a phone on the move drops the connection now and then. */
+    private const val DOWNLOAD_TRIES = 6
 
     sealed interface State {
         data object Idle : State
@@ -107,7 +111,22 @@ object LocalLlm {
         File(File(context.filesDir, DIR), "${model.fileName}.part")
 
     fun isInstalled(context: Context, model: LlmModel): Boolean = file(context, model).let {
-        it.isFile && it.length() == model.bytes
+        it.isFile && it.length() == expectedBytes(context, model)
+    }
+
+    /**
+     * The file's real size: what the server last reported, else the size written
+     * into [LlmModel]. Hugging Face files are sometimes re-uploaded at a new size,
+     * and a hard-coded size alone then leaves a finished download "incomplete".
+     */
+    fun expectedBytes(context: Context, model: LlmModel): Long =
+        context.getSharedPreferences(SIZES, Context.MODE_PRIVATE).getLong(model.id, 0L)
+            .takeIf { it > 0 } ?: model.bytes
+
+    private fun rememberSize(context: Context, model: LlmModel, bytes: Long) {
+        if (bytes <= 0 || bytes == expectedBytes(context, model)) return
+        context.getSharedPreferences(SIZES, Context.MODE_PRIVATE).edit().putLong(model.id, bytes).apply()
+        CrashLog.note(context, TAG, "${model.id}: server says the file is $bytes bytes")
     }
 
     /** True when any local model is installed. */
@@ -116,7 +135,7 @@ object LocalLlm {
 
     fun savedBytes(context: Context, model: LlmModel = LlmModel.Small): Long =
         maxOf(file(context, model).length(), partFile(context, model).length())
-            .coerceIn(0L, model.bytes)
+            .coerceIn(0L, expectedBytes(context, model))
 
     fun start(context: Context, model: LlmModel = LlmModel.Small) {
         if (jobs[model]?.isActive == true) return
@@ -124,7 +143,20 @@ object LocalLlm {
         val flow = states.getValue(model)
         jobs[model] = scope.launch {
             try {
-                download(app, model, flow)
+                var attempt = 1
+                while (true) {
+                    try {
+                        download(app, model, flow)
+                        break
+                    } catch (dropped: IOException) {
+                        // A dropped connection resumes where it stopped; give up only
+                        // after several tries in a row.
+                        if (attempt >= DOWNLOAD_TRIES) throw dropped
+                        CrashLog.note(app, TAG, "${model.id} download try $attempt failed (${dropped.message}); resuming")
+                        delay(3_000L * attempt)
+                        attempt++
+                    }
+                }
                 flow.value = State.Done
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -533,8 +565,9 @@ object LocalLlm {
         val target = file(context, model)
         target.parentFile?.mkdirs()
         val part = partFile(context, model)
-        var have = part.length().coerceAtMost(model.bytes)
-        flow.value = State.Working(have, model.bytes)
+        var total = expectedBytes(context, model)
+        var have = part.length()
+        flow.value = State.Working(have.coerceAtMost(total), total)
         val client = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
@@ -543,6 +576,18 @@ object LocalLlm {
             if (have > 0) header("Range", "bytes=$have-")
         }.build()
         client.newCall(request).execute().use { response ->
+            if (response.code == 416 && have > 0) {
+                // Asked for bytes past the end: the saved part may already be the whole
+                // file. Finish it when the server's size (or the known size) agrees.
+                val serverTotal = LlmDownload.totalFromContentRange(response.header("Content-Range"))
+                if (serverTotal == have || (serverTotal == null && have == total)) {
+                    rememberSize(context, model, have)
+                    finish(context, model, part, target)
+                    return
+                }
+                part.delete()
+                throw IOException("The saved part did not match the file; starting again next time.")
+            }
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val append = response.code == 206 && have > 0
             if (!append) {
@@ -550,6 +595,11 @@ object LocalLlm {
                 part.delete()
             }
             val body = response.body ?: throw IOException("Empty download")
+            LlmDownload.totalSize(response.code, response.header("Content-Range"), body.contentLength(), have)
+                ?.let { reported ->
+                    rememberSize(context, model, reported)
+                    total = reported
+                }
             body.byteStream().use { input ->
                 FileOutputStream(part, append).use { output ->
                     val buffer = ByteArray(256 * 1024)
@@ -559,14 +609,18 @@ object LocalLlm {
                         if (read < 0) break
                         output.write(buffer, 0, read)
                         done += read
-                        flow.value = State.Working(done.coerceAtMost(model.bytes), model.bytes)
+                        flow.value = State.Working(done.coerceAtMost(total), total)
                     }
                 }
             }
         }
-        if (part.length() != model.bytes) {
-            throw IOException("Download stopped at ${part.length()} of ${model.bytes} bytes.")
+        if (part.length() != total) {
+            throw IOException("Download stopped at ${part.length()} of $total bytes.")
         }
+        finish(context, model, part, target)
+    }
+
+    private fun finish(context: Context, model: LlmModel, part: File, target: File) {
         if (!part.renameTo(target)) {
             part.copyTo(target, overwrite = true)
             part.delete()

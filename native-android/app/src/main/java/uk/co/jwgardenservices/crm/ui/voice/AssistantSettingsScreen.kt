@@ -1905,7 +1905,7 @@ private fun LocalModelsCard() {
                 model = LlmModel.Best,
                 blurb = "Cleverest. Google's Gemma 4 E2B: better reasoning, drafting and following " +
                     "instructions than LFM2.5. When installed, typed chat uses it first. " +
-                    "A 2.6 GB download, best on Wi-Fi. Needs about 1.8 GB of free memory on the " +
+                    "A 2.5 GB download, best on Wi-Fi. Needs about 1.8 GB of free memory on the " +
                     "graphics chip; without it LFM2.5 answers. Run the phone check after " +
                     "downloading to compare their speed on this phone.",
             )
@@ -1913,7 +1913,7 @@ private fun LocalModelsCard() {
                 model = LlmModel.Deep,
                 blurb = "Thinks hardest. Gemma 4 E4B: the strongest reasoning that fits a phone, " +
                     "but about half the speed of E2B. When installed, typed chat uses it first. " +
-                    "A 3.7 GB download, best on Wi-Fi. Needs about 2.5 GB of free memory; " +
+                    "A 3.5 GB download, best on Wi-Fi. Needs about 2.5 GB of free memory; " +
                     "without it E2B or LFM2.5 answers. Remove it to go back to faster replies.",
             )
         }
