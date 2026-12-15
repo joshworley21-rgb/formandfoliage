@@ -27,6 +27,11 @@ data class SyncResult(
 /**
  * Replays the outbox, then refreshes the local cache.
  *
+ * Every step is safe to send twice: an entry is retried whole after a dropped
+ * connection, so inserts the server already has are skipped (see
+ * [SyncErrors.isDuplicateRow]) and server functions are written to be
+ * repeatable (staff_complete_job returns the visit it already made).
+ *
  * Ordering is strict and the queue stops at the first network failure, exactly
  * like the web app: a create followed by an update must reach the server in that
  * order. A permanent failure (validation, permissions) parks that one entry as
@@ -128,7 +133,15 @@ class SyncEngine(
 
     private suspend fun execute(op: QueuedOpDto) {
         when (op.kind) {
-            QueuedOpDto.INSERT -> client.from(op.requireTable()).insert(op.requirePayload())
+            QueuedOpDto.INSERT -> try {
+                client.from(op.requireTable()).insert(op.requirePayload())
+            } catch (failure: Exception) {
+                // A change made of several steps is sent again whole after a
+                // dropped connection, so a row the server already has comes
+                // back as a duplicate of its own id. That step is done: carry on
+                // with the rest instead of parking the whole change as failed.
+                if (!SyncErrors.isDuplicateRow(failure)) throw failure
+            }
             QueuedOpDto.UPDATE -> client.from(op.requireTable()).update(op.requirePayload()) {
                 filter { applyMatch(op.match) }
             }

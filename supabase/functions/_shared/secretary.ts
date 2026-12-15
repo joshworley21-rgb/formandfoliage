@@ -1,3 +1,4 @@
+import { ukDate } from "./uk-date.ts";
 // Secretary's shared brain: the pieces used both by the single-purpose
 // functions (enquiry-reply, social-posts) and by secretary-chat, so a reply
 // drafted from the chat is word-for-word the same kind of reply the Inbox
@@ -370,7 +371,7 @@ export async function writeSocialPosts(
       (voice
         ? `THE OWNER'S VOICE AND RULES (follow exactly; they override your defaults)\n${voice}\n\n`
         : "") +
-      `TODAY\n${now.toISOString().slice(0, 10)} (${season(now)} in the UK)\n\n` +
+      `TODAY\n${ukDate(now)} (${season(now)} in the UK)\n\n` +
       `RECENT JOBS (last ${LOOKBACK_DAYS} days)\n${jobs || "(none logged — lean on seasonal posts)"}\n\n` +
       (note ? `OWNER'S NOTE FOR THIS BATCH\n${note}\n\n` : "") +
       `Write ${count} posts.`,
@@ -421,7 +422,7 @@ export async function quotesToChase(supabase: SupabaseClient): Promise<ChaseQuot
   for (const row of rows ?? []) followups.set(row.ref_id, row.payload ?? {});
 
   const now = Date.now();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = ukDate();
   const day = 86_400_000;
   return (quotes ?? [])
     .filter((quote) => !quote.valid_until || quote.valid_until >= today)

@@ -10,6 +10,9 @@ import { DEFAULT_BUSINESS_NAME, escapeHtml } from "../_shared/templates.ts";
 
 type EnquiryInput = Record<string, unknown>;
 
+/** Enquiries stored per owner in any hour before the form says "try later". */
+const HOURLY_LIMIT = 20;
+
 function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
@@ -71,6 +74,20 @@ Deno.serve(
       .maybeSingle();
 
     if (!owner?.user_id) return json({ error: "Unknown enquiry link" }, 404);
+
+    // The form's link is on a public website, so anyone can post to it. Past
+    // a busy hour's worth of enquiries, stop storing and emailing: a flood
+    // cannot fill the inbox or the owner's mailbox. A real customer is told to
+    // try again later.
+    const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const { count: recent } = await supabaseAdmin
+      .from("enquiries")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", owner.user_id)
+      .gte("created_at", since);
+    if ((recent ?? 0) >= HOURLY_LIMIT) {
+      return json({ error: "We've had a lot of enquiries in the last hour. Please try again later or give us a call." }, 429);
+    }
 
     const { error } = await supabaseAdmin.from("enquiries").insert({
       user_id: owner.user_id,

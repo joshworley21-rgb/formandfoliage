@@ -257,6 +257,15 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     var movingJob by remember { mutableStateOf<ScheduledJob?>(null) }
     var pendingSeriesMove by remember { mutableStateOf<Pair<ScheduledJob, LocalDate>?>(null) }
     var sheetJob by remember { mutableStateOf<ScheduledJob?>(null) }
+    // Home's "Job sheet" button: open that job's sheet as soon as it is known.
+    val askedJobId by uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openJobSheet.collectAsStateWithLifecycle()
+    LaunchedEffect(askedJobId, state.jobs) {
+        val id = askedJobId ?: return@LaunchedEffect
+        state.jobs.firstOrNull { it.id == id }?.let { job ->
+            sheetJob = job
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openJobSheet.value = null
+        }
+    }
     // A run's earlier visits to mark done together.
     var markingRun by remember { mutableStateOf<ScheduledJob?>(null) }
     fun pastUnmarked(job: ScheduledJob): List<ScheduledJob> {
