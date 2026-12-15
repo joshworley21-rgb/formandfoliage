@@ -104,6 +104,7 @@ fun DashboardScreen(
     onOpenSchedule: () -> Unit,
     onOpenInvoices: () -> Unit,
     onOpenSecretary: () -> Unit = {},
+    onOpenBusiness: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val today by androidx.compose.runtime.produceState(LocalDate.now()) {
@@ -218,42 +219,6 @@ fun DashboardScreen(
                 )
 
             },
-            footer = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { statDrag = 0f },
-                                onDragEnd = {
-                                    if (abs(statDrag) > 36f) projected = !projected
-                                    statDrag = 0f
-                                },
-                                onHorizontalDrag = { _, amount -> statDrag += amount },
-                            )
-                        },
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    HomeStat(
-                        label = "This week",
-                        value = moneyCompact(weekIncome),
-                        projectedValue = moneyCompact(weekProjected),
-                        projected = projected,
-                        detail = "${weekVisits.size} ${if (weekVisits.size == 1) "visit" else "visits"} · so far",
-                        hint = if (projected) "Done + booked, as on the Rota" else "Swipe for done + booked →",
-                        modifier = Modifier.weight(1f),
-                    )
-                    HomeStat(
-                        label = "This month",
-                        value = moneyCompact(monthIncome),
-                        projectedValue = moneyCompact(monthProjected),
-                        projected = projected,
-                        detail = "${monthVisits.size} ${if (monthVisits.size == 1) "visit" else "visits"} · so far",
-                        hint = if (projected) "Done + booked this month" else "Swipe for done + booked →",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            },
         )
 
         PullToSync(
@@ -279,7 +244,15 @@ fun DashboardScreen(
 
         // The working day first: the next job, with call and navigate to hand.
         item {
-            TodayCard(jobs = todayJobs, clients = state.clients, onOpenSchedule = onOpenSchedule)
+            TodayCard(
+                jobs = state.jobs.onDay(today),
+                clients = state.clients,
+                visits = state.visits,
+                today = today,
+                onOpenSchedule = onOpenSchedule,
+                onOpenInvoices = onOpenInvoices,
+                onOpenBusiness = onOpenBusiness,
+            )
         }
         item {
             FieldReviewCard(state, today, onOpenSchedule, onOpenSecretary)
@@ -305,6 +278,44 @@ fun DashboardScreen(
 
         item {
             DueAgainCard(state = state, viewModel = viewModel)
+        }
+
+        // Week and month so far, swipe for done + booked (moved down from the header).
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { statDrag = 0f },
+                            onDragEnd = {
+                                if (abs(statDrag) > 36f) projected = !projected
+                                statDrag = 0f
+                            },
+                            onHorizontalDrag = { _, amount -> statDrag += amount },
+                        )
+                    },
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HomeStat(
+                    label = "This week",
+                    value = moneyCompact(weekIncome),
+                    projectedValue = moneyCompact(weekProjected),
+                    projected = projected,
+                    detail = "${weekVisits.size} ${if (weekVisits.size == 1) "visit" else "visits"} · so far",
+                    hint = if (projected) "Done + booked, as on the Rota" else "Swipe for done + booked →",
+                    modifier = Modifier.weight(1f),
+                )
+                HomeStat(
+                    label = "This month",
+                    value = moneyCompact(monthIncome),
+                    projectedValue = moneyCompact(monthProjected),
+                    projected = projected,
+                    detail = "${monthVisits.size} ${if (monthVisits.size == 1) "visit" else "visits"} · so far",
+                    hint = if (projected) "Done + booked this month" else "Swipe for done + booked →",
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
         if (state.error != null) {

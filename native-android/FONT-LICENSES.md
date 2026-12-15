@@ -2,9 +2,10 @@
 
 The native app bundles these Google Fonts under the SIL Open Font License 1.1:
 
-- Bricolage Grotesque — display family. Copyright Atelier Triay.
+- Instrument Serif — display family. Copyright 2022 The Instrument Serif Project Authors.
+- Bricolage Grotesque — the earlier display family, still bundled. Copyright Atelier Triay.
 - IBM Plex Sans — body family. Copyright IBM.
-- IBM Plex Mono — figures and labels. Copyright IBM.
+- IBM Plex Mono — small labels and times. Copyright IBM.
 
 License text: https://openfontlicense.org/open-font-license-official-text/
 

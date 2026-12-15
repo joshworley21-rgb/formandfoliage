@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -157,7 +158,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
     }
     val moreItems = if (isStaff) emptyList() else AppDestination.moreItems
 
-    SystemBarAppearance(darkStatusBar = true)
+    SystemBarAppearance(darkStatusBar = MaterialTheme.colorScheme.background.luminance() < 0.5f)
 
     fun navigate(destination: AppDestination) {
         navController.navigate(destination.route) {
@@ -248,8 +249,8 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
             AppBottomBar(entries)
         },
     ) { padding ->
-        // The one status-bar layer in the app: a forest strip that every header
-        // continues from. Screens and headers add no inset of their own.
+        // The one status-bar layer in the app: the page ground runs up behind
+        // it. Screens and headers add no inset of their own.
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -258,7 +259,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                 // must only add what the keyboard covers beyond it, not the whole
                 // keyboard on top (that left a bar-high gap above the keyboard).
                 .consumeWindowInsets(padding)
-                .background(JwTheme.colors.forest)
+                .background(MaterialTheme.colorScheme.background)
                 .statusBarsPadding()
                 // One brand-colour wash behind every page, for the glass cards to sit on.
                 .glassBackdrop(),
@@ -300,6 +301,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                             onOpenSchedule = { navigate(AppDestination.Schedule) },
                             onOpenInvoices = { navigate(AppDestination.Invoices) },
                             onOpenSecretary = { secretaryLinks.open("talk") },
+                            onOpenBusiness = { navigate(AppDestination.Business) },
                         )
                     }
                     composable(AppDestination.Business.route) {

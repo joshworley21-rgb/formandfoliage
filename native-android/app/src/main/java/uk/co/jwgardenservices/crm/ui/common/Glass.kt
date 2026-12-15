@@ -65,27 +65,10 @@ fun glassFill(strength: Float = 0.80f): Color {
     return MaterialTheme.colorScheme.surface.copy(alpha = if (light) maxOf(strength, 0.94f) else strength)
 }
 
-/** The colour the backdrop wash ends on, for anything docked at the bottom edge. */
+/** The colour behind anything docked at the bottom edge: the bottom bar's ground. */
 @Composable
-fun glassBackdropFoot(): Color {
-    val ground = MaterialTheme.colorScheme.background
-    val dark = ground.luminance() < 0.5f
-    return JwTheme.colors.brass.copy(alpha = if (dark) 0.10f else 0.14f).compositeOver(ground)
-}
+fun glassBackdropFoot(): Color = MaterialTheme.colorScheme.background
 
-/** A soft wash of the brand colours for glass panes to sit on. */
+/** The page ground. Meadow is flat: no wash, so the green hero cards carry the colour. */
 @Composable
-fun Modifier.glassBackdrop(): Modifier {
-    val palette = JwTheme.colors
-    val ground = MaterialTheme.colorScheme.background
-    val dark = ground.luminance() < 0.5f
-    return this
-        .background(ground)
-        .background(
-            Brush.verticalGradient(
-                0f to palette.forestSoft.copy(alpha = if (dark) 0.55f else 0.20f),
-                0.45f to Color.Transparent,
-                1f to palette.brass.copy(alpha = if (dark) 0.10f else 0.14f),
-            ),
-        )
-}
+fun Modifier.glassBackdrop(): Modifier = this.background(MaterialTheme.colorScheme.background)
