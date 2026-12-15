@@ -96,7 +96,7 @@ class LlmModelTest {
         assertEquals(false, LlmModel.Small.prefersGpu)
         assertTrue(LlmModel.Best.cpuMinFreeMb > LlmModel.Best.minFreeMb)
         assertEquals(LlmModel.Large.minFreeMb, LlmModel.Large.cpuMinFreeMb)
-        assertEquals(2_588_147_712L, LlmModel.Best.bytes)
+        assertEquals(2_481_831_936L, LlmModel.Best.bytes)
         assertEquals(LlmModel.Best, LlmModel.fromId("gemma4-e2b"))
     }
 
@@ -124,7 +124,7 @@ class LlmModelTest {
             setOf(LlmModel.Best, LlmModel.Deep),
             LlmModel.entries.filter { it.multiTokenPrediction }.toSet(),
         )
-        assertEquals(3_659_530_240L, LlmModel.Deep.bytes)
+        assertEquals(3_486_040_064L, LlmModel.Deep.bytes)
         assertEquals(LlmModel.Deep, LlmModel.fromId("gemma4-e4b"))
     }
 }
