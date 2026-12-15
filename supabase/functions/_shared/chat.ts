@@ -200,7 +200,10 @@ const TOOLS = [
     parameters: {
       type: "object",
       properties: {
-        target_hourly: { type: "number", description: "The owner's target £ per hour, if they said one." },
+        target_hourly: {
+          type: "number",
+          description: "The owner's target £ per hour, if they said one.",
+        },
       },
     },
   },
@@ -212,8 +215,14 @@ const TOOLS = [
       type: "object",
       properties: {
         job: { type: "string", description: "A few words: the kind of job." },
-        proposed_price: { type: "number", description: "The price the owner is thinking of, in £." },
-        target_hourly: { type: "number", description: "The owner's target £ per hour, if they said one." },
+        proposed_price: {
+          type: "number",
+          description: "The price the owner is thinking of, in £.",
+        },
+        target_hourly: {
+          type: "number",
+          description: "The owner's target £ per hour, if they said one.",
+        },
       },
       required: ["job"],
     },
@@ -375,7 +384,8 @@ export const HELPERS: Record<
   rowan: {
     name: "Rowan",
     role: "Sales",
-    focus: "quotes going quiet and their chances, pricing jobs from past work, rebooking past clients, review requests",
+    focus:
+      "quotes going quiet and their chances, pricing jobs from past work, rebooking past clients, review requests",
     manner: "upbeat and keen; never lets a quote go cold, likes a good follow-up",
   },
   fern: {

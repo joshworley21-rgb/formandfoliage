@@ -21,10 +21,38 @@ import {
 const TODAY = "2026-12-15";
 
 const clients: ClientRow[] = [
-  { id: "a", name: "Mrs Patel", billing_mode: "hourly", hourly_rate: 30, fixed_price: 0, active: true },
-  { id: "b", name: "Holly Lodge", billing_mode: "fixed", fixed_price: 60, hourly_rate: 0, active: true },
-  { id: "c", name: "Tom Harris", billing_mode: "hourly", hourly_rate: 32, fixed_price: 0, active: true },
-  { id: "d", name: "Old client", billing_mode: "hourly", hourly_rate: 20, fixed_price: 0, active: false },
+  {
+    id: "a",
+    name: "Mrs Patel",
+    billing_mode: "hourly",
+    hourly_rate: 30,
+    fixed_price: 0,
+    active: true,
+  },
+  {
+    id: "b",
+    name: "Holly Lodge",
+    billing_mode: "fixed",
+    fixed_price: 60,
+    hourly_rate: 0,
+    active: true,
+  },
+  {
+    id: "c",
+    name: "Tom Harris",
+    billing_mode: "hourly",
+    hourly_rate: 32,
+    fixed_price: 0,
+    active: true,
+  },
+  {
+    id: "d",
+    name: "Old client",
+    billing_mode: "hourly",
+    hourly_rate: 20,
+    fixed_price: 0,
+    active: false,
+  },
 ];
 
 function visit(over: Partial<VisitRow>): VisitRow {
@@ -84,7 +112,9 @@ describe("money", () => {
     expect(summary.outstanding).toBe(310);
     expect(summary.outstandingCount).toBe(2);
     expect(summary.overdue).toBe(60);
-    expect(summary.overdueInvoices).toEqual([{ number: "JW-1", client: "Mrs Patel", balance: 60, daysOverdue: 14 }]);
+    expect(summary.overdueInvoices).toEqual([
+      { number: "JW-1", client: "Mrs Patel", balance: 60, daysOverdue: 14 },
+    ]);
   });
 
   test("unbilled work skips missed and billed visits", () => {
@@ -147,10 +177,30 @@ describe("cash flow", () => {
         invoice({ id: "3", total: 999, due_date: "2027-03-01" }),
       ],
       jobs: [
-        { client_id: "a", starts_at: "2026-12-16T09:00:00Z", duration_minutes: 90, status: "scheduled" },
-        { client_id: "b", starts_at: "2026-12-17T09:00:00Z", duration_minutes: 30, status: "scheduled" },
-        { client_id: "a", starts_at: "2026-12-18T09:00:00Z", duration_minutes: 60, status: "cancelled" },
-        { client_id: "a", starts_at: "2027-02-01T09:00:00Z", duration_minutes: 60, status: "scheduled" },
+        {
+          client_id: "a",
+          starts_at: "2026-12-16T09:00:00Z",
+          duration_minutes: 90,
+          status: "scheduled",
+        },
+        {
+          client_id: "b",
+          starts_at: "2026-12-17T09:00:00Z",
+          duration_minutes: 30,
+          status: "scheduled",
+        },
+        {
+          client_id: "a",
+          starts_at: "2026-12-18T09:00:00Z",
+          duration_minutes: 60,
+          status: "cancelled",
+        },
+        {
+          client_id: "a",
+          starts_at: "2027-02-01T09:00:00Z",
+          duration_minutes: 60,
+          status: "scheduled",
+        },
       ],
     });
     expect(flow.overdue).toBe(100);
@@ -169,15 +219,57 @@ describe("payments that don't add up", () => {
       today: TODAY,
       clients,
       invoices: [
-        invoice({ id: "1", number: "JW-1", total: 120, status: "paid", paid_at: "2026-12-01", received: 120 }),
-        invoice({ id: "2", number: "JW-2", total: 80, status: "paid", paid_at: "2026-12-01", received: 60 }),
+        invoice({
+          id: "1",
+          number: "JW-1",
+          total: 120,
+          status: "paid",
+          paid_at: "2026-12-01",
+          received: 120,
+        }),
+        invoice({
+          id: "2",
+          number: "JW-2",
+          total: 80,
+          status: "paid",
+          paid_at: "2026-12-01",
+          received: 60,
+        }),
         invoice({ id: "3", number: "JW-3", total: 95.5, status: "sent" }),
       ],
       bank: [
-        { posted_at: "2026-12-01T00:00:00Z", amount: 100, counterparty: "PATEL", description: null, invoice_id: "1", ignored: false },
-        { posted_at: "2026-12-10T00:00:00Z", amount: 95.5, counterparty: "HARRIS T", description: null, invoice_id: null, ignored: false },
-        { posted_at: "2026-12-10T00:00:00Z", amount: 95.5, counterparty: "IGNORED", description: null, invoice_id: null, ignored: true },
-        { posted_at: "2026-12-11T00:00:00Z", amount: -40, counterparty: "FUEL", description: null, invoice_id: null, ignored: false },
+        {
+          posted_at: "2026-12-01T00:00:00Z",
+          amount: 100,
+          counterparty: "PATEL",
+          description: null,
+          invoice_id: "1",
+          ignored: false,
+        },
+        {
+          posted_at: "2026-12-10T00:00:00Z",
+          amount: 95.5,
+          counterparty: "HARRIS T",
+          description: null,
+          invoice_id: null,
+          ignored: false,
+        },
+        {
+          posted_at: "2026-12-10T00:00:00Z",
+          amount: 95.5,
+          counterparty: "IGNORED",
+          description: null,
+          invoice_id: null,
+          ignored: true,
+        },
+        {
+          posted_at: "2026-12-11T00:00:00Z",
+          amount: -40,
+          counterparty: "FUEL",
+          description: null,
+          invoice_id: null,
+          ignored: false,
+        },
       ],
     });
     expect(found.map((d) => [d.kind, d.amount])).toEqual([
@@ -223,12 +315,29 @@ describe("price check", () => {
 
   test("suggests the usual hours at the target rate plus usual materials, to the nearest £5", () => {
     const visits = [
-      visit({ description: "Garden clearance, 3 bags to tip", hours: 6, materials_cost: 60, amount: 240 }),
-      visit({ description: "Clearance of overgrown border", hours: 5, materials_cost: 70, amount: 220 }),
+      visit({
+        description: "Garden clearance, 3 bags to tip",
+        hours: 6,
+        materials_cost: 60,
+        amount: 240,
+      }),
+      visit({
+        description: "Clearance of overgrown border",
+        hours: 5,
+        materials_cost: 70,
+        amount: 220,
+      }),
       visit({ description: "Full clearance", hours: 7, materials_cost: 65, amount: 280 }),
       visit({ description: "Lawn mowing", hours: 1, amount: 30 }),
     ];
-    const check = priceCheck({ job: "garden clearance", visits, clients, target: 31, proposed: 280, today: TODAY });
+    const check = priceCheck({
+      job: "garden clearance",
+      visits,
+      clients,
+      target: 31,
+      proposed: 280,
+      today: TODAY,
+    });
     expect(check.similarVisits).toBe(3);
     expect(check.medianHours).toBe(6);
     expect(check.medianMaterials).toBe(65);
@@ -238,7 +347,13 @@ describe("price check", () => {
   });
 
   test("no similar jobs: no suggestion", () => {
-    const check = priceCheck({ job: "pond build", visits: [visit({})], clients, target: 31, today: TODAY });
+    const check = priceCheck({
+      job: "pond build",
+      visits: [visit({})],
+      clients,
+      target: 31,
+      today: TODAY,
+    });
     expect(check.similarVisits).toBe(0);
     expect(check.suggested).toBe(0);
     expect(check.confidence).toBe("none");
@@ -266,7 +381,9 @@ describe("day plan", () => {
       ["Holly Lodge", 60, 0],
       ["Tom Harris", null, null],
     ]);
-    expect(plan.clashes).toEqual(["Mrs Patel usually takes 180 min and would run 30 min into Holly Lodge at 11:00"]);
+    expect(plan.clashes).toEqual([
+      "Mrs Patel usually takes 180 min and would run 30 min into Holly Lodge at 11:00",
+    ]);
     expect(plan.gaps).toEqual(["12:00 to 14:00 (120 min free)"]);
     expect(plan.likelyMinutes).toBe(300);
   });
@@ -290,7 +407,11 @@ describe("quote chances", () => {
 
   test("too few answered quotes: no percentage, and it says why", () => {
     const result = quoteChances(
-      [quote({}), quote({ status: "declined" }), quote({ status: "sent", decided_at: null, sent_at: "2026-12-10T09:00:00Z", number: "Q-9" })],
+      [
+        quote({}),
+        quote({ status: "declined" }),
+        quote({ status: "sent", decided_at: null, sent_at: "2026-12-10T09:00:00Z", number: "Q-9" }),
+      ],
       TODAY,
     );
     expect(result.enoughHistory).toBe(false);
@@ -302,11 +423,33 @@ describe("quote chances", () => {
   test("a quote gone quiet is less likely than a fresh one", () => {
     const history: QuoteRow[] = [];
     // 6 won within a week, 4 declined, 2 never answered (counted as lost).
-    for (let i = 0; i < 6; i++) history.push(quote({ number: `W${i}`, decided_at: "2026-09-05T09:00:00Z" }));
-    for (let i = 0; i < 4; i++) history.push(quote({ number: `D${i}`, status: "declined", decided_at: "2026-09-20T09:00:00Z" }));
-    for (let i = 0; i < 2; i++) history.push(quote({ number: `N${i}`, status: "sent", decided_at: null, sent_at: "2026-08-01T09:00:00Z" }));
-    const fresh = quote({ number: "NEW", status: "sent", decided_at: null, sent_at: "2026-12-14T09:00:00Z" });
-    const quiet = quote({ number: "OLD", status: "sent", decided_at: null, sent_at: "2026-11-20T09:00:00Z" });
+    for (let i = 0; i < 6; i++)
+      history.push(quote({ number: `W${i}`, decided_at: "2026-09-05T09:00:00Z" }));
+    for (let i = 0; i < 4; i++)
+      history.push(
+        quote({ number: `D${i}`, status: "declined", decided_at: "2026-09-20T09:00:00Z" }),
+      );
+    for (let i = 0; i < 2; i++)
+      history.push(
+        quote({
+          number: `N${i}`,
+          status: "sent",
+          decided_at: null,
+          sent_at: "2026-08-01T09:00:00Z",
+        }),
+      );
+    const fresh = quote({
+      number: "NEW",
+      status: "sent",
+      decided_at: null,
+      sent_at: "2026-12-14T09:00:00Z",
+    });
+    const quiet = quote({
+      number: "OLD",
+      status: "sent",
+      decided_at: null,
+      sent_at: "2026-11-20T09:00:00Z",
+    });
     const result = quoteChances([...history, fresh, quiet], TODAY);
     expect(result.decided).toBe(12);
     expect(result.won).toBe(6);

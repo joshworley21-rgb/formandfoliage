@@ -26,7 +26,10 @@ const ZONE = "Europe/London";
 
 /** Every row of a query, a page at a time: PostgREST returns 1,000 at most. */
 async function all<T>(
-  page: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
+  page: (
+    from: number,
+    to: number,
+  ) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
 ): Promise<T[]> {
   const rows: T[] = [];
   for (let from = 0; from < MAX_ROWS; from += PAGE) {
@@ -44,15 +47,23 @@ function shiftDays(date: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-const londonDay = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: ZONE }).format(new Date(iso));
+const londonDay = (iso: string) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: ZONE }).format(new Date(iso));
 const londonClock = (iso: string) =>
-  new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, hour: "2-digit", minute: "2-digit" }).format(
+    new Date(iso),
+  );
 
-const gbp = (n: number) => `£${n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const gbp = (n: number) =>
+  `£${n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function loadClients(supabase: SupabaseClient): Promise<ClientRow[]> {
   return all<ClientRow>((a, b) =>
-    supabase.from("clients").select("id, name, billing_mode, hourly_rate, fixed_price, active").order("id").range(a, b),
+    supabase
+      .from("clients")
+      .select("id, name, billing_mode, hourly_rate, fixed_price, active")
+      .order("id")
+      .range(a, b),
   );
 }
 
@@ -80,7 +91,9 @@ function loadInvoices(supabase: SupabaseClient, since: string): Promise<InvoiceR
 }
 
 async function loadCosts(supabase: SupabaseClient): Promise<CostRow[]> {
-  const { data, error } = await supabase.from("running_costs").select("name, amount, frequency, spent_on");
+  const { data, error } = await supabase
+    .from("running_costs")
+    .select("name, amount, frequency, spent_on");
   if (error) throw new Error(error.message);
   return (data ?? []) as CostRow[];
 }
@@ -130,15 +143,16 @@ export async function businessNumbers(supabase: SupabaseClient, today: string) {
     note: "All figures are worked out from the records; quote them as they are and do not add them up again.",
     outstanding: `${gbp(money.outstanding)} on ${money.outstandingCount} invoice(s)`,
     overdue: `${gbp(money.overdue)} on ${money.overdueCount} invoice(s)`,
-    overdueInvoices: money.overdueInvoices.slice(0, 8).map(
-      (i) => `${i.number} ${i.client} ${gbp(i.balance)}, ${i.daysOverdue} days overdue`,
-    ),
+    overdueInvoices: money.overdueInvoices
+      .slice(0, 8)
+      .map((i) => `${i.number} ${i.client} ${gbp(i.balance)}, ${i.daysOverdue} days overdue`),
     unbilledWork: `${gbp(money.unbilled)} from ${money.unbilledVisits} visit(s) not yet invoiced`,
     thisMonth: month(money.thisMonth),
     lastMonth: month(money.lastMonth),
-    profitNote: labourRate > 0
-      ? `Profit is after materials, running costs and your time at ${gbp(labourRate)}/h.`
-      : "Profit is after materials and running costs; your own time is not costed (no labour rate set).",
+    profitNote:
+      labourRate > 0
+        ? `Profit is after materials, running costs and your time at ${gbp(labourRate)}/h.`
+        : "Profit is after materials and running costs; your own time is not costed (no labour rate set).",
     monthlyRunningCosts: gbp(money.monthlyRunningCosts),
     nextFourWeeks: {
       dueIn: gbp(flow.dueIn),
@@ -156,17 +170,25 @@ export async function businessNumbers(supabase: SupabaseClient, today: string) {
 }
 
 /** Basil and Rowan: earnings per hour on site, per client, against the owner's usual rate. */
-export async function clientProfitability(supabase: SupabaseClient, today: string, target?: number) {
-  const [clients, visits] = await Promise.all([loadClients(supabase), loadVisits(supabase, shiftDays(today, -365))]);
+export async function clientProfitability(
+  supabase: SupabaseClient,
+  today: string,
+  target?: number,
+) {
+  const [clients, visits] = await Promise.all([
+    loadClients(supabase),
+    loadVisits(supabase, shiftDays(today, -365)),
+  ]);
   const result = clientReturns({ today, visits, clients, target });
   return {
     period: "the last 12 months",
     target: `${gbp(result.target)}/h, ${result.targetBasis}`,
-    belowTarget: result.clients.filter((c) => c.belowTarget).map(
-      (c) => `${c.client}: ${gbp(c.perHour)}/h over ${c.hours}h (${c.billing})`,
-    ),
+    belowTarget: result.clients
+      .filter((c) => c.belowTarget)
+      .map((c) => `${c.client}: ${gbp(c.perHour)}/h over ${c.hours}h (${c.billing})`),
     allClients: result.clients.map(
-      (c) => `${c.client}: ${gbp(c.perHour)}/h, ${gbp(c.earned)} for ${c.hours}h on ${c.visits} visit(s), ${c.billing}`,
+      (c) =>
+        `${c.client}: ${gbp(c.perHour)}/h, ${gbp(c.earned)} for ${c.hours}h on ${c.visits} visit(s), ${c.billing}`,
     ),
     note: "Per hour = (work done - materials) / hours on site. Travel time is not recorded, so it is not counted.",
   };
@@ -180,7 +202,10 @@ export async function priceFromHistory(
   proposed?: number,
   target?: number,
 ) {
-  const [clients, visits] = await Promise.all([loadClients(supabase), loadVisits(supabase, shiftDays(today, -730))]);
+  const [clients, visits] = await Promise.all([
+    loadClients(supabase),
+    loadVisits(supabase, shiftDays(today, -730)),
+  ]);
   const rate = target && target > 0 ? target : clientReturns({ today, visits, clients }).target;
   const check = priceCheck({ job, visits, clients, target: rate, proposed, today });
   if (!check.similarVisits) {
@@ -201,15 +226,18 @@ export async function priceFromHistory(
     yourRate: gbp(check.target),
     suggestedPrice: gbp(check.suggested),
     proposedPrice: check.proposed == null ? null : gbp(check.proposed),
-    proposedVsSuggested: check.difference == null
-      ? null
-      : check.difference === 0
-        ? "the same"
-        : `${gbp(Math.abs(check.difference))} ${check.difference > 0 ? "above" : "below"}`,
+    proposedVsSuggested:
+      check.difference == null
+        ? null
+        : check.difference === 0
+          ? "the same"
+          : `${gbp(Math.abs(check.difference))} ${check.difference > 0 ? "above" : "below"}`,
     examples: check.examples.map(
-      (e) => `${e.date} ${e.client}: ${e.hours}h, materials ${gbp(e.materials)}, charged ${gbp(e.charged)}`,
+      (e) =>
+        `${e.date} ${e.client}: ${e.hours}h, materials ${gbp(e.materials)}, charged ${gbp(e.charged)}`,
     ),
-    basis: "suggested = usual hours x your rate + usual materials, to the nearest £5. Usual = the middle value of the similar jobs.",
+    basis:
+      "suggested = usual hours x your rate + usual materials, to the nearest £5. Usual = the middle value of the similar jobs.",
   };
 }
 
@@ -227,7 +255,12 @@ export async function jobLengths(supabase: SupabaseClient, day: string) {
     .map((j) => {
       const c = j.clients as unknown as { name?: string } | { name?: string }[] | null;
       const name = Array.isArray(c) ? c[0]?.name : c?.name;
-      return { time: londonClock(j.starts_at), client_id: j.client_id, client: name ?? "client", booked: j.duration_minutes };
+      return {
+        time: londonClock(j.starts_at),
+        client_id: j.client_id,
+        client: name ?? "client",
+        booked: j.duration_minutes,
+      };
     });
   if (!jobs.length) return { day, jobs: [], note: "Nothing booked that day." };
   const ids = [...new Set(jobs.map((j) => j.client_id))];
@@ -260,7 +293,9 @@ export async function quoteOdds(supabase: SupabaseClient, today: string) {
   const quotes = await all<QuoteRow>((a, b) =>
     supabase
       .from("quotes")
-      .select("id, number, contact_name, total, status, issue_date, sent_at, decided_at, valid_until")
+      .select(
+        "id, number, contact_name, total, status, issue_date, sent_at, decided_at, valid_until",
+      )
       .gte("issue_date", shiftDays(today, -730))
       .range(a, b),
   );

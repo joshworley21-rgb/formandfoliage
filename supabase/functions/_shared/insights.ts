@@ -241,7 +241,13 @@ export function moneySummary(input: {
     unbilled: round2(unbilled.reduce((s, v) => s + num(v.amount), 0)),
     unbilledVisits: unbilled.length,
     thisMonth: monthFigures(month, input.visits, input.invoices, input.costs, input.labourRate),
-    lastMonth: monthFigures(previousMonth(month), input.visits, input.invoices, input.costs, input.labourRate),
+    lastMonth: monthFigures(
+      previousMonth(month),
+      input.visits,
+      input.invoices,
+      input.costs,
+      input.labourRate,
+    ),
     monthlyRunningCosts: monthlyRunningCosts(input.costs),
   };
 }
@@ -288,7 +294,9 @@ export function cashFlow(input: {
   const clients = new Map(input.clients.map((c) => [c.id, c]));
   const unpaid = input.invoices.filter((i) => i.status === "sent" && balanceOf(i) > 0);
   const overdue = unpaid.filter((i) => i.due_date && i.due_date < input.today);
-  const dueIn = unpaid.filter((i) => !i.due_date || (i.due_date >= input.today && i.due_date <= end));
+  const dueIn = unpaid.filter(
+    (i) => !i.due_date || (i.due_date >= input.today && i.due_date <= end),
+  );
   const unbilled = input.visits.filter((v) => counts(v) && !v.billed && num(v.amount) > 0);
   const booked = input.jobs.filter((j) => {
     const day = j.starts_at.slice(0, 10);
@@ -349,7 +357,8 @@ export function paymentDiscrepancies(input: {
     }
   }
   for (const invoice of input.invoices) {
-    if (invoice.status !== "paid" || invoice.received == null || num(invoice.received) <= 0) continue;
+    if (invoice.status !== "paid" || invoice.received == null || num(invoice.received) <= 0)
+      continue;
     const short = round2(num(invoice.total) - num(invoice.received));
     if (short >= 0.01) {
       out.push({
@@ -362,7 +371,8 @@ export function paymentDiscrepancies(input: {
   const since = addDays(input.today, -60);
   const unpaid = input.invoices.filter((i) => i.status === "sent" && balanceOf(i) > 0);
   for (const t of input.bank) {
-    if (t.ignored || t.invoice_id || num(t.amount) <= 0 || t.posted_at.slice(0, 10) < since) continue;
+    if (t.ignored || t.invoice_id || num(t.amount) <= 0 || t.posted_at.slice(0, 10) < since)
+      continue;
     const hits = unpaid.filter((i) => Math.abs(balanceOf(i) - num(t.amount)) < 0.01);
     if (hits.length === 1) {
       const invoice = hits[0];
@@ -429,7 +439,10 @@ export function clientReturns(input: {
       hours,
       earned,
       perHour,
-      billing: client.billing_mode === "fixed" ? `fixed £${num(client.fixed_price).toFixed(2)}` : `£${num(client.hourly_rate).toFixed(2)}/h`,
+      billing:
+        client.billing_mode === "fixed"
+          ? `fixed £${num(client.fixed_price).toFixed(2)}`
+          : `£${num(client.hourly_rate).toFixed(2)}/h`,
       // Within 2% counts as on target: rounding on a fixed price is not a problem.
       belowTarget: target > 0 && perHour < target * 0.98,
     });
@@ -443,8 +456,9 @@ export function clientReturns(input: {
 // ---------------------------------------------------------------------------
 
 const STOP = new Set(
-  "a an and the of to for in on at with from by job jobs work garden gardens back front small large big general some few"
-    .split(" "),
+  "a an and the of to for in on at with from by job jobs work garden gardens back front small large big general some few".split(
+    " ",
+  ),
 );
 
 /** A rough stem, so "hedges", "hedge" and "hedging" match, and "trimming" matches "trim". */
@@ -511,16 +525,20 @@ export function priceCheck(input: {
   const names = new Map(input.clients.map((c) => [c.id, c.name]));
   const since = addDays(input.today, -730);
   const similar = input.visits
-    .filter((v) => counts(v) && num(v.hours) > 0 && v.visit_date >= since && matchesJob(v.description, words))
+    .filter(
+      (v) =>
+        counts(v) && num(v.hours) > 0 && v.visit_date >= since && matchesJob(v.description, words),
+    )
     .sort((a, b) => b.visit_date.localeCompare(a.visit_date));
   const medianHours = round2(median(similar.map((v) => num(v.hours))));
   const medianMaterials = round2(median(similar.map((v) => num(v.materials_cost))));
   const medianCharged = round2(median(similar.map((v) => num(v.amount))));
   const hours = similar.reduce((s, v) => s + num(v.hours), 0);
   const earned = similar.reduce((s, v) => s + num(v.amount) - num(v.materials_cost), 0);
-  const suggested = similar.length && input.target > 0
-    ? Math.round((medianHours * input.target + medianMaterials) / 5) * 5
-    : 0;
+  const suggested =
+    similar.length && input.target > 0
+      ? Math.round((medianHours * input.target + medianMaterials) / 5) * 5
+      : 0;
   const proposed = num(input.proposed) > 0 ? round2(num(input.proposed)) : null;
   return {
     job: input.job,
@@ -540,7 +558,14 @@ export function priceCheck(input: {
     suggested,
     proposed,
     difference: proposed != null && suggested > 0 ? round2(proposed - suggested) : null,
-    confidence: similar.length === 0 ? "none" : similar.length < 3 ? "low" : similar.length < 8 ? "fair" : "good",
+    confidence:
+      similar.length === 0
+        ? "none"
+        : similar.length < 3
+          ? "low"
+          : similar.length < 8
+            ? "fair"
+            : "good",
   };
 }
 
@@ -549,7 +574,10 @@ export function priceCheck(input: {
 // ---------------------------------------------------------------------------
 
 /** Minutes a client's visit usually takes: the median of the last six. */
-export function usualMinutes(visits: VisitRow[], clientId: string): { minutes: number; from: number } | null {
+export function usualMinutes(
+  visits: VisitRow[],
+  clientId: string,
+): { minutes: number; from: number } | null {
   const recent = visits
     .filter((v) => v.client_id === clientId && counts(v) && num(v.hours) > 0)
     .sort((a, b) => b.visit_date.localeCompare(a.visit_date))
@@ -616,7 +644,9 @@ export function dayPlan(
     const end = toMin(job.time) + (job.likely ?? job.booked);
     const next = toMin(out[i + 1].time);
     if (end > next) {
-      clashes.push(`${job.client} usually takes ${job.likely} min and would run ${end - next} min into ${out[i + 1].client} at ${out[i + 1].time}`);
+      clashes.push(
+        `${job.client} usually takes ${job.likely} min and would run ${end - next} min into ${out[i + 1].client} at ${out[i + 1].time}`,
+      );
     } else if (next - end >= 60) {
       gaps.push(`${hhmm(end)} to ${out[i + 1].time} (${next - end} min free)`);
     }
@@ -677,10 +707,18 @@ export function quoteChances(quotes: QuoteRow[], today: string): QuoteChances {
   const decided = sent
     .map((q) => {
       if (q.status === "accepted") {
-        return { q, won: true, days: daysBetween(sentDay(q), (q.decided_at ?? sentDay(q)).slice(0, 10)) };
+        return {
+          q,
+          won: true,
+          days: daysBetween(sentDay(q), (q.decided_at ?? sentDay(q)).slice(0, 10)),
+        };
       }
       if (q.status === "declined" || q.status === "expired") {
-        return { q, won: false, days: daysBetween(sentDay(q), (q.decided_at ?? sentDay(q)).slice(0, 10)) };
+        return {
+          q,
+          won: false,
+          days: daysBetween(sentDay(q), (q.decided_at ?? sentDay(q)).slice(0, 10)),
+        };
       }
       const age = daysBetween(sentDay(q), today);
       return age >= NO_ANSWER_DAYS ? { q, won: false, days: NO_ANSWER_DAYS } : null;
@@ -690,7 +728,8 @@ export function quoteChances(quotes: QuoteRow[], today: string): QuoteChances {
   const winRate = decided.length ? won.length / decided.length : null;
   const enough = decided.length >= MIN_HISTORY && won.length >= 2;
   const middle = median(decided.map((d) => num(d.q.total)));
-  const rateOf = (rows: typeof decided) => (rows.length ? rows.filter((d) => d.won).length / rows.length : 0);
+  const rateOf = (rows: typeof decided) =>
+    rows.length ? rows.filter((d) => d.won).length / rows.length : 0;
   const above = decided.filter((d) => num(d.q.total) > middle);
   const atOrBelow = decided.filter((d) => num(d.q.total) <= middle);
 

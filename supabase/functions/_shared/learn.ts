@@ -50,7 +50,10 @@ Otherwise reply {"rule": "..."} with one short instruction for the team, under 1
 /** The model's rule, tidied, or "" when there isn't one worth offering. */
 export function cleanRule(value: unknown): string {
   if (typeof value !== "string") return "";
-  const rule = value.replace(/\s+/g, " ").trim().replace(/^["']|["']$/g, "");
+  const rule = value
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^["']|["']$/g, "");
   if (rule.length < 8 || rule.length > 200) return "";
   // A rule that names a customer's details is about one job, not a preference.
   if (/@|\b0\d{9,10}\b|\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i.test(rule)) return "";
