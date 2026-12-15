@@ -8,7 +8,7 @@ class LlmModelTest {
     private val all = LlmModel.entries.toSet()
 
     @Test
-    fun `three models: calls, main chat and its backup`() {
+    fun `three models for calls, main chat and its backup`() {
         assertEquals(listOf(LlmModel.Small, LlmModel.Large, LlmModel.Best), LlmModel.entries)
         assertEquals(listOf(LlmModel.Best, LlmModel.Large), LlmModel.clever)
     }
