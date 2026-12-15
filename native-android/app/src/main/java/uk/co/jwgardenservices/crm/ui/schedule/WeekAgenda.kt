@@ -21,6 +21,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.WaterDrop
+import androidx.compose.material.icons.automirrored.outlined.Assignment
+import androidx.compose.material.icons.outlined.NearMe
+import androidx.compose.material.icons.outlined.Route
+import androidx.compose.ui.platform.LocalContext
+import uk.co.jwgardenservices.crm.domain.moneyCompact
+import uk.co.jwgardenservices.crm.ui.common.openNavigation
+import uk.co.jwgardenservices.crm.ui.dashboard.jobPrice
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,11 +55,12 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val dayName = DateTimeFormatter.ofPattern("EEE", Locale.UK)
-private val dayTitle = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.UK)
+private val dayHeading = DateTimeFormatter.ofPattern("EEEE d", Locale.UK)
 
 /**
- * The week as seven tappable day pills: the date, a dot per job (up to three)
- * and rain. The chosen day is filled, today is ringed.
+ * The week as seven tappable day pills, Meadow style: the weekday's letter,
+ * the date and a dot when work is booked (a drop when rain is likely). The
+ * chosen day is filled green with a lime dot, today is ringed.
  */
 @Composable
 internal fun WeekStrip(
@@ -63,47 +71,45 @@ internal fun WeekStrip(
     selected: LocalDate,
     onSelect: (LocalDate) -> Unit,
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         days.forEach { day ->
             val isSelected = day == selected
             val count = jobsByDay[day].orEmpty().count { it.status != "cancelled" }
             Surface(
                 onClick = { onSelect(day) },
-                modifier = Modifier.weight(1f).heightIn(min = 76.dp),
-                shape = RoundedCornerShape(JwTokens.smallRadius),
+                modifier = Modifier.weight(1f).heightIn(min = 68.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = if (isSelected) JwTheme.colors.forest else JwTheme.colors.track,
                 contentColor = if (isSelected) JwTheme.colors.onForestMuted else MaterialTheme.colorScheme.onSurface,
-                border = if (day == today && !isSelected) BorderStroke(2.dp, JwTheme.colors.brass) else null,
+                border = if (day == today && !isSelected) BorderStroke(1.5.dp, JwTheme.colors.forest) else null,
             ) {
                 Column(
                     modifier = Modifier.padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = day.format(dayName),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isSelected) JwTheme.colors.brass else MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = day.format(dayName).take(1),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) JwTheme.colors.onForestMuted.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(text = day.dayOfMonth.toString(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        repeat(count.coerceAtMost(3)) {
-                            Box(
-                                Modifier.size(5.dp).background(
-                                    if (isSelected) JwTheme.colors.brass else MaterialTheme.colorScheme.primary,
-                                    CircleShape,
-                                ),
-                            )
-                        }
+                    Text(text = day.dayOfMonth.toString(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Box(Modifier.height(7.dp), contentAlignment = Alignment.Center) {
                         if (RainPlan.isWet(rain[day])) {
                             Icon(
                                 Icons.Outlined.WaterDrop,
                                 contentDescription = "Rain likely",
-                                tint = JwTheme.colors.info,
-                                modifier = Modifier.size(11.dp),
+                                tint = if (isSelected) JwTheme.colors.brass else JwTheme.colors.info,
+                                modifier = Modifier.size(9.dp),
+                            )
+                        } else if (count > 0) {
+                            Box(
+                                Modifier.size(4.dp).background(
+                                    if (isSelected) JwTheme.colors.brass else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    CircleShape,
+                                ),
                             )
                         }
-                        if (count == 0 && !RainPlan.isWet(rain[day])) Spacer(Modifier.height(5.dp))
                     }
                 }
             }
@@ -111,7 +117,12 @@ internal fun WeekStrip(
     }
 }
 
-/** The chosen day in full: a card per job, Mark done on its day, one Add button. */
+/**
+ * The chosen day as a timeline, Meadow style: the time on the left and a card
+ * per job. Today's next job is the green card with Job sheet, Mark done and
+ * Navigate to hand; done jobs fade with a tick; Mark done stays on every job
+ * that is due. One Add button closes the day.
+ */
 @Composable
 internal fun DayAgenda(
     day: LocalDate,
@@ -128,110 +139,199 @@ internal fun DayAgenda(
     /** Directions for the day's stops, when there are addresses. */
     onRoute: (() -> Unit)? = null,
     showAdd: Boolean = true,
+    hideMoney: Boolean = false,
 ) {
     val byId = clients.associateBy { it.id }
+    val context = LocalContext.current
+    val palette = JwTheme.colors
     val rows = jobs.filter { it.status != "cancelled" }.sortedBy { it.startsAt }
-    JwCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
-        ) {
+    val focus = if (day == today) rows.firstOrNull { it.status == "scheduled" } else null
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = if (day == today) "Today" else day.format(dayTitle),
+                    text = day.format(dayHeading),
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                 )
                 Text(
                     text = when {
                         rows.isEmpty() -> "Nothing booked"
                         rows.size == 1 -> "1 job"
                         else -> "${rows.size} jobs"
-                    } + if (day == today) " · " + day.format(dayTitle) else "",
+                    } + if (day == today) " · today" else "",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (wet) {
-                Icon(Icons.Outlined.WaterDrop, contentDescription = null, tint = JwTheme.colors.info, modifier = Modifier.size(16.dp))
+                Icon(Icons.Outlined.WaterDrop, contentDescription = null, tint = palette.info, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Rain", style = MaterialTheme.typography.bodySmall, color = JwTheme.colors.info)
+                Text("Rain", style = MaterialTheme.typography.bodySmall, color = palette.info)
+                Spacer(Modifier.width(8.dp))
             }
             onRoute?.let {
-                TextButton(onClick = it, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Route") }
+                Surface(
+                    onClick = it,
+                    shape = RoundedCornerShape(JwTokens.chipRadius),
+                    color = palette.brass,
+                    contentColor = palette.onBrass,
+                    modifier = Modifier.heightIn(min = 40.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Outlined.Route, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Route", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
-        extra?.let {
-            Column(Modifier.padding(horizontal = 12.dp)) { it() }
-        }
-        rows.forEachIndexed { index, job ->
-            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+        extra?.let { it() }
+        rows.forEach { job ->
             val client = byId[job.clientId]
             val done = job.status == "done"
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenJob(job) }
-                    .heightIn(min = 64.dp)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                Column(Modifier.width(62.dp)) {
+            val due = job.status == "scheduled" && !day.isAfter(today)
+            val price = jobPrice(job, client).takeIf { it > 0 && !hideMoney }?.let(::moneyCompact)
+            val sub = listOfNotNull(
+                job.notes?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+                uk.co.jwgardenservices.crm.ui.clients.shortAddress(client?.address),
+            ).joinToString(" · ")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.width(56.dp)) {
                     Text(
                         text = parseTimestamp(job.startsAt)?.formatTime() ?: "—",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
                         text = hoursLabel(job.durationMinutes),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     )
                 }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = client?.name ?: "Client",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val sub = listOfNotNull(
-                        uk.co.jwgardenservices.crm.ui.clients.shortAddress(client?.address),
-                        job.notes?.trim()?.takeIf { it.isNotEmpty() },
-                    ).joinToString(" · ")
-                    if (sub.isNotEmpty()) {
-                        Text(
-                            text = sub,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                if (job == focus) {
+                    Surface(
+                        onClick = { onOpenJob(job) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        color = palette.forest,
+                        contentColor = palette.onForestMuted,
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            JobTitleRow(client?.name ?: "Client", price)
+                            if (sub.isNotEmpty()) {
+                                Text(sub, style = MaterialTheme.typography.bodySmall, color = palette.onForestMuted.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(
+                                    onClick = { onOpenJob(job) },
+                                    shape = RoundedCornerShape(JwTokens.chipRadius),
+                                    color = palette.brass,
+                                    contentColor = palette.onBrass,
+                                    modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Outlined.Assignment, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Text("Job sheet", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                                FocusIcon(Icons.Outlined.CheckCircle, "Mark ${client?.name ?: "job"} done") { onMarkDone(job) }
+                                val address = client?.address?.trim()?.takeIf { it.isNotEmpty() }
+                                if (address != null) {
+                                    FocusIcon(Icons.Outlined.NearMe, "Navigate to ${client.name}") { openNavigation(context, address) }
+                                }
+                            }
+                        }
                     }
-                }
-                Spacer(Modifier.width(8.dp))
-                when {
-                    done -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Done", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Surface(
+                        onClick = { onOpenJob(job) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (done) palette.track else MaterialTheme.colorScheme.surface,
+                        border = if (done) null else BorderStroke(JwTokens.hairline, palette.cardBorder),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                JobTitleRow(
+                                    client?.name ?: "Client",
+                                    if (done) null else price,
+                                    faded = done,
+                                )
+                                if (sub.isNotEmpty()) {
+                                    Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            when {
+                                done -> Icon(
+                                    Icons.Outlined.CheckCircle,
+                                    contentDescription = "Done",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 8.dp).size(20.dp),
+                                )
+                                due -> OutlinedButton(
+                                    onClick = { onMarkDone(job) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(start = 8.dp).heightIn(min = 36.dp),
+                                ) { Text("Mark done", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false) }
+                            }
+                        }
                     }
-                    job.status == "scheduled" && !day.isAfter(today) -> OutlinedButton(
-                        onClick = { onMarkDone(job) },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.heightIn(min = 36.dp),
-                    ) { Text("Mark done", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false) }
                 }
             }
         }
         if (!isStaff && showAdd) {
-            TextButton(onClick = { onAdd(day) }, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)) {
+            TextButton(onClick = { onAdd(day) }) {
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(if (day == today) "Add a job today" else "Add a job on ${day.format(dayName)} ${day.dayOfMonth}")
             }
-        } else {
-            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun JobTitleRow(name: String, price: String?, faded: Boolean = false) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (faded) MaterialTheme.colorScheme.onSurfaceVariant else androidx.compose.ui.graphics.Color.Unspecified,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (price != null) {
+            Text(price, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
+        }
+    }
+}
+
+@Composable
+private fun FocusIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, onClick: () -> Unit) {
+    val ink = JwTheme.colors.onForestMuted
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        contentColor = ink,
+        border = BorderStroke(1.dp, ink.copy(alpha = 0.35f)),
+        modifier = Modifier.size(40.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, modifier = Modifier.size(18.dp))
         }
     }
 }

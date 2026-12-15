@@ -61,8 +61,8 @@ import uk.co.jwgardenservices.crm.ui.theme.JwTokens
 // ---------------------------------------------------------------------------
 
 /**
- * Status-bar icon colour. The signed-in app sits under a forest header, so
- * [darkStatusBar] is true there and the icons are white
+ * Status-bar icon colour. The signed-in app sits on the page ground, so
+ * [darkStatusBar] follows the theme there: true (white icons) only in dark
  * (`isAppearanceLightStatusBars = false`). Light screens (auth, splash, lock)
  * pass false. The white navigation bar always keeps dark icons.
  */
@@ -83,10 +83,10 @@ fun SystemBarAppearance(darkStatusBar: Boolean) {
 // ---------------------------------------------------------------------------
 
 /**
- * The one page header: a forest band with the title and a short subtitle on
- * the left and the screen's actions on the same row on the right, so a header
- * never costs more than one row of height. [footer] holds content that belongs
- * to the band itself (Home's KPI cards, Quotes' status tiles).
+ * The one page header, Meadow style: the title set large in the serif on the
+ * page itself, a short subtitle under it, and the screen's round actions on
+ * the right. [footer] holds content that belongs to the header (Home's KPI
+ * cards, Quotes' status tiles); it brings its own surfaces.
  *
  * The status-bar inset is applied once, by MainScaffold, above every screen;
  * this composable deliberately adds none of its own.
@@ -100,100 +100,90 @@ fun CompactScreenHeader(
     backLabel: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
     footer: (@Composable ColumnScope.() -> Unit)? = null,
+    /** Shown after the subtitle on the same line: Home's weather. */
+    subtitleTrailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    val palette = JwTheme.colors
-    val ink = palette.onForestMuted
-    // The band curves at the bottom and lightens a touch towards it, so it
-    // reads as a sheet laid over the page rather than a flat strip.
-    val headerShape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = headerShape,
-        color = palette.forest,
-        contentColor = ink,
-        shadowElevation = 6.dp,
-    ) {
-        Column(
-            modifier = Modifier.background(
-                Brush.verticalGradient(listOf(palette.forest, palette.forestSoft)),
-            ),
+    val ink = MaterialTheme.colorScheme.onBackground
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+                .padding(start = JwTokens.screenPadding, end = JwTokens.screenPadding, top = 14.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .padding(horizontal = JwTokens.screenPadding, vertical = 6.dp),
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (onBack != null) {
-                        HeaderIconAction(
-                            icon = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = backLabel?.let { "Back to $it" } ?: "Back",
-                            onClick = onBack,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    Column {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (subtitle != null) {
+                if (onBack != null) {
+                    HeaderIconAction(
+                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = backLabel?.let { "Back to $it" } ?: "Back",
+                        onClick = onBack,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column {
+                    Text(
+                        text = title,
+                        style = if (onBack != null) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displaySmall,
+                        color = ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = ink.copy(alpha = 0.7f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
+                            subtitleTrailing?.invoke(this)
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier.padding(start = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    content = actions,
-                )
             }
-            if (footer != null) {
-                Column(
-                    modifier = Modifier.padding(
-                        start = JwTokens.screenPadding,
-                        end = JwTokens.screenPadding,
-                        top = 4.dp,
-                        bottom = 14.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    content = footer,
-                )
-            }
+            Row(
+                modifier = Modifier.padding(start = 12.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                content = actions,
+            )
+        }
+        if (footer != null) {
+            Column(
+                modifier = Modifier.padding(
+                    start = JwTokens.screenPadding,
+                    end = JwTokens.screenPadding,
+                    top = 6.dp,
+                    bottom = 6.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = footer,
+            )
         }
     }
 }
 
-/** Round icon button for the header: notifications, mic, refresh, back. */
+/** Round white icon button for the header: notifications, search, add, back. */
 @Composable
 fun HeaderIconAction(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
 ) {
-    val ink = JwTheme.colors.onForestMuted
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = ink.copy(alpha = 0.12f),
-        contentColor = ink,
-        modifier = Modifier.size(40.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
+        modifier = Modifier.size(44.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -213,12 +203,12 @@ fun HeaderStepper(
     onLabel: () -> Unit,
     onNext: () -> Unit,
 ) {
-    val ink = JwTheme.colors.onForestMuted
+    val ink = MaterialTheme.colorScheme.onSurface
     Surface(
         shape = RoundedCornerShape(JwTokens.chipRadius),
-        color = ink.copy(alpha = 0.08f),
+        color = MaterialTheme.colorScheme.surface,
         contentColor = ink,
-        border = BorderStroke(JwTokens.hairline, ink.copy(alpha = 0.28f)),
+        border = BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
     ) {
         Row(
             modifier = Modifier.height(36.dp),
@@ -277,7 +267,7 @@ enum class PillStyle {
     Forest,
     /** Sage track. A quiet secondary action: Open rota, Open invoices. */
     Quiet,
-    /** Outline on the forest header: Missed. */
+    /** Outlined white pill in the page header: One-off, Missed. */
     OnForest,
 }
 
@@ -297,13 +287,13 @@ fun PillButton(
         PillStyle.Gold -> palette.brass
         PillStyle.Forest -> selectedFill()
         PillStyle.Quiet -> palette.track
-        PillStyle.OnForest -> Color.Transparent
+        PillStyle.OnForest -> MaterialTheme.colorScheme.surface
     }
     val content = when (style) {
         PillStyle.Gold -> palette.onBrass
         PillStyle.Forest -> selectedInk()
         PillStyle.Quiet -> MaterialTheme.colorScheme.onSurface
-        PillStyle.OnForest -> palette.onForestMuted
+        PillStyle.OnForest -> MaterialTheme.colorScheme.onSurface
     }
     Surface(
         onClick = onClick,
@@ -313,7 +303,7 @@ fun PillButton(
         color = if (enabled) container else container.copy(alpha = 0.45f),
         contentColor = if (enabled) content else content.copy(alpha = 0.6f),
         border = if (style == PillStyle.OnForest) {
-            BorderStroke(JwTokens.hairline, palette.onForestMuted.copy(alpha = 0.35f))
+            BorderStroke(JwTokens.hairline, palette.cardBorder)
         } else {
             null
         },

@@ -457,13 +457,27 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                 )
             }
             item {
+                val shownJobs = jobsByDay[shownDay].orEmpty().filter { !recurringOnly || it.seriesId != null }
+                val shownStops = shownJobs.filter { it.status != "cancelled" }.sortedBy { it.startsAt }.map { job ->
+                    val client = state.clients.firstOrNull { it.id == job.clientId }
+                    RouteStop(
+                        time = parseTimestamp(job.startsAt),
+                        client = client?.name ?: clientNames[job.clientId] ?: "Client",
+                        address = client?.address,
+                        phone = client?.phone,
+                    )
+                }
                 DayAgenda(
                     day = shownDay,
                     today = today,
-                    jobs = jobsByDay[shownDay].orEmpty().filter { !recurringOnly || it.seriesId != null },
+                    jobs = shownJobs,
                     clients = state.clients,
                     wet = RainPlan.isWet(rain[shownDay]),
                     isStaff = isStaff,
+                    hideMoney = hideMoney,
+                    onRoute = if (shownStops.any { !it.address.isNullOrBlank() }) ({
+                        route = shownDay.formatDayMonthYear() to shownStops
+                    }) else null,
                     onOpenJob = { sheetJob = it },
                     onMarkDone = { job ->
                         saveError = null
@@ -606,6 +620,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                         }) else null,
                         // Month and List have the + button in the corner.
                         showAdd = false,
+                        hideMoney = hideMoney,
                     )
                 }
             }

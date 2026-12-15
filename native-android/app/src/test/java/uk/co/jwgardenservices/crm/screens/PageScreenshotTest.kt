@@ -189,8 +189,12 @@ class PageScreenshotTest {
                     uk.co.jwgardenservices.crm.domain.parseTimestamp(it.startsAt)?.atZone(zone)?.toLocalDate() == today
                 },
                 clients = viewModel.state.value.clients,
+                visits = viewModel.state.value.visits,
+                today = today,
                 now = morning,
                 onOpenSchedule = {},
+                onOpenInvoices = {},
+                onOpenBusiness = {},
             )
         }
     }

@@ -2,6 +2,9 @@ package uk.co.jwgardenservices.crm.ui.common
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,7 +22,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -42,29 +44,25 @@ data class BottomBarEntry(
 )
 
 /**
- * The bottom bar: a floating frosted pill. The active tab sits inside a
- * rounded forest pill with an ochre icon; the rest are muted sage.
+ * The bottom bar, Meadow style: a flat bar on the card colour with a hairline
+ * on top. The active tab's icon sits in a pale lime pill and its label turns
+ * to full ink; the rest are muted.
  */
 @Composable
 fun AppBottomBar(entries: List<BottomBarEntry>, modifier: Modifier = Modifier) {
     val palette = JwTheme.colors
-    val barShape = RoundedCornerShape(28.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(glassBackdropFoot())
-            .navigationBarsPadding()
-            .padding(horizontal = 12.dp)
-            .padding(top = 6.dp, bottom = 8.dp),
+            .background(MaterialTheme.colorScheme.surface),
     ) {
+        HorizontalDivider(thickness = JwTokens.hairline, color = palette.cardBorder)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(elevation = 10.dp, shape = barShape, clip = false)
-                .glass(barShape, strength = 0.80f)
+                .navigationBarsPadding()
                 .height(JwTokens.bottomBarHeight)
-                .padding(horizontal = 6.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                .padding(horizontal = 4.dp, vertical = 6.dp),
         ) {
             entries.forEach { entry ->
                 val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -77,31 +75,39 @@ fun AppBottomBar(entries: List<BottomBarEntry>, modifier: Modifier = Modifier) {
                             role = Role.Tab
                             selected = entry.selected
                         },
-                    shape = RoundedCornerShape(22.dp),
-                    color = if (entry.selected) palette.forest else Color.Transparent,
-                    contentColor = if (entry.selected) palette.onForestMuted else muted,
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Transparent,
+                    contentColor = if (entry.selected) MaterialTheme.colorScheme.onSurface else muted,
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                     ) {
-                        androidx.compose.foundation.layout.Box {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 52.dp, height = 28.dp)
+                                .background(
+                                    if (entry.selected) palette.brass else Color.Transparent,
+                                    RoundedCornerShape(JwTokens.chipRadius),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Icon(
                                 imageVector = entry.icon,
                                 contentDescription = null,
-                                tint = if (entry.selected) palette.brass else muted,
+                                tint = if (entry.selected) palette.onBrass else muted,
                                 modifier = Modifier.size(20.dp),
                             )
                             if (entry.badge > 0) {
                                 Text(
                                     text = if (entry.badge > 9) "9+" else entry.badge.toString(),
-                                    color = palette.onBrass,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 9.sp, lineHeight = 10.sp),
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .offset(x = 8.dp, y = (-5).dp)
-                                        .background(palette.brass, androidx.compose.foundation.shape.CircleShape)
+                                        .offset(x = (-6).dp, y = (-3).dp)
+                                        .background(palette.attention, CircleShape)
                                         .padding(horizontal = 4.dp, vertical = 1.dp),
                                 )
                             }
@@ -109,8 +115,8 @@ fun AppBottomBar(entries: List<BottomBarEntry>, modifier: Modifier = Modifier) {
                         Text(
                             text = entry.label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
+                                fontSize = 11.sp,
+                                lineHeight = 13.sp,
                             ),
                             fontWeight = if (entry.selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,

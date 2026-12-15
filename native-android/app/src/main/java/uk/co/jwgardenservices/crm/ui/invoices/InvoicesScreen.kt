@@ -1,5 +1,13 @@
 package uk.co.jwgardenservices.crm.ui.invoices
 
+import androidx.compose.material3.Icon
+import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.util.Base64
 import android.widget.Toast
@@ -91,7 +99,12 @@ import uk.co.jwgardenservices.crm.ui.common.SectionLabel
 import uk.co.jwgardenservices.crm.ui.common.StatusTile
 
 @Composable
-fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null) {
+fun InvoicesScreen(
+    viewModel: CrmViewModel,
+    tabs: (@Composable () -> Unit)? = null,
+    /** The Billing tab "Ready to bill": only the logged visits waiting for an invoice. */
+    readyOnly: Boolean = false,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -438,7 +451,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
         CompactScreenHeader(
             // Under the Billing tabs the page is "Billing", as the bottom bar calls it.
             title = if (tabs != null) "Billing" else "Invoices",
-            subtitle = if (tabs != null) "Invoices and the visits behind them" else "Owed, sent and paid",
+            subtitle = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.UK)),
             actions = {
                 PillButton(
                     label = "One-off",
@@ -447,14 +460,6 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                     onClick = {
                         createError = null
                         creatingOneOff = true
-                    },
-                )
-                PillButton(
-                    label = "New invoice",
-                    enabled = state.clients.isNotEmpty(),
-                    onClick = {
-                        createError = null
-                        creating = true
                     },
                 )
             },
@@ -476,21 +481,16 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
             item { ErrorState(state.error!!, viewModel::refresh) }
         }
 
-        item {
-            OwedBand(
-                owed = owed,
-                unpaidCount = unpaid.size,
-                counts = mapOf(
-                    "draft" to invoices.count { it.status == "draft" },
-                    "sent" to unpaid.size,
-                    "overdue" to overdueCount,
-                    "paid" to invoices.count { it.status == "paid" },
-                ),
-                filter = statusFilter,
-                onFilter = { key -> statusFilter = if (statusFilter == key) null else key },
-            )
-        }
-
+        if (readyOnly) {
+            if (state.visits.none { !it.billed && it.invoiceId == null && !it.missed }) {
+                item {
+                    EmptyState(
+                        icon = Icons.Outlined.CheckCircle,
+                        title = "Nothing waiting to bill",
+                        body = "Visits you log show up here until they are on an invoice.",
+                    )
+                }
+            }
         item {
             ReadyToBillCard(
                 clients = state.clients,
@@ -530,6 +530,30 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 },
             )
         }
+            return@LazyColumn
+        }
+
+        item {
+            OwedBand(
+                owed = owed,
+                unpaidCount = unpaid.size,
+                overdue = invoices.filter { daysOverdue(it) > 0 }.sumOf { it.balance },
+                overdueActive = statusFilter == "overdue",
+                onOverdue = { statusFilter = if (statusFilter == "overdue") null else "overdue" },
+            )
+        }
+
+        item {
+            BillingTabs(
+                counts = mapOf(
+                    "sent" to unpaid.size,
+                    "draft" to invoices.count { it.status == "draft" },
+                    "paid" to invoices.count { it.status == "paid" },
+                ),
+                filter = statusFilter,
+                onFilter = { key -> statusFilter = key },
+            )
+        }
 
         val drafts = invoices.filter { it.status == "draft" && !it.id.startsWith("local-") }
         if (drafts.size >= 2) {
@@ -550,16 +574,35 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 EmptyState(
                     icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                     title = "No invoices yet",
-                    body = "Log some visits, then create an invoice from the button above.",
+                    body = "Log some visits, then bill them from the Ready to bill tab.",
                 )
             }
+        item {
+            Button(
+                onClick = {
+                    createError = null
+                    creating = true
+                },
+                enabled = state.clients.isNotEmpty(),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = JwTheme.colors.forest,
+                    contentColor = JwTheme.colors.onForestMuted,
+                ),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("New invoice")
+            }
+        }
+
             return@LazyColumn
         }
 
         if (visibleInvoices.isEmpty()) {
             item {
                 Text(
-                    text = "No $statusFilter invoices. Tap the tile again to show them all.",
+                    text = "No ${statusFilter?.let { if (it == "sent") "open" else it }} invoices. Tap All to show every invoice.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -593,6 +636,26 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 onDelete = { deleting = invoice },
             )
         }
+
+        item {
+            Button(
+                onClick = {
+                    createError = null
+                    creating = true
+                },
+                enabled = state.clients.isNotEmpty(),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = JwTheme.colors.forest,
+                    contentColor = JwTheme.colors.onForestMuted,
+                ),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("New invoice")
+            }
+        }
+
         }
     }
 
@@ -742,70 +805,92 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
     }
 }
 
+/** OUTSTANDING: what is owed, split into upcoming (green) and overdue (peach). */
 @Composable
 private fun OwedBand(
     owed: Double,
     unpaidCount: Int,
-    counts: Map<String, Int>,
-    filter: String?,
-    onFilter: (String) -> Unit,
+    overdue: Double,
+    overdueActive: Boolean,
+    onOverdue: () -> Unit,
 ) {
     val palette = JwTheme.colors
-    ForestCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            SectionLabel("Owed to you", onForest = true)
-            SectionLabel("$unpaidCount unpaid", onForest = true)
-        }
+    val upcoming = (owed - overdue).coerceAtLeast(0.0)
+    val ink = palette.onForestMuted
+    ForestCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(18.dp)) {
+        SectionLabel("Outstanding", onForest = true)
         Text(
             text = money(owed),
-            style = MaterialTheme.typography.displaySmall,
-            color = palette.brass,
-            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+            style = MaterialTheme.typography.displaySmall.copy(fontSize = 40.sp, lineHeight = 44.sp),
+            color = ink,
+            modifier = Modifier.padding(top = 8.dp, bottom = 10.dp),
+        )
+        Text(
+            "$unpaidCount open ${if (unpaidCount == 1) "invoice" else "invoices"}",
+            style = MaterialTheme.typography.bodySmall,
+            color = ink.copy(alpha = 0.85f),
         )
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().padding(vertical = 10.dp).height(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            StatusTile(
-                label = "Drafts",
-                count = counts["draft"] ?: 0,
-                icon = Icons.Outlined.Description,
-                tint = palette.brass,
-                active = filter == "draft",
-                onClick = { onFilter("draft") },
-                modifier = Modifier.weight(1f),
-            )
-            StatusTile(
-                label = "Sent",
-                count = counts["sent"] ?: 0,
-                icon = Icons.AutoMirrored.Outlined.Send,
-                tint = palette.onForestMuted,
-                active = filter == "sent",
-                onClick = { onFilter("sent") },
-                modifier = Modifier.weight(1f),
-            )
-            StatusTile(
-                label = "Overdue",
-                count = counts["overdue"] ?: 0,
-                icon = Icons.Outlined.ErrorOutline,
-                // The tile sits on forest in both themes: a light coral reads on it either way.
-                tint = androidx.compose.ui.graphics.Color(0xFFFF9A85),
-                active = filter == "overdue",
-                onClick = { onFilter("overdue") },
-                modifier = Modifier.weight(1f),
-            )
-            StatusTile(
-                label = "Paid",
-                count = counts["paid"] ?: 0,
-                icon = Icons.Outlined.CheckCircle,
-                tint = palette.callBar,
-                active = filter == "paid",
-                onClick = { onFilter("paid") },
-                modifier = Modifier.weight(1f),
-            )
+            if (owed <= 0.0) {
+                Box(Modifier.weight(1f).fillMaxHeight().background(ink.copy(alpha = 0.2f), RoundedCornerShape(3.dp)))
+            } else {
+                if (upcoming > 0) Box(Modifier.weight(upcoming.toFloat()).fillMaxHeight().background(androidx.compose.ui.graphics.Color(0xFFBFE0A8), RoundedCornerShape(3.dp)))
+                if (overdue > 0) Box(Modifier.weight(overdue.toFloat()).fillMaxHeight().background(palette.peach, RoundedCornerShape(3.dp)))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("${money(upcoming)} upcoming", style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = 0.9f))
+            Surface(
+                onClick = onOverdue,
+                enabled = overdue > 0,
+                shape = RoundedCornerShape(JwTokens.chipRadius),
+                color = if (overdueActive) palette.peach else androidx.compose.ui.graphics.Color.Transparent,
+                contentColor = if (overdueActive) palette.onBrass else ink.copy(alpha = 0.9f),
+            ) {
+                Text(
+                    "${money(overdue)} overdue",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+/** All · Open · Drafts · Paid, as one white pill track with the chosen tab in green. */
+@Composable
+private fun BillingTabs(counts: Map<String, Int>, filter: String?, onFilter: (String?) -> Unit) {
+    val palette = JwTheme.colors
+    val options = listOf<Pair<String?, String>>(
+        null to "All",
+        "sent" to "Open (${counts["sent"] ?: 0})",
+        "draft" to "Drafts (${counts["draft"] ?: 0})",
+        "paid" to "Paid",
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(JwTokens.chipRadius),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(JwTokens.hairline, palette.cardBorder),
+    ) {
+        Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            options.forEach { (key, label) ->
+                val on = filter == key || (key == "sent" && filter == "overdue")
+                Surface(
+                    onClick = { onFilter(key) },
+                    modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                    shape = RoundedCornerShape(JwTokens.chipRadius),
+                    color = if (on) palette.forest else androidx.compose.ui.graphics.Color.Transparent,
+                    contentColor = if (on) palette.onForestMuted else MaterialTheme.colorScheme.onSurfaceVariant,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
         }
     }
 }

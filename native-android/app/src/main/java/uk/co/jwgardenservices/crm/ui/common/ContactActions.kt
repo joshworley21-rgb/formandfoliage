@@ -31,6 +31,16 @@ private fun launch(context: Context, intent: Intent, missing: String) {
     }
 }
 
+/** Opens the phone's dialler on [phone]. */
+fun dialNumber(context: Context, phone: String) {
+    launch(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.trim()}")), "No phone app found")
+}
+
+/** Opens the maps app on [address], ready to navigate. */
+fun openNavigation(context: Context, address: String) {
+    launch(context, Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(address.trim())}")), "No maps app found")
+}
+
 /** Call, text/WhatsApp and navigate shortcuts. Buttons only appear for details that exist. */
 @Composable
 fun ContactButtons(

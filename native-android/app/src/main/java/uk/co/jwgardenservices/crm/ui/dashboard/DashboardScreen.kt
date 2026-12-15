@@ -21,6 +21,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Thunderstorm
+import androidx.compose.material.icons.outlined.AcUnit
+import androidx.compose.material.icons.outlined.Umbrella
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.WbCloudy
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
@@ -104,6 +110,7 @@ fun DashboardScreen(
     onOpenSchedule: () -> Unit,
     onOpenInvoices: () -> Unit,
     onOpenSecretary: () -> Unit = {},
+    onOpenBusiness: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val today by androidx.compose.runtime.produceState(LocalDate.now()) {
@@ -126,6 +133,11 @@ fun DashboardScreen(
     var tab by remember { mutableStateOf(HomeTab.Week) }
     var projected by remember { mutableStateOf(false) }
     var statDrag by remember { mutableStateOf(0f) }
+    val forecast by uk.co.jwgardenservices.crm.data.weather.RainForecast.days.collectAsStateWithLifecycle()
+    val weatherContext = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        uk.co.jwgardenservices.crm.data.weather.RainForecast.refresh(weatherContext)
+    }
 
     val clientNames = remember(state.clients) { state.clients.associate { it.id to it.name } }
     val weekVisits = state.visits.filter { visit ->
@@ -210,6 +222,7 @@ fun DashboardScreen(
                 else -> "Evening"
             }}, ${VoiceLines.OWNER_NAME}",
             subtitle = today.formatWeekday(),
+            subtitleTrailing = { TodayWeather(forecast[today]) },
             actions = {
                 HeaderIconAction(
                     icon = Icons.Outlined.NotificationsNone,
@@ -217,42 +230,6 @@ fun DashboardScreen(
                     onClick = onOpenInvoices,
                 )
 
-            },
-            footer = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { statDrag = 0f },
-                                onDragEnd = {
-                                    if (abs(statDrag) > 36f) projected = !projected
-                                    statDrag = 0f
-                                },
-                                onHorizontalDrag = { _, amount -> statDrag += amount },
-                            )
-                        },
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    HomeStat(
-                        label = "This week",
-                        value = moneyCompact(weekIncome),
-                        projectedValue = moneyCompact(weekProjected),
-                        projected = projected,
-                        detail = "${weekVisits.size} ${if (weekVisits.size == 1) "visit" else "visits"} · so far",
-                        hint = if (projected) "Done + booked, as on the Rota" else "Swipe for done + booked →",
-                        modifier = Modifier.weight(1f),
-                    )
-                    HomeStat(
-                        label = "This month",
-                        value = moneyCompact(monthIncome),
-                        projectedValue = moneyCompact(monthProjected),
-                        projected = projected,
-                        detail = "${monthVisits.size} ${if (monthVisits.size == 1) "visit" else "visits"} · so far",
-                        hint = if (projected) "Done + booked this month" else "Swipe for done + booked →",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
             },
         )
 
@@ -279,7 +256,15 @@ fun DashboardScreen(
 
         // The working day first: the next job, with call and navigate to hand.
         item {
-            TodayCard(jobs = todayJobs, clients = state.clients, onOpenSchedule = onOpenSchedule)
+            TodayCard(
+                jobs = state.jobs.onDay(today),
+                clients = state.clients,
+                visits = state.visits,
+                today = today,
+                onOpenSchedule = onOpenSchedule,
+                onOpenInvoices = onOpenInvoices,
+                onOpenBusiness = onOpenBusiness,
+            )
         }
         item {
             FieldReviewCard(state, today, onOpenSchedule, onOpenSecretary)
@@ -305,6 +290,44 @@ fun DashboardScreen(
 
         item {
             DueAgainCard(state = state, viewModel = viewModel)
+        }
+
+        // Week and month so far, swipe for done + booked (moved down from the header).
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { statDrag = 0f },
+                            onDragEnd = {
+                                if (abs(statDrag) > 36f) projected = !projected
+                                statDrag = 0f
+                            },
+                            onHorizontalDrag = { _, amount -> statDrag += amount },
+                        )
+                    },
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HomeStat(
+                    label = "This week",
+                    value = moneyCompact(weekIncome),
+                    projectedValue = moneyCompact(weekProjected),
+                    projected = projected,
+                    detail = "${weekVisits.size} ${if (weekVisits.size == 1) "visit" else "visits"} · so far",
+                    hint = if (projected) "Done + booked, as on the Rota" else "Swipe for done + booked →",
+                    modifier = Modifier.weight(1f),
+                )
+                HomeStat(
+                    label = "This month",
+                    value = moneyCompact(monthIncome),
+                    projectedValue = moneyCompact(monthProjected),
+                    projected = projected,
+                    detail = "${monthVisits.size} ${if (monthVisits.size == 1) "visit" else "visits"} · so far",
+                    hint = if (projected) "Done + booked this month" else "Swipe for done + booked →",
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
         if (state.error != null) {
@@ -1037,5 +1060,31 @@ private fun TaxPotBand(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** The little weather beside Home's date: an icon for the sky and the day's high. */
+@Composable
+private fun TodayWeather(day: uk.co.jwgardenservices.crm.domain.DayRain?) {
+    val sky = uk.co.jwgardenservices.crm.domain.skyFor(day?.weatherCode) ?: return
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val (icon, label) = when (sky) {
+        uk.co.jwgardenservices.crm.domain.Sky.Clear -> androidx.compose.material.icons.Icons.Outlined.WbSunny to "Sunny"
+        uk.co.jwgardenservices.crm.domain.Sky.PartCloud -> androidx.compose.material.icons.Icons.Outlined.WbCloudy to "Partly cloudy"
+        uk.co.jwgardenservices.crm.domain.Sky.Cloud -> androidx.compose.material.icons.Icons.Outlined.Cloud to "Cloudy"
+        uk.co.jwgardenservices.crm.domain.Sky.Fog -> androidx.compose.material.icons.Icons.Outlined.Cloud to "Foggy"
+        uk.co.jwgardenservices.crm.domain.Sky.Rain -> androidx.compose.material.icons.Icons.Outlined.Umbrella to "Rain"
+        uk.co.jwgardenservices.crm.domain.Sky.Snow -> androidx.compose.material.icons.Icons.Outlined.AcUnit to "Snow"
+        uk.co.jwgardenservices.crm.domain.Sky.Storm -> androidx.compose.material.icons.Icons.Outlined.Thunderstorm to "Thunderstorms"
+    }
+    Text(" · ", style = MaterialTheme.typography.bodySmall, color = muted)
+    Icon(
+        icon,
+        contentDescription = label,
+        tint = if (sky == uk.co.jwgardenservices.crm.domain.Sky.Clear) JwTheme.colors.peach else muted,
+        modifier = Modifier.size(15.dp),
+    )
+    day?.highC?.let {
+        Text(" ${it}°C", style = MaterialTheme.typography.bodySmall, color = muted)
     }
 }

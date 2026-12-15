@@ -48,6 +48,8 @@ data class JwPalette(
     val onBrass: Color,
     val positive: Color,
     val attention: Color,
+    /** Overdue money: the peach end of the Billing bar, the bell dot. */
+    val peach: Color,
     val info: Color,
     /** Pill tracks, quiet tiles and the selected row behind a list item. */
     val track: Color,
@@ -82,6 +84,7 @@ private val LightPalette = JwPalette(
     onBrass = OnOchre,
     positive = LightPositive,
     attention = LightAttention,
+    peach = Peach,
     info = LightInfo,
     track = LightTrack,
     trackStrong = LightTrackStrong,
@@ -112,6 +115,7 @@ private val DarkPalette = JwPalette(
     onBrass = OnOchre,
     positive = DarkPositive,
     attention = DarkAttention,
+    peach = Peach,
     info = DarkInfo,
     track = DarkTrack,
     trackStrong = DarkTrackStrong,

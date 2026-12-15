@@ -9,19 +9,27 @@ import androidx.compose.ui.unit.sp
 import uk.co.jwgardenservices.crm.R
 
 /**
- * The same pairing as the customer-facing web build: Bricolage Grotesque for
- * the few display lines that carry the brand, IBM Plex Sans for everything
- * read at arm's length, with tabular figures for columns.
+ * One modern geometric sans, Plus Jakarta Sans, for everything: bold and
+ * tightly spaced for screen titles and big figures, regular for text read at
+ * arm's length, with tabular figures so columns of money and times line up.
+ * IBM Plex Mono is kept for the odd code-like value.
  */
-private val DisplayFamily = FontFamily(
-    Font(R.font.bricolage_grotesque_600, FontWeight.SemiBold),
-    Font(R.font.bricolage_grotesque_700, FontWeight.Bold),
+internal val DisplayFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans_600, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_700, FontWeight.Bold),
+    Font(R.font.plus_jakarta_sans_800, FontWeight.ExtraBold),
+)
+
+internal val MonoFamily = FontFamily(
+    Font(R.font.ibm_plex_mono_500, FontWeight.Medium),
 )
 
 private val BodyFamily = FontFamily(
-    Font(R.font.ibm_plex_sans_400, FontWeight.Normal),
-    Font(R.font.ibm_plex_sans_500, FontWeight.Medium),
-    Font(R.font.ibm_plex_sans_600, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_400, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans_500, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans_600, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_700, FontWeight.Bold),
+    Font(R.font.plus_jakarta_sans_800, FontWeight.ExtraBold),
 )
 
 val JwTypography = Typography(
@@ -30,9 +38,9 @@ val JwTypography = Typography(
         fontFeatureSettings = "tnum",
         fontFamily = DisplayFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 32.sp,
-        lineHeight = 36.sp,
-        letterSpacing = (-0.7).sp,
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
+        letterSpacing = (-1.0).sp,
     ),
     headlineMedium = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
@@ -40,17 +48,17 @@ val JwTypography = Typography(
         fontFamily = DisplayFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 26.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.4).sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.6).sp,
     ),
     headlineSmall = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
         fontFeatureSettings = "tnum",
         fontFamily = DisplayFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 21.sp,
         lineHeight = 27.sp,
-        letterSpacing = (-0.2).sp,
+        letterSpacing = (-0.3).sp,
     ),
     titleLarge = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
@@ -117,14 +125,12 @@ val JwTypography = Typography(
         fontSize = 12.sp,
         lineHeight = 16.sp,
     ),
-    // Uppercase eyebrow labels and figures: THIS WEEK, WEEK TOTALS, OWED TO YOU.
+    // Uppercase eyebrow labels and times: NEXT VISIT, OUTSTANDING, 08:30.
     labelSmall = TextStyle(
         // Figures line up in columns and do not shift as they change: totals, hours, times.
         fontFeatureSettings = "tnum",
-        // The body font, not a typewriter-style mono: tabular figures keep
-        // columns lined up without the monospaced look on every label.
         fontFamily = BodyFamily,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 11.sp,
         lineHeight = 14.sp,
         letterSpacing = 0.6.sp,
