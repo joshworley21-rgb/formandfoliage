@@ -13,6 +13,8 @@ import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ThinkingConfig
 import java.io.File
 import java.io.FileOutputStream
@@ -157,9 +159,13 @@ object LocalLlm {
         maxTokens: Int = 80,
         temperature: Double = 0.4,
         smart: Boolean = false,
-    ): String? = generate(context, { system }, question, maxTokens, temperature, smart)
+        only: LlmModel? = null,
+    ): String? = generate(context, { system }, question, maxTokens, temperature, smart, only)
 
-    /** [systemFor] runs once the model is chosen, so slower models can be given a shorter prompt. */
+    /**
+     * [systemFor] runs once the model is chosen, so slower models can be given a shorter prompt.
+     * [only] loads that one model and no stand-in, for the phone check's speed test.
+     */
     suspend fun generate(
         context: Context,
         systemFor: (LlmModel) -> String,
@@ -167,13 +173,14 @@ object LocalLlm {
         maxTokens: Int = 80,
         temperature: Double = 0.4,
         smart: Boolean = false,
+        only: LlmModel? = null,
     ): String? = withContext(Dispatchers.Default) {
         val app = context.applicationContext
         // A new question cancels the pending idle close; otherwise the timer
         // could shut the engine down mid-generation.
         idleJob?.cancel()
         idleJob = null
-        val ready = load(app, smart) ?: return@withContext null
+        val ready = load(app, smart, only) ?: return@withContext null
         lastUsed = ready.model
 
         val answer: String? = runCatching {
@@ -295,6 +302,12 @@ object LocalLlm {
     private fun logBenchmark(app: Context, model: LlmModel, conversation: Conversation) {
         runCatching {
             val info = conversation.getBenchmarkInfo()
+            lastTiming = Timing(
+                firstWordSeconds = info.timeToFirstTokenInSecond.toDouble(),
+                readTokensPerSecond = info.lastPrefillTokensPerSecond.toDouble(),
+                writeTokensPerSecond = info.lastDecodeTokensPerSecond.toDouble(),
+                writtenTokens = info.lastDecodeTokenCount.toLong(),
+            )
             CrashLog.note(
                 app,
                 TAG,
@@ -304,8 +317,23 @@ object LocalLlm {
                     "decode ${info.lastDecodeTokenCount} tokens at " +
                     "${"%.1f".format(info.lastDecodeTokensPerSecond)} tok/s",
             )
-        }.onFailure { CrashLog.note(app, TAG, "${model.id}: timing unavailable (${it.message})") }
+        }.onFailure {
+            lastTiming = null
+            CrashLog.note(app, TAG, "${model.id}: timing unavailable (${it.message})")
+        }
     }
+
+    /** The runtime's timings for the last reply, for the phone check's speed test. */
+    data class Timing(
+        val firstWordSeconds: Double,
+        val readTokensPerSecond: Double,
+        val writeTokensPerSecond: Double,
+        val writtenTokens: Long,
+    )
+
+    @Volatile
+    var lastTiming: Timing? = null
+        private set
 
     /** The runtime only collects timings when asked to, before an engine is created. */
     @OptIn(ExperimentalApi::class)
@@ -319,19 +347,23 @@ object LocalLlm {
         CrashLog.note(app, TAG, "${model.id}: $what after ${"%.1f".format(seconds)} s")
     }
 
-    private fun load(app: Context, smart: Boolean = false): Loaded? = synchronized(loadLock) {
-        val wanted = if (smart) LlmModel.Large else LlmModel.Small
+    private fun load(app: Context, smart: Boolean = false, only: LlmModel? = null): Loaded? = synchronized(loadLock) {
+        val installed = LlmModel.entries.filter { isInstalled(app, it) }.toSet()
+        val wanted = when {
+            only != null -> only
+            smart -> LlmModel.cleverest(installed)
+            else -> LlmModel.Small
+        }
         loaded?.let { current ->
-            if (current.smart == smart) return@synchronized current
+            val reuse = if (only != null) current.model == only else current.smart == smart
+            if (reuse) return@synchronized current
             // The other job needs the other model: only one is ever held.
             runCatching { current.engine.close() }
             loaded = null
         }
-        val options = LlmModel.candidates(
-            wanted,
-            LlmModel.entries.filter { isInstalled(app, it) }.toSet(),
-            availableMb(app),
-        )
+        val free = availableMb(app)
+        val options = LlmModel.candidates(wanted, installed, free)
+            .let { all -> if (only != null) all.filter { it == only } else all }
         if (options.isEmpty()) {
             CrashLog.note(app, TAG, "no installed local model fits the free memory")
             return@synchronized null
@@ -340,16 +372,19 @@ object LocalLlm {
             // The clever model's file is built for a phone's graphics chip, where it runs
             // several times faster than on the processor. Try that first, once a device has
             // not crashed on it, and fall back to the processor.
-            val tryGpu = model == LlmModel.Large && GpuGuard.allowed(app, model)
             var engine: Engine? = null
-            if (tryGpu) {
-                GpuGuard.starting(app, model)
-                engine = open(app, model, Backend.GPU(), "GPU")
-                GpuGuard.finished(app, model, worked = engine != null)
+            if (model.prefersGpu) {
+                engine = openWithMtp(app, model, gpu = true)
                 if (engine != null) lastBackend = "graphics chip"
             }
             if (engine == null) {
-                engine = open(app, model, Backend.CPU(), "CPU")
+                if (free < model.cpuMinFreeMb) {
+                    // Gemma 4 E2B on the processor peaks near 1.7 GB; rather than risk the
+                    // app being killed, let the next model answer.
+                    CrashLog.note(app, TAG, "${model.id}: too little memory for the processor ($free MB)")
+                    continue
+                }
+                engine = openWithMtp(app, model, gpu = false)
                 if (engine != null) lastBackend = "processor"
             }
             if (engine != null) return@synchronized Loaded(engine, model, smart).also { loaded = it }
@@ -357,7 +392,41 @@ object LocalLlm {
         null
     }
 
-    private fun open(app: Context, model: LlmModel, backend: Backend, label: String): Engine? = runCatching {
+    /**
+     * Opens [model] with multi-token prediction when it has a drafter, and without
+     * it if that fails. Adaptive mode only guesses ahead while that is measured to
+     * be faster, so it never makes a reply slower. A crash while opening with it
+     * is remembered, as with the graphics chip, and it is not tried again.
+     */
+    private fun openWithMtp(app: Context, model: LlmModel, gpu: Boolean): Engine? {
+        val backend = { if (gpu) Backend.GPU() else Backend.CPU() }
+        val label = if (gpu) "GPU" else "CPU"
+        // Each way of opening has its own crash guard, so a crash with MTP on the
+        // graphics chip does not also rule out the graphics chip without it.
+        val mtpGuard = "mtp-$label"
+        if (model.multiTokenPrediction && GpuGuard.allowed(app, model, mtpGuard)) {
+            GpuGuard.starting(app, model, mtpGuard)
+            val engine = open(app, model, backend(), "$label with MTP", mtp = true)
+            GpuGuard.finished(app, model, worked = engine != null, what = mtpGuard)
+            if (engine != null) {
+                lastMtp = true
+                return engine
+            }
+        }
+        lastMtp = false
+        if (!gpu) return open(app, model, backend(), label, mtp = false)
+        if (!GpuGuard.allowed(app, model)) return null
+        GpuGuard.starting(app, model)
+        return open(app, model, backend(), label, mtp = false)
+            .also { GpuGuard.finished(app, model, worked = it != null) }
+    }
+
+    /** Whether the last model loaded with multi-token prediction, for the phone check. */
+    @Volatile
+    var lastMtp: Boolean = false
+        private set
+
+    private fun open(app: Context, model: LlmModel, backend: Backend, label: String, mtp: Boolean = false): Engine? = runCatching {
         enableTimings()
         val started = System.currentTimeMillis()
         Engine(
@@ -365,6 +434,11 @@ object LocalLlm {
                 modelPath = file(app, model).absolutePath,
                 backend = backend,
                 cacheDir = app.cacheDir.path,
+                speculativeDecodingConfig = if (mtp) {
+                    SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ADAPTIVE)
+                } else {
+                    null
+                },
             ),
         ).also {
             it.initialize()
@@ -387,16 +461,18 @@ object LocalLlm {
      */
     private object GpuGuard {
         private const val PREFS = "llm-gpu"
-        private fun key(model: LlmModel) = "state-${model.id}"
+        private fun key(model: LlmModel, what: String) =
+            if (what == GPU) "state-${model.id}" else "state-${model.id}-$what"
+        private const val GPU = "gpu"
 
-        fun allowed(app: Context, model: LlmModel): Boolean {
-            val k = key(model)
+        fun allowed(app: Context, model: LlmModel, what: String = GPU): Boolean {
+            val k = key(model, what)
             val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             return when (prefs.getString(k, "untested")) {
                 "trying" -> {
                     // The last attempt never finished: it took the app down.
                     prefs.edit().putString(k, "bad").commit()
-                    CrashLog.note(app, TAG, "graphics chip crashed the app last time; using the processor")
+                    CrashLog.note(app, TAG, "${model.id} $what crashed the app last time; not trying it again")
                     false
                 }
                 "bad" -> false
@@ -404,13 +480,13 @@ object LocalLlm {
             }
         }
 
-        fun starting(app: Context, model: LlmModel) {
-            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(key(model), "trying").commit()
+        fun starting(app: Context, model: LlmModel, what: String = GPU) {
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(key(model, what), "trying").commit()
         }
 
-        fun finished(app: Context, model: LlmModel, worked: Boolean) {
+        fun finished(app: Context, model: LlmModel, worked: Boolean, what: String = GPU) {
             app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(key(model), if (worked) "ok" else "bad").commit()
+                .putString(key(model, what), if (worked) "ok" else "bad").commit()
         }
     }
 
