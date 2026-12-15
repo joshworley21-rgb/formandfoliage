@@ -33,15 +33,22 @@ private fun PageTabs(options: List<String>, selected: Int, onSelect: (Int) -> Un
     )
 }
 
-/** Billing: the work done (Visits) and the money asked for (Invoices), one tab apart. */
+/**
+ * Billing: the money asked for (Invoices), the work waiting to be billed
+ * (Ready to bill) and the work done (Visits), side by side.
+ */
 @Composable
 fun BillingPages(viewModel: CrmViewModel, startOnVisits: Boolean = false) {
-    var tab by rememberSaveable { mutableIntStateOf(if (startOnVisits) 1 else 0) }
+    var tab by rememberSaveable { mutableIntStateOf(if (startOnVisits) 2 else 0) }
     // An invoice to check and send always shows the Invoices page.
     val pendingSend by PendingNavigation.sendInvoice.collectAsStateWithLifecycle()
     LaunchedEffect(pendingSend) { if (pendingSend != null) tab = 0 }
-    val strip: @Composable () -> Unit = { PageTabs(listOf("Invoices", "Visits"), tab) { tab = it } }
-    if (tab == 0) InvoicesScreen(viewModel, tabs = strip) else VisitsScreen(viewModel, tabs = strip)
+    val strip: @Composable () -> Unit = { PageTabs(listOf("Invoices", "Ready to bill", "Visits"), tab) { tab = it } }
+    when (tab) {
+        0 -> InvoicesScreen(viewModel, tabs = strip)
+        1 -> InvoicesScreen(viewModel, tabs = strip, readyOnly = true)
+        else -> VisitsScreen(viewModel, tabs = strip)
+    }
 }
 
 /** Work in: new enquiries and the quotes that follow them. */

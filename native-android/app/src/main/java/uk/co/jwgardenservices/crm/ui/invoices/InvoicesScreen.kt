@@ -99,7 +99,12 @@ import uk.co.jwgardenservices.crm.ui.common.SectionLabel
 import uk.co.jwgardenservices.crm.ui.common.StatusTile
 
 @Composable
-fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = null) {
+fun InvoicesScreen(
+    viewModel: CrmViewModel,
+    tabs: (@Composable () -> Unit)? = null,
+    /** The Billing tab "Ready to bill": only the logged visits waiting for an invoice. */
+    readyOnly: Boolean = false,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -476,6 +481,58 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
             item { ErrorState(state.error!!, viewModel::refresh) }
         }
 
+        if (readyOnly) {
+            if (state.visits.none { !it.billed && it.invoiceId == null && !it.missed }) {
+                item {
+                    EmptyState(
+                        icon = Icons.Outlined.CheckCircle,
+                        title = "Nothing waiting to bill",
+                        body = "Visits you log show up here until they are on an invoice.",
+                    )
+                }
+            }
+        item {
+            ReadyToBillCard(
+                clients = state.clients,
+                visits = state.visits,
+                clientNames = clientNames,
+                busy = state.saving,
+                vatRate = state.settings?.takeIf { it.vatRegistered }?.vatRate ?: 0.0,
+                settings = state.settings,
+                onCreate = { client, visitIds ->
+                    scope.launch {
+                        try {
+                            val result = viewModel.createInvoice(
+                                NewInvoiceInput(clientId = client.id, visitIds = visitIds),
+                            )
+                            toast("Invoice ${result.number} created for ${client.name}")
+                        } catch (error: Exception) {
+                            toast(error.friendly("Could not create the invoice"))
+                        }
+                    }
+                },
+                onCreateAll = { everyone ->
+                    scope.launch {
+                        val failed = mutableListOf<String>()
+                        everyone.forEach { (client, visitIds) ->
+                            try {
+                                viewModel.createInvoice(NewInvoiceInput(clientId = client.id, visitIds = visitIds))
+                            } catch (error: Exception) {
+                                failed += client.name
+                            }
+                        }
+                        val made = everyone.size - failed.size
+                        toast(
+                            "$made ${if (made == 1) "draft" else "drafts"} ready" +
+                                if (failed.isEmpty()) "" else ". Couldn't draft ${failed.joinToString()}: use Bill all.",
+                        )
+                    }
+                },
+            )
+        }
+            return@LazyColumn
+        }
+
         item {
             OwedBand(
                 owed = owed,
@@ -517,7 +574,7 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
                 EmptyState(
                     icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                     title = "No invoices yet",
-                    body = "Log some visits, then bill them from Unbilled visits below.",
+                    body = "Log some visits, then bill them from the Ready to bill tab.",
                 )
             }
         item {
@@ -539,45 +596,6 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
             }
         }
 
-        item {
-            ReadyToBillCard(
-                clients = state.clients,
-                visits = state.visits,
-                clientNames = clientNames,
-                busy = state.saving,
-                vatRate = state.settings?.takeIf { it.vatRegistered }?.vatRate ?: 0.0,
-                settings = state.settings,
-                onCreate = { client, visitIds ->
-                    scope.launch {
-                        try {
-                            val result = viewModel.createInvoice(
-                                NewInvoiceInput(clientId = client.id, visitIds = visitIds),
-                            )
-                            toast("Invoice ${result.number} created for ${client.name}")
-                        } catch (error: Exception) {
-                            toast(error.friendly("Could not create the invoice"))
-                        }
-                    }
-                },
-                onCreateAll = { everyone ->
-                    scope.launch {
-                        val failed = mutableListOf<String>()
-                        everyone.forEach { (client, visitIds) ->
-                            try {
-                                viewModel.createInvoice(NewInvoiceInput(clientId = client.id, visitIds = visitIds))
-                            } catch (error: Exception) {
-                                failed += client.name
-                            }
-                        }
-                        val made = everyone.size - failed.size
-                        toast(
-                            "$made ${if (made == 1) "draft" else "drafts"} ready" +
-                                if (failed.isEmpty()) "" else ". Couldn't draft ${failed.joinToString()}: use Bill all.",
-                        )
-                    }
-                },
-            )
-        }
             return@LazyColumn
         }
 
@@ -638,45 +656,6 @@ fun InvoicesScreen(viewModel: CrmViewModel, tabs: (@Composable () -> Unit)? = nu
             }
         }
 
-        item {
-            ReadyToBillCard(
-                clients = state.clients,
-                visits = state.visits,
-                clientNames = clientNames,
-                busy = state.saving,
-                vatRate = state.settings?.takeIf { it.vatRegistered }?.vatRate ?: 0.0,
-                settings = state.settings,
-                onCreate = { client, visitIds ->
-                    scope.launch {
-                        try {
-                            val result = viewModel.createInvoice(
-                                NewInvoiceInput(clientId = client.id, visitIds = visitIds),
-                            )
-                            toast("Invoice ${result.number} created for ${client.name}")
-                        } catch (error: Exception) {
-                            toast(error.friendly("Could not create the invoice"))
-                        }
-                    }
-                },
-                onCreateAll = { everyone ->
-                    scope.launch {
-                        val failed = mutableListOf<String>()
-                        everyone.forEach { (client, visitIds) ->
-                            try {
-                                viewModel.createInvoice(NewInvoiceInput(clientId = client.id, visitIds = visitIds))
-                            } catch (error: Exception) {
-                                failed += client.name
-                            }
-                        }
-                        val made = everyone.size - failed.size
-                        toast(
-                            "$made ${if (made == 1) "draft" else "drafts"} ready" +
-                                if (failed.isEmpty()) "" else ". Couldn't draft ${failed.joinToString()}: use Bill all.",
-                        )
-                    }
-                },
-            )
-        }
         }
     }
 
