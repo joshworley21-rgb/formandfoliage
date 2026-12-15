@@ -60,4 +60,43 @@ class LlmModelTest {
         assertEquals(347_251_840L, LlmModel.Small.bytes)
         assertEquals(737_427_456L, LlmModel.Large.bytes)
     }
+
+    private val all = setOf(LlmModel.Small, LlmModel.Large, LlmModel.Best)
+
+    @Test
+    fun `chat tries Gemma first, then LFM2_5, then the small model`() {
+        assertEquals(LlmModel.Best, LlmModel.cleverest(all))
+        assertEquals(LlmModel.Large, LlmModel.cleverest(setOf(LlmModel.Small, LlmModel.Large)))
+        assertEquals(
+            listOf(LlmModel.Best, LlmModel.Large, LlmModel.Small),
+            LlmModel.candidates(LlmModel.Best, all, availableMb = 4_000),
+        )
+    }
+
+    @Test
+    fun `calls keep the small model first and Gemma last`() {
+        assertEquals(
+            listOf(LlmModel.Small, LlmModel.Large, LlmModel.Best),
+            LlmModel.candidates(LlmModel.Small, all, availableMb = 4_000),
+        )
+    }
+
+    @Test
+    fun `Gemma is skipped when memory is short and LFM2_5 answers`() {
+        assertEquals(
+            listOf(LlmModel.Large, LlmModel.Small),
+            LlmModel.candidates(LlmModel.Best, all, availableMb = LlmModel.Best.minFreeMb - 1),
+        )
+    }
+
+    @Test
+    fun `Gemma runs on the graphics chip and needs more memory on the processor`() {
+        assertTrue(LlmModel.Best.prefersGpu)
+        assertTrue(LlmModel.Large.prefersGpu)
+        assertEquals(false, LlmModel.Small.prefersGpu)
+        assertTrue(LlmModel.Best.cpuMinFreeMb > LlmModel.Best.minFreeMb)
+        assertEquals(LlmModel.Large.minFreeMb, LlmModel.Large.cpuMinFreeMb)
+        assertEquals(2_588_147_712L, LlmModel.Best.bytes)
+        assertEquals(LlmModel.Best, LlmModel.fromId("gemma4-e2b"))
+    }
 }

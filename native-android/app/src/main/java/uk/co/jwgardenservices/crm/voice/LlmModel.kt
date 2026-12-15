@@ -1,13 +1,14 @@
 package uk.co.jwgardenservices.crm.voice
 
 /**
- * The two on-device models the assistant thinks with, both LiteRT-LM files from
- * the litert-community repositories on Hugging Face, downloaded directly.
+ * The on-device models the assistant thinks with, all LiteRT-LM files from the
+ * litert-community repositories on Hugging Face, downloaded directly.
  *
  * Each has one job. [Small] answers quickly, so it labels sentences and gives
- * short replies on a phone call, where a wait is felt. [Large] is the clever
- * one, used for typed chat, where a slower reply is fine and no listening model
- * is competing for memory.
+ * short replies on a phone call, where a wait is felt. [Large] and [Best] are
+ * the clever ones, used for typed chat, where a slower reply is fine and no
+ * listening model is competing for memory. [Best] (Gemma 4 E2B) is optional:
+ * when it is installed and fits, chat uses it; otherwise [Large] answers.
  */
 enum class LlmModel(
     val id: String,
@@ -17,6 +18,13 @@ enum class LlmModel(
     val bytes: Long,
     /** Memory the system must report as available before this model is loaded. */
     val minFreeMb: Long,
+    /**
+     * Free memory needed to run on the processor instead. Gemma 4 E2B needs far more
+     * there (about 3.3 GB peak) than on the graphics chip (about 0.7 GB).
+     */
+    val cpuMinFreeMb: Long = minFreeMb,
+    /** Built for a phone's graphics chip: try that first, then the processor. */
+    val prefersGpu: Boolean = false,
     /** Models that reason by default bury the answer in a long preamble unless told not to. */
     val reasonsByDefault: Boolean,
     /** Slower models take a short prompt: time to the first word is mostly prefill. */
@@ -51,7 +59,23 @@ enum class LlmModel(
         minFreeMb = 1_300L,
         reasonsByDefault = false,
         leanPrompts = true,
+        prefersGpu = true,
         retiredFiles = listOf("qwen3-1.7b-wi4b32.litertlm", "lfm2.5-1.2b-instruct-int4-gpu.litertlm"),
+    ),
+    Best(
+        id = "gemma4-e2b",
+        label = "Gemma 4 E2B (cleverest, for chat)",
+        fileName = "gemma-4-E2B-it.litertlm",
+        // Google's own LiteRT-LM build, for the graphics chip and the processor.
+        url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/" +
+            "gemma-4-E2B-it.litertlm",
+        bytes = 2_588_147_712L,
+        minFreeMb = 1_800L,
+        cpuMinFreeMb = 3_600L,
+        // Gemma 4 can think before answering; chat wants the answer straight away.
+        reasonsByDefault = true,
+        leanPrompts = false,
+        prefersGpu = true,
     ),
     ;
 
@@ -62,13 +86,26 @@ enum class LlmModel(
             else -> entries.firstOrNull { it.id == id } ?: Small
         }
 
+        /** The clever models, cleverest first. */
+        val clever: List<LlmModel> = listOf(Best, Large)
+
         /**
          * The models to try, best first: the one wanted when it is installed and
-         * memory allows, then the small one, then any other, as safety nets.
+         * memory allows, then (for chat) the next cleverest, then the small one,
+         * then any other, as safety nets.
          */
-        fun candidates(wanted: LlmModel, installed: Set<LlmModel>, availableMb: Long): List<LlmModel> =
-            (listOf(wanted, Small) + entries)
+        fun candidates(wanted: LlmModel, installed: Set<LlmModel>, availableMb: Long): List<LlmModel> {
+            val order = if (wanted == Small) {
+                listOf(Small) + clever.reversed()
+            } else {
+                listOf(wanted) + clever.dropWhile { it != wanted } + Small
+            }
+            return (order + entries)
                 .distinct()
                 .filter { it in installed && availableMb >= it.minFreeMb }
+        }
+
+        /** Chat's first choice: the cleverest model that is installed. */
+        fun cleverest(installed: Set<LlmModel>): LlmModel = clever.firstOrNull { it in installed } ?: Large
     }
 }

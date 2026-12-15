@@ -19,7 +19,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Writes web answers with a large free model on OpenRouter, from what the phone
  * already found: the question and text from public pages. Nothing about the
- * business (clients, money, diary) is ever sent. The owner's key stays on the
+ * business (clients, money, diary) is ever sent, and [CloudRedactor] takes any
+ * client's name, phone number, email or street address out of the question. The owner's key stays on the
  * phone and goes only to OpenRouter.
  */
 object OpenRouterWeb {
@@ -74,10 +75,15 @@ object OpenRouterWeb {
                 return@withContext null
             }
             val started = System.currentTimeMillis()
+            // Free providers may keep or train on prompts: customers' names, numbers and
+            // addresses never leave the phone.
+            val names = CloudRedactor.clientNames()
+            val safeSystem = CloudRedactor.redact(system, names)
+            val safeQuestion = CloudRedactor.redact(question, names)
             val request = Request.Builder()
                 .url(URL)
                 .header("Authorization", "Bearer ${key.trim()}")
-                .post(body(system, question, maxTokens).toRequestBody("application/json".toMediaType()))
+                .post(body(safeSystem, safeQuestion, maxTokens).toRequestBody("application/json".toMediaType()))
                 .build()
             runCatching {
                 client(timeoutSeconds).newCall(request).execute().use { response ->

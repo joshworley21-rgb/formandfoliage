@@ -220,7 +220,7 @@ fun PhoneCheckCard() {
                 // the phone: listening and second-look models put away first.
                 runCatching { SpeechEngine.get(context).releaseIdle() }
                 lines += "Free memory before the chat models: ${freeMemoryMb(context)} MB"
-                for (model in listOf(LlmModel.Small, LlmModel.Large)) {
+                for (model in LlmModel.entries) {
                     if (!LocalLlm.isInstalled(context, model)) {
                         lines += "${model.label}: not downloaded"
                         continue
@@ -234,7 +234,8 @@ fun PhoneCheckCard() {
                             "Are you working?",
                             maxTokens = 8,
                             temperature = 0.0,
-                            smart = model == LlmModel.Large,
+                            smart = model != LlmModel.Small,
+                            only = model,
                         )
                     }.getOrNull()
                     val seconds = (SystemClock.elapsedRealtime() - started) / 1000.0
@@ -245,7 +246,7 @@ fun PhoneCheckCard() {
                             "${model.label}: could not load, ${used.label} answered instead (${"%.1f".format(seconds)} s)"
                         else -> "${model.label}: works on the ${LocalLlm.lastBackend}, answered in ${"%.1f".format(seconds)} s (including loading)"
                     }
-                    if (model == LlmModel.Large && !answer.isNullOrBlank() && used == model) {
+                    if (model != LlmModel.Small && !answer.isNullOrBlank() && used == model) {
                         // A second question with the model already loaded: the speed chat
                         // feels on a follow-up, and a sum to catch garbled output.
                         val againStarted = SystemClock.elapsedRealtime()
@@ -257,6 +258,7 @@ fun PhoneCheckCard() {
                                 maxTokens = 12,
                                 temperature = 0.0,
                                 smart = true,
+                                only = model,
                             )
                         }.getOrNull().orEmpty()
                         val againSeconds = (SystemClock.elapsedRealtime() - againStarted) / 1000.0
@@ -265,6 +267,31 @@ fun PhoneCheckCard() {
                             sum.contains("391") ->
                                 "${model.label} second answer: correct, in ${"%.1f".format(againSeconds)} s (already loaded)"
                             else -> "${model.label} second answer: WRONG (\"${sum.take(40)}\"), in ${"%.1f".format(againSeconds)} s"
+                        }
+                        // Speed test: a real chat-sized job, timed by the runtime itself.
+                        step = "Speed test: ${model.label}…"
+                        val draftStarted = SystemClock.elapsedRealtime()
+                        val draft = runCatching {
+                            LocalLlm.generate(
+                                context,
+                                SPEED_TEST_SYSTEM,
+                                SPEED_TEST_QUESTION,
+                                maxTokens = 120,
+                                temperature = 0.0,
+                                smart = true,
+                                only = model,
+                            )
+                        }.getOrNull().orEmpty()
+                        val draftSeconds = (SystemClock.elapsedRealtime() - draftStarted) / 1000.0
+                        val timing = LocalLlm.lastTiming
+                        lines += when {
+                            draft.isBlank() -> "${model.label} speed test: FAILED"
+                            timing == null ->
+                                "${model.label} speed test: drafted a reply in ${"%.1f".format(draftSeconds)} s"
+                            else -> "${model.label} speed test: drafted a reply in ${"%.1f".format(draftSeconds)} s — " +
+                                "first word ${"%.1f".format(timing.firstWordSeconds)} s, " +
+                                "reads ${"%.0f".format(timing.readTokensPerSecond)} tokens/s, " +
+                                "writes ${"%.1f".format(timing.writeTokensPerSecond)} tokens/s"
                         }
                     }
                 }
@@ -332,3 +359,10 @@ fun PhoneCheckCard() {
         }
     }
 }
+
+/** The speed test's job: the kind of thing typed chat is asked, the same for every model. */
+private const val SPEED_TEST_SYSTEM =
+    "You are the office assistant for a UK gardening business. Write in plain British English."
+private const val SPEED_TEST_QUESTION =
+    "A customer asks to move Thursday's hedge trim to Friday morning because of rain. " +
+        "Write a short, friendly text message agreeing and confirming the new time."

@@ -157,9 +157,13 @@ object LocalLlm {
         maxTokens: Int = 80,
         temperature: Double = 0.4,
         smart: Boolean = false,
-    ): String? = generate(context, { system }, question, maxTokens, temperature, smart)
+        only: LlmModel? = null,
+    ): String? = generate(context, { system }, question, maxTokens, temperature, smart, only)
 
-    /** [systemFor] runs once the model is chosen, so slower models can be given a shorter prompt. */
+    /**
+     * [systemFor] runs once the model is chosen, so slower models can be given a shorter prompt.
+     * [only] loads that one model and no stand-in, for the phone check's speed test.
+     */
     suspend fun generate(
         context: Context,
         systemFor: (LlmModel) -> String,
@@ -167,13 +171,14 @@ object LocalLlm {
         maxTokens: Int = 80,
         temperature: Double = 0.4,
         smart: Boolean = false,
+        only: LlmModel? = null,
     ): String? = withContext(Dispatchers.Default) {
         val app = context.applicationContext
         // A new question cancels the pending idle close; otherwise the timer
         // could shut the engine down mid-generation.
         idleJob?.cancel()
         idleJob = null
-        val ready = load(app, smart) ?: return@withContext null
+        val ready = load(app, smart, only) ?: return@withContext null
         lastUsed = ready.model
 
         val answer: String? = runCatching {
@@ -295,6 +300,12 @@ object LocalLlm {
     private fun logBenchmark(app: Context, model: LlmModel, conversation: Conversation) {
         runCatching {
             val info = conversation.getBenchmarkInfo()
+            lastTiming = Timing(
+                firstWordSeconds = info.timeToFirstTokenInSecond.toDouble(),
+                readTokensPerSecond = info.lastPrefillTokensPerSecond.toDouble(),
+                writeTokensPerSecond = info.lastDecodeTokensPerSecond.toDouble(),
+                writtenTokens = info.lastDecodeTokenCount.toLong(),
+            )
             CrashLog.note(
                 app,
                 TAG,
@@ -304,8 +315,23 @@ object LocalLlm {
                     "decode ${info.lastDecodeTokenCount} tokens at " +
                     "${"%.1f".format(info.lastDecodeTokensPerSecond)} tok/s",
             )
-        }.onFailure { CrashLog.note(app, TAG, "${model.id}: timing unavailable (${it.message})") }
+        }.onFailure {
+            lastTiming = null
+            CrashLog.note(app, TAG, "${model.id}: timing unavailable (${it.message})")
+        }
     }
+
+    /** The runtime's timings for the last reply, for the phone check's speed test. */
+    data class Timing(
+        val firstWordSeconds: Double,
+        val readTokensPerSecond: Double,
+        val writeTokensPerSecond: Double,
+        val writtenTokens: Long,
+    )
+
+    @Volatile
+    var lastTiming: Timing? = null
+        private set
 
     /** The runtime only collects timings when asked to, before an engine is created. */
     @OptIn(ExperimentalApi::class)
@@ -319,19 +345,23 @@ object LocalLlm {
         CrashLog.note(app, TAG, "${model.id}: $what after ${"%.1f".format(seconds)} s")
     }
 
-    private fun load(app: Context, smart: Boolean = false): Loaded? = synchronized(loadLock) {
-        val wanted = if (smart) LlmModel.Large else LlmModel.Small
+    private fun load(app: Context, smart: Boolean = false, only: LlmModel? = null): Loaded? = synchronized(loadLock) {
+        val installed = LlmModel.entries.filter { isInstalled(app, it) }.toSet()
+        val wanted = when {
+            only != null -> only
+            smart -> LlmModel.cleverest(installed)
+            else -> LlmModel.Small
+        }
         loaded?.let { current ->
-            if (current.smart == smart) return@synchronized current
+            val reuse = if (only != null) current.model == only else current.smart == smart
+            if (reuse) return@synchronized current
             // The other job needs the other model: only one is ever held.
             runCatching { current.engine.close() }
             loaded = null
         }
-        val options = LlmModel.candidates(
-            wanted,
-            LlmModel.entries.filter { isInstalled(app, it) }.toSet(),
-            availableMb(app),
-        )
+        val free = availableMb(app)
+        val options = LlmModel.candidates(wanted, installed, free)
+            .let { all -> if (only != null) all.filter { it == only } else all }
         if (options.isEmpty()) {
             CrashLog.note(app, TAG, "no installed local model fits the free memory")
             return@synchronized null
@@ -340,7 +370,7 @@ object LocalLlm {
             // The clever model's file is built for a phone's graphics chip, where it runs
             // several times faster than on the processor. Try that first, once a device has
             // not crashed on it, and fall back to the processor.
-            val tryGpu = model == LlmModel.Large && GpuGuard.allowed(app, model)
+            val tryGpu = model.prefersGpu && GpuGuard.allowed(app, model)
             var engine: Engine? = null
             if (tryGpu) {
                 GpuGuard.starting(app, model)
@@ -349,6 +379,12 @@ object LocalLlm {
                 if (engine != null) lastBackend = "graphics chip"
             }
             if (engine == null) {
+                if (free < model.cpuMinFreeMb) {
+                    // Gemma 4 E2B on the processor needs ~3.3 GB; rather than risk the
+                    // app being killed, let the next model answer.
+                    CrashLog.note(app, TAG, "${model.id}: too little memory for the processor ($free MB)")
+                    continue
+                }
                 engine = open(app, model, Backend.CPU(), "CPU")
                 if (engine != null) lastBackend = "processor"
             }

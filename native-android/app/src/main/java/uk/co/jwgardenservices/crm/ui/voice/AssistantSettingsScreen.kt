@@ -1901,6 +1901,14 @@ private fun LocalModelsCard() {
                     "money and clients to answer. Never used on a call. " +
                     "Needs about 1.3 GB of free memory; without it the fast model answers.",
             )
+            LocalModelRow(
+                model = LlmModel.Best,
+                blurb = "Cleverest. Google's Gemma 4 E2B: better reasoning, drafting and following " +
+                    "instructions than LFM2.5. When installed, typed chat uses it first. " +
+                    "A 2.6 GB download, best on Wi-Fi. Needs about 1.8 GB of free memory on the " +
+                    "graphics chip; without it LFM2.5 answers. Run the phone check after " +
+                    "downloading to compare their speed on this phone.",
+            )
         }
     }
 }
