@@ -107,7 +107,7 @@ function monthOf(date: string): string {
   return date.slice(0, 7);
 }
 
-function previousMonth(month: string): string {
+export function previousMonth(month: string): string {
   const [y, m] = month.split("-").map(Number);
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
 }
@@ -783,5 +783,100 @@ export function quoteChances(quotes: QuoteRow[], today: string): QuoteChances {
     usualDaysToYes: won.length ? Math.round(median(won.map((d) => d.days))) : null,
     enoughHistory: enough,
     open,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Rebooking: lapsed clients, occasional ones who could go regular, and
+// services a client hasn't had that the business often does
+// ---------------------------------------------------------------------------
+
+/**
+ * The services the business does most, from visit descriptions: each as the
+ * word the owner usually writes ("hedge", "mowing"), with its stem for matching.
+ */
+export function commonServices(visits: VisitRow[], top = 8): { stem: string; word: string }[] {
+  const counts = new Map<string, number>();
+  const words = new Map<string, Map<string, number>>();
+  for (const v of visits) {
+    if (v.missed) continue;
+    const seen = new Set<string>();
+    for (const raw of (v.description ?? "").toLowerCase().split(/[^a-z]+/)) {
+      if (!raw || STOP.has(raw)) continue;
+      const s = stem(raw);
+      if (s.length < 3 || seen.has(s)) continue;
+      seen.add(s);
+      counts.set(s, (counts.get(s) ?? 0) + 1);
+      const forms = words.get(s) ?? new Map<string, number>();
+      forms.set(raw, (forms.get(raw) ?? 0) + 1);
+      words.set(s, forms);
+    }
+  }
+  return [...counts.entries()]
+    .filter(([, n]) => n >= 3)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, top)
+    .map(([s]) => ({
+      stem: s,
+      word: [...words.get(s)!.entries()].sort((a, b) => b[1] - a[1])[0][0],
+    }));
+}
+
+export type Rebooking = {
+  client: string;
+  lastVisit: string;
+  monthsSince: number;
+  visitsLastYear: number;
+  spentLastYear: number;
+  hadServices: string[];
+  notHad: string[];
+  why: "lapsed" | "occasional";
+};
+
+/**
+ * - lapsed: had visits before, none in the last 4 months, nothing booked
+ * - occasional: 1-3 visits in the last year and nothing booked ahead, so a
+ *   regular slot is worth offering
+ * Clients with a future booking are left out. Biggest past spend first.
+ */
+export function rebookingOpportunities(input: {
+  today: string;
+  clients: ClientRow[];
+  visits: VisitRow[];
+  bookedClientIds: Set<string>;
+}): { lapsed: Rebooking[]; occasional: Rebooking[]; services: string[] } {
+  const services = commonServices(input.visits);
+  const yearAgo = addDays(input.today, -365);
+  const lapsedBefore = addDays(input.today, -122);
+  const lapsed: Rebooking[] = [];
+  const occasional: Rebooking[] = [];
+  for (const client of input.clients) {
+    if (!client.active || input.bookedClientIds.has(client.id)) continue;
+    const mine = input.visits
+      .filter((v) => v.client_id === client.id && counts(v))
+      .sort((a, b) => b.visit_date.localeCompare(a.visit_date));
+    if (!mine.length) continue;
+    const last = mine[0].visit_date;
+    const lastYear = mine.filter((v) => v.visit_date >= yearAgo);
+    const had = new Set(mine.flatMap((v) => keywords(v.description ?? "")));
+    const row = {
+      client: client.name,
+      lastVisit: last,
+      monthsSince: Math.floor(daysBetween(last, input.today) / 30.4),
+      visitsLastYear: lastYear.length,
+      spentLastYear: round2(lastYear.reduce((s, v) => s + num(v.amount), 0)),
+      hadServices: services.filter((s) => had.has(s.stem)).map((s) => s.word),
+      notHad: services.filter((s) => !had.has(s.stem)).map((s) => s.word),
+    };
+    if (last < lapsedBefore) lapsed.push({ ...row, why: "lapsed" });
+    else if (lastYear.length >= 1 && lastYear.length <= 3)
+      occasional.push({ ...row, why: "occasional" });
+  }
+  const bySpend = (a: Rebooking, b: Rebooking) =>
+    b.spentLastYear - a.spentLastYear || a.lastVisit.localeCompare(b.lastVisit);
+  return {
+    lapsed: lapsed.sort(bySpend),
+    occasional: occasional.sort(bySpend),
+    services: services.map((s) => s.word),
   };
 }

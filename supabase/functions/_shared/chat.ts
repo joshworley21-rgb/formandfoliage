@@ -24,9 +24,13 @@ import { forgetNote, handOver, loadNotes, notesForPrompt, saveNote } from "./tea
 import {
   businessNumbers,
   clientProfitability,
+  fitsRound,
   jobLengths,
+  marketingIdeas,
   priceFromHistory,
   quoteOdds,
+  rebooking,
+  roundPlan,
 } from "./insight-tools.ts";
 import {
   draftEmailReply,
@@ -244,6 +248,38 @@ const TOOLS = [
     parameters: { type: "object", properties: {} },
   },
   {
+    name: "rebooking_opportunities",
+    description:
+      "Clients worth getting back in touch with: lapsed ones (no visit for 4 months, nothing booked) and occasional ones who could become regulars, with what they spent last year and which of the business's usual services they've never had. Use for rebooking, dormant customers, recurring work and suggesting extra services.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "round_plan",
+    description:
+      "A day's round on the map and in the weather: the areas covered, estimated driving in the booked order against a shorter order, the day's rain forecast, which jobs rain spoils (mowing, lawn care), and drier days this week to move them to.",
+    parameters: {
+      type: "object",
+      properties: { day: { type: "string", description: "'today', 'tomorrow' or YYYY-MM-DD" } },
+      required: ["day"],
+    },
+  },
+  {
+    name: "fits_round",
+    description:
+      "Which days in the next fortnight a new address fits the round best: the estimated drive from the nearest job already booked each day. Use for new enquiries and fitting in extra work. Needs a full UK postcode.",
+    parameters: {
+      type: "object",
+      properties: { address: { type: "string", description: "The address or just the postcode." } },
+      required: ["address"],
+    },
+  },
+  {
+    name: "marketing_ideas",
+    description:
+      "Recently finished jobs that have photos (the best material for posts), and what's in season for gardens this month, for posts and seasonal campaigns.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
     name: "find_client",
     description:
       "Look up a client by name: contact details, recent visits, unpaid invoices and open quotes.",
@@ -377,34 +413,41 @@ export const HELPERS: Record<
   ivy: {
     name: "Ivy",
     role: "Office",
-    focus: "email, website enquiries and missed calls",
+    focus:
+      "email, website enquiries, missed calls, complaints and urgent requests, the morning briefing, and which day a new job fits",
     manner:
-      "organised and warm; keeps the inbox tidy and says when she's passing something to a teammate",
+      "organised, warm and reassuring; gets ahead of things, keeps the inbox tidy and says when she's passing something to a teammate",
   },
   rowan: {
     name: "Rowan",
     role: "Sales",
     focus:
-      "quotes going quiet and their chances, pricing jobs from past work, rebooking past clients, review requests",
-    manner: "upbeat and keen; never lets a quote go cold, likes a good follow-up",
+      "quotes going quiet and their chances, pricing jobs from past work, profitable and unprofitable work, rebooking lapsed clients, turning one-off clients into regulars, extra services to offer, review requests",
+    manner:
+      "commercially minded, confident and helpful; never lets a quote go cold, and says plainly when a price is too low",
   },
   fern: {
     name: "Fern",
     role: "Social",
-    focus: "social media posts written from the jobs, in the owner's own voice and rules",
-    manner: "creative and proud of the work; writes as the owner, never as herself",
+    focus:
+      "social media posts written from the jobs, in the owner's own voice and rules, finished jobs worth showing off, seasonal campaigns and review requests",
+    manner:
+      "creative, enthusiastic and commercially aware; proud of the work, writes as the owner, never as herself",
   },
   basil: {
     name: "Basil",
     role: "Books",
     focus: "invoices, money owed, payments, costs, profit and cash flow",
-    manner: "precise and a little dry; talks in exact figures",
+    manner:
+      "precise, analytical and straightforward; talks in exact figures and says what they're based on",
   },
   sage: {
     name: "Sage",
     role: "Rota & jobs",
-    focus: "the day's round, the rota, how long jobs really take, logging work and visits",
-    manner: "calm and practical; thinks about the day ahead",
+    focus:
+      "the day's round, the rota, how long jobs really take, driving between jobs, weather-sensitive work, gaps in the diary, logging work and visits",
+    manner:
+      "practical, efficient and forward-thinking; suggests changes but never moves a job without the owner's say-so",
   },
   assistant: {
     name: "Assistant",
@@ -433,6 +476,10 @@ export const TOOL_OWNER: Record<string, HelperId> = {
   price_check: "rowan",
   quote_chances: "rowan",
   job_lengths: "sage",
+  rebooking_opportunities: "rowan",
+  round_plan: "sage",
+  fits_round: "sage",
+  marketing_ideas: "fern",
   schedule: "sage",
   prepare_log_work: "sage",
   save_voice_rule: "fern",
@@ -479,7 +526,8 @@ How to work:
 - Never do sums yourself: no adding, averaging, percentages or profit. For
   money, profit and cash flow call business_numbers; for earnings per client
   client_profitability; for pricing a job price_check; for how long jobs take
-  job_lengths; for the odds on quotes quote_chances. Quote their figures as
+  job_lengths; for the odds on quotes quote_chances; for driving, areas and
+  weather round_plan; for where a new job fits fits_round. Quote their figures as
   given and say briefly what they're based on. When a tool says there isn't
   enough history, say that rather than giving a number.
 - Keep replies short: a few sentences or a short list. British English.
@@ -760,6 +808,29 @@ export async function runTool(
 
     case "quote_chances":
       return await quoteOdds(supabase, today);
+
+    case "rebooking_opportunities":
+      return await rebooking(supabase, today);
+
+    case "round_plan": {
+      const dayArg = clean(args.day, 12).toLowerCase();
+      const day =
+        dayArg === "tomorrow"
+          ? addDays(today, 1)
+          : /^\d{4}-\d{2}-\d{2}$/.test(dayArg)
+            ? dayArg
+            : today;
+      return await roundPlan(supabase, day);
+    }
+
+    case "fits_round": {
+      const address = clean(args.address, 200);
+      if (!address) return { error: "Which address?" };
+      return await fitsRound(supabase, today, address);
+    }
+
+    case "marketing_ideas":
+      return await marketingIdeas(supabase, today);
 
     case "unpaid_invoices": {
       const { data, error } = await supabase

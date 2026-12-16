@@ -11,6 +11,7 @@ import {
   paymentDiscrepancies,
   priceCheck,
   quoteChances,
+  rebookingOpportunities,
   type ClientRow,
   type CostRow,
   type InvoiceRow,
@@ -462,5 +463,54 @@ describe("quote chances", () => {
     expect(byNumber.OLD).toBeGreaterThanOrEqual(3);
     // Never answered after NO_ANSWER_DAYS: history, not an open quote.
     expect(result.open.map((q) => q.number).sort()).toEqual(["NEW", "OLD"]);
+  });
+});
+
+describe("rebooking", () => {
+  test("lapsed, occasional, and services not yet had", () => {
+    const visits: VisitRow[] = [
+      // Mrs Patel: regular until the summer, then nothing: lapsed.
+      visit({ client_id: "a", visit_date: "2026-06-01", description: "Lawn mowing", amount: 40 }),
+      visit({ client_id: "a", visit_date: "2026-05-01", description: "Lawn mowing", amount: 40 }),
+      visit({
+        client_id: "a",
+        visit_date: "2026-04-01",
+        description: "Hedge trimming",
+        amount: 90,
+      }),
+      // Tom Harris: two visits this autumn, nothing booked: occasional.
+      visit({
+        client_id: "c",
+        visit_date: "2026-11-01",
+        description: "Leaf clearance",
+        amount: 60,
+      }),
+      visit({ client_id: "c", visit_date: "2026-10-01", description: "Lawn mowing", amount: 32 }),
+      // Holly Lodge: would be occasional, but has a booking.
+      visit({ client_id: "b", visit_date: "2026-11-20", description: "Lawn mowing", amount: 60 }),
+      visit({
+        client_id: "b",
+        visit_date: "2026-11-10",
+        description: "Hedge trimming",
+        amount: 60,
+      }),
+      visit({
+        client_id: "b",
+        visit_date: "2026-11-01",
+        description: "Hedge trimming",
+        amount: 60,
+      }),
+    ];
+    const result = rebookingOpportunities({
+      today: TODAY,
+      clients,
+      visits,
+      bookedClientIds: new Set(["b"]),
+    });
+    expect(result.services).toEqual(["lawn", "mowing", "hedge", "trimming"]);
+    expect(result.lapsed.map((r) => [r.client, r.monthsSince])).toEqual([["Mrs Patel", 6]]);
+    expect(result.occasional).toHaveLength(1);
+    expect(result.occasional[0].client).toBe("Tom Harris");
+    expect(result.occasional[0].notHad).toEqual(["hedge", "trimming"]);
   });
 });

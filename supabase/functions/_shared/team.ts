@@ -6,6 +6,9 @@
 //   Basil  once a day: invoices overdue
 //   Sage   mornings: today's round; from 4pm: tomorrow's
 //   Fern   once a week (from Thursday), if work was logged: two posts
+//   Ivy    mornings (6-11): a briefing from everyone's figures
+//   Basil  early each month: the month just gone
+//   Rowan  Mondays: clients worth rebooking
 //
 // Run by the phone's background check (every 30 minutes or so) and when the
 // Team tab opens. Each update has a dedupe key, and Ivy remembers what she has
@@ -21,6 +24,8 @@ import {
   writeSocialPosts,
 } from "./secretary.ts";
 import { loadConnection, syncInbox } from "./mailbox.ts";
+import { monthlySummary, morningBriefing } from "./team-words.ts";
+import { briefingParts, monthReport, rebooking, roundPlan } from "./insight-tools.ts";
 import {
   type Action,
   addDays,
@@ -389,10 +394,35 @@ async function sage(ctx: Ctx, out: TeamRow[]): Promise<void> {
     jobs: { time: string; client: string }[];
   };
   const jobs = result?.jobs ?? [];
+  let extra = "";
+  if (jobs.length) {
+    // Weather and driving for the round, when the postcodes and forecast allow.
+    const day = which === "today" ? today : addDays(today, 1);
+    const plan = (await roundPlan(ctx.supabase, day).catch(() => null)) as Record<
+      string,
+      unknown
+    > | null;
+    const weather = plan?.weather as Record<string, unknown> | undefined;
+    const driving = plan?.driving as Record<string, unknown> | undefined;
+    if (typeof weather?.forecast === "string") extra += ` Weather: ${weather.forecast}.`;
+    const sensitive = (weather?.rainSensitiveJobs as string[] | undefined) ?? [];
+    const drier = (weather?.drierDaysThisWeek as string[] | undefined) ?? [];
+    if (weather?.wet && sensitive.length) {
+      extra +=
+        ` ${sensitive.length === 1 ? "One job" : `${sensitive.length} jobs`} rain would spoil` +
+        (drier.length
+          ? `; ${new Date(`${drier[0]}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" })} looks drier if you want to move ${sensitive.length === 1 ? "it" : "them"}.`
+          : ".");
+    }
+    if (typeof driving?.saving === "string" && typeof driving?.shorterOrder === "string") {
+      extra += ` Going ${driving.shorterOrder.split(":")[0]} would save ${driving.saving} of driving.`;
+    }
+  }
   const content = jobs.length
     ? `${which === "today" ? "Today" : "Tomorrow"}: ${jobs.length} job${jobs.length === 1 ? "" : "s"}. ` +
       jobs.map((j) => `${j.time} ${j.client}`).join(", ") +
-      "."
+      "." +
+      extra
     : `Nothing on the rota ${which === "today" ? "today" : "tomorrow"}.`;
   const row = await postUpdate(ctx.userId, "sage", content, {
     actions: [{ type: "open", screen: "schedule", label: "Open the rota" }],
@@ -421,6 +451,53 @@ async function fern(ctx: Ctx, out: TeamRow[]): Promise<void> {
       dedupeKey: key,
     },
   );
+  if (row) out.push(row);
+}
+
+async function ivyBriefing(ctx: Ctx, out: TeamRow[]): Promise<void> {
+  const hour = londonHour();
+  if (hour < 6 || hour >= 11) return;
+  const today = londonDate();
+  const key = `ivy-brief-${today}`;
+  if (await posted(ctx.userId, key)) return;
+  const parts = await briefingParts(ctx.supabase, ctx.userId, today);
+  const row = await postUpdate(ctx.userId, "ivy", morningBriefing(parts), {
+    actions: [{ type: "open", screen: "schedule", label: "Open the rota" }],
+    dedupeKey: key,
+  });
+  if (row) out.push(row);
+}
+
+async function basilMonth(ctx: Ctx, out: TeamRow[]): Promise<void> {
+  const today = londonDate();
+  if (Number(today.slice(8, 10)) > 7) return;
+  const key = `basil-month-${today.slice(0, 7)}`;
+  if (await posted(ctx.userId, key)) return;
+  const report = await monthReport(ctx.supabase, today);
+  if (!report) return;
+  const row = await postUpdate(ctx.userId, "basil", monthlySummary(report), {
+    actions: [{ type: "open", screen: "invoices", label: "Open invoices" }],
+    dedupeKey: key,
+  });
+  if (row) out.push(row);
+}
+
+async function rowanRebooking(ctx: Ctx, out: TeamRow[]): Promise<void> {
+  if (londonWeekday() !== 1) return;
+  const today = londonDate();
+  const key = `rowan-rebook-${isoWeek(today)}`;
+  if (await posted(ctx.userId, key)) return;
+  const result = await rebooking(ctx.supabase, today);
+  const name = (line: string) => line.split(":")[0];
+  const lapsed = result.lapsed.slice(0, 3).map(name);
+  const occasional = result.couldGoRegular.slice(0, 3).map(name);
+  if (!lapsed.length && !occasional.length) return;
+  const parts: string[] = [];
+  if (lapsed.length) parts.push(`Not seen for a while, with nothing booked: ${list(lapsed)}.`);
+  if (occasional.length)
+    parts.push(`Booked now and then and could go regular: ${list(occasional)}.`);
+  parts.push("Ask me and I'll draft a message for any of them.");
+  const row = await postUpdate(ctx.userId, "rowan", parts.join(" "), { dedupeKey: key });
   if (row) out.push(row);
 }
 
@@ -493,6 +570,9 @@ export async function runUpdates(ctx: Ctx): Promise<TeamRow[]> {
     ["basil", basil],
     ["sage", sage],
     ["fern", fern],
+    ["ivy's briefing", ivyBriefing],
+    ["basil's month", basilMonth],
+    ["rowan's rebooking", rowanRebooking],
   ] as const) {
     try {
       await job(ctx, out);

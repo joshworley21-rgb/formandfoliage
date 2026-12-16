@@ -52,21 +52,21 @@ enum class Helper(
         "Ivy",
         "Office",
         "Email, website enquiries and missed calls.",
-        listOf("Any emails I need to answer?", "Reply to the new enquiries", "Any missed calls?", "Sort my inbox"),
+        listOf("Any emails I need to answer?", "Reply to the new enquiries", "Which day would the new enquiry fit?", "Any missed calls?"),
     ),
     Rowan(
         "rowan",
         "Rowan",
         "Sales",
         "Quotes gone quiet, rebooking, reviews.",
-        listOf("Who should I chase?", "Chances on my open quotes?", "Price a garden clearance", "Nudge the oldest quote"),
+        listOf("Who should I chase?", "Chances on my open quotes?", "Price a garden clearance", "Who should I rebook?"),
     ),
     Fern(
         "fern",
         "Fern",
         "Social",
         "Posts written from your jobs.",
-        listOf("Write an Instagram post", "A Facebook post about this week", "A Google post: now booking"),
+        listOf("What should I post about?", "Write an Instagram post", "A seasonal campaign idea", "A Google post: now booking"),
     ),
     Basil(
         "basil",
@@ -80,7 +80,7 @@ enum class Helper(
         "Sage",
         "Rota & jobs",
         "Your round, the rota and logging work.",
-        listOf("What's on today?", "Will tomorrow run over?", "Log 2 hours at …"),
+        listOf("Plan tomorrow's round", "Will rain affect this week?", "Will tomorrow run over?", "Log 2 hours at …"),
     ),
     /** The floating button's general helper: not one of the team threads. */
     Assistant(
