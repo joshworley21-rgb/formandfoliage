@@ -10,6 +10,7 @@ import {
   monthlyRunningCosts,
   paymentDiscrepancies,
   priceCheck,
+  moneyIn,
   quoteChances,
   rebookingOpportunities,
   type ClientRow,
@@ -568,6 +569,62 @@ describe("audit fixes", () => {
     });
     const result = quoteChances([...history, quiet], TODAY);
     expect(result.open[0].chance!).toBeLessThan(40);
-    expect(result.open[0].reason).toContain("none of your 6 wins took 25 days or more");
+    expect(result.open[0].reason).toContain(
+      "none of your 6 wins with a known date took 25 days or more",
+    );
+  });
+});
+
+describe("second audit", () => {
+  test("payments count in the month they arrive", () => {
+    const bill = invoice({
+      id: "x",
+      total: 100,
+      status: "paid",
+      paid_at: "2026-12-05T10:00:00Z",
+      received: 100,
+    });
+    const receipts = [
+      { invoice_id: "x", amount: 30, created_at: "2026-11-20T10:00:00Z" },
+      { invoice_id: "x", amount: 70, created_at: "2026-12-05T10:00:00Z" },
+    ];
+    expect(moneyIn("2026-11", [bill], receipts)).toBe(30);
+    expect(moneyIn("2026-12", [bill], receipts)).toBe(70);
+    // Part paid, not settled: November still shows the £30.
+    const part = { ...bill, status: "sent", paid_at: null, received: 30 };
+    expect(moneyIn("2026-11", [part], receipts.slice(0, 1))).toBe(30);
+    // Marked paid with no payments recorded: the whole total, in the month marked paid.
+    expect(moneyIn("2026-12", [bill], [])).toBe(100);
+    // Marked paid by hand after a £30 payment: the rest counts then, never twice.
+    expect(moneyIn("2026-12", [bill], receipts.slice(0, 1))).toBe(70);
+  });
+
+  test("unknown answer dates are left out of the timing, not guessed as same-day", () => {
+    const q = (over: Partial<QuoteRow>): QuoteRow => ({
+      id: "q",
+      number: "Q",
+      contact_name: "C",
+      total: 200,
+      status: "accepted",
+      issue_date: "2026-08-01",
+      sent_at: "2026-08-01T09:00:00Z",
+      decided_at: null,
+      valid_until: null,
+      ...over,
+    });
+    const history = [q({ number: "W1" }), q({ number: "W2" })];
+    for (let i = 0; i < 6; i++) history.push(q({ number: `S${i}`, status: "sent" }));
+    const fresh = q({ number: "NEW", status: "sent", sent_at: "2026-12-07T09:00:00Z" });
+    const result = quoteChances([...history, fresh], TODAY);
+    expect(result.decided).toBe(8);
+    expect(result.won).toBe(2);
+    expect(result.noReply).toBe(6);
+    expect(result.declined).toBe(0);
+    expect(result.usualDaysToYes).toBeNull();
+    const open = result.open[0];
+    expect(open.reason).toContain("sent 8 days ago, no reply yet");
+    expect(open.reason).toContain("too few answer dates recorded");
+    expect(open.reason).not.toContain("wins with a known date");
+    expect(open.chance).toBe(25);
   });
 });

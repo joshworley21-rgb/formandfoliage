@@ -59,3 +59,49 @@ export function cleanRule(value: unknown): string {
   if (/@|\b0\d{9,10}\b|\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i.test(rule)) return "";
   return rule;
 }
+
+/**
+ * Customers out of a draft before it goes to a model: emails, phone numbers
+ * and full postcodes, and the given names (full names and surnames).
+ */
+export function redactCustomer(text: string, names: string[]): string {
+  let out = text
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "[email]")
+    .replace(/(?<!\w)(?:\+44\s?\(?0?\)?\s?|0)\d(?:[\s-]?\d){8,9}(?!\d)/g, "[phone]")
+    .replace(/\b([A-Z]{1,2}\d[A-Z\d]?)\s*\d[A-Z]{2}\b/gi, (_, district: string) =>
+      district.toUpperCase(),
+    );
+  const list = [...new Set(names.map((n) => n.trim()).filter((n) => n.length >= 3))].sort(
+    (a, b) => b.length - a.length,
+  );
+  for (const name of list) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(
+      new RegExp(`(?:\\b(?:Mr|Mrs|Ms|Miss|Dr)\\.?\\s+)?\\b${escaped}\\b`, "g"),
+      "the customer",
+    );
+  }
+  return out;
+}
+
+/** Full names, and the surname of each, as CloudRedactor does on the phone. */
+export function customerNames(fullNames: string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of fullNames) {
+    const name = raw.trim();
+    if (!name) continue;
+    out.add(name);
+    const words = name.split(/\s+/);
+    const last = words[words.length - 1];
+    if (
+      words.length >= 2 &&
+      /^[A-Z]/.test(last) &&
+      !["and", "ltd", "limited", "plc", "llp", "estate", "farm", "house"].includes(
+        last.toLowerCase(),
+      )
+    ) {
+      out.add(last);
+    }
+  }
+  return [...out];
+}

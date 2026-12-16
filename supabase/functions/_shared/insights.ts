@@ -36,6 +36,13 @@ export type InvoiceRow = {
   paid_at: string | null;
 };
 
+/** A payment recorded against an invoice (invoice_receipts), dated when it was recorded. */
+export type ReceiptRow = {
+  invoice_id: string;
+  amount: number;
+  created_at: string;
+};
+
 export type CostRow = {
   name: string;
   amount: number;
@@ -175,6 +182,7 @@ export function monthFigures(
   invoices: InvoiceRow[],
   costs: CostRow[],
   labourRate = 0,
+  receipts: ReceiptRow[] = [],
 ): MonthFigures {
   const done = visits.filter((v) => counts(v) && monthOf(v.visit_date) === month);
   const workDone = round2(done.reduce((s, v) => s + num(v.amount), 0));
@@ -182,11 +190,7 @@ export function monthFigures(
   const hours = round2(done.reduce((s, v) => s + num(v.hours), 0));
   const runningCosts = round2(monthlyRunningCosts(costs) + oneOffsIn(costs, month));
   const labour = round2(hours * Math.max(0, labourRate));
-  const paidIn = round2(
-    invoices
-      .filter((i) => i.status === "paid" && i.paid_at && monthOf(i.paid_at) === month)
-      .reduce((s, i) => s + num(i.total), 0),
-  );
+  const paidIn = moneyIn(month, invoices, receipts);
   return {
     month,
     workDone,
@@ -197,6 +201,28 @@ export function monthFigures(
     paidIn,
     hours,
   };
+}
+
+/**
+ * Money received in a month: each payment in the month it was recorded, so £30
+ * in November and £70 in December count as £30 and £70. An invoice marked paid
+ * without payments recorded against it (older ones, or marked paid by hand)
+ * counts whatever its payments don't cover, in the month it was marked paid,
+ * so nothing is counted twice.
+ */
+export function moneyIn(month: string, invoices: InvoiceRow[], receipts: ReceiptRow[]): number {
+  const byInvoice = new Map<string, number>();
+  let total = 0;
+  for (const r of receipts) {
+    byInvoice.set(r.invoice_id, (byInvoice.get(r.invoice_id) ?? 0) + num(r.amount));
+    if (monthOf(r.created_at) === month) total += num(r.amount);
+  }
+  for (const i of invoices) {
+    if (i.status !== "paid" || !i.paid_at || monthOf(i.paid_at) !== month) continue;
+    const uncovered = num(i.total) - (byInvoice.get(i.id) ?? 0);
+    if (uncovered >= 0.01) total += uncovered;
+  }
+  return round2(total);
 }
 
 export type MoneySummary = {
@@ -219,6 +245,7 @@ export function moneySummary(input: {
   costs: CostRow[];
   clients: ClientRow[];
   labourRate?: number;
+  receipts?: ReceiptRow[];
 }): MoneySummary {
   const names = new Map(input.clients.map((c) => [c.id, c.name]));
   const unpaid = input.invoices.filter((i) => i.status === "sent" && balanceOf(i) > 0);
@@ -240,13 +267,21 @@ export function moneySummary(input: {
       .sort((a, b) => b.daysOverdue - a.daysOverdue),
     unbilled: round2(unbilled.reduce((s, v) => s + num(v.amount), 0)),
     unbilledVisits: unbilled.length,
-    thisMonth: monthFigures(month, input.visits, input.invoices, input.costs, input.labourRate),
+    thisMonth: monthFigures(
+      month,
+      input.visits,
+      input.invoices,
+      input.costs,
+      input.labourRate,
+      input.receipts,
+    ),
     lastMonth: monthFigures(
       previousMonth(month),
       input.visits,
       input.invoices,
       input.costs,
       input.labourRate,
+      input.receipts,
     ),
     monthlyRunningCosts: monthlyRunningCosts(input.costs),
   };
@@ -717,6 +752,9 @@ export type QuoteChance = {
 export type QuoteChances = {
   decided: number;
   won: number;
+  declined: number;
+  /** Sent 60+ days ago with no answer: counted as not won. */
+  noReply: number;
   winRate: number | null;
   /** Median days from sending to acceptance, for won quotes. */
   usualDaysToYes: number | null;
@@ -741,24 +779,21 @@ export function quoteChances(quotes: QuoteRow[], today: string): QuoteChances {
   const sent = quotes.filter((q) => q.status !== "draft");
   const decided = sent
     .map((q) => {
-      if (q.status === "accepted") {
-        return {
-          q,
-          won: true,
-          days: daysBetween(sentDay(q), (q.decided_at ?? sentDay(q)).slice(0, 10)),
-        };
-      }
+      // How long the answer took, when it is known. An unknown answer date is
+      // left out of the timing, never guessed as the day the quote was sent.
+      const took = q.decided_at
+        ? Math.max(0, daysBetween(sentDay(q), q.decided_at.slice(0, 10)))
+        : null;
+      if (q.status === "accepted") return { q, won: true, silent: false, days: took };
       if (q.status === "declined" || q.status === "expired") {
-        return {
-          q,
-          won: false,
-          days: daysBetween(sentDay(q), (q.decided_at ?? sentDay(q)).slice(0, 10)),
-        };
+        return { q, won: false, silent: false, days: took };
       }
       const age = daysBetween(sentDay(q), today);
-      return age >= NO_ANSWER_DAYS ? { q, won: false, days: NO_ANSWER_DAYS } : null;
+      return age >= NO_ANSWER_DAYS ? { q, won: false, silent: true, days: NO_ANSWER_DAYS } : null;
     })
-    .filter((d): d is { q: QuoteRow; won: boolean; days: number } => d != null);
+    .filter(
+      (d): d is { q: QuoteRow; won: boolean; silent: boolean; days: number | null } => d != null,
+    );
   const won = decided.filter((d) => d.won);
   const winRate = decided.length ? won.length / decided.length : null;
   const enough = decided.length >= MIN_HISTORY && won.length >= 2;
@@ -786,13 +821,18 @@ export function quoteChances(quotes: QuoteRow[], today: string): QuoteChances {
       // wins usually take and how long your losses (refusals and silences) do?
       // Bayes on smoothed shares, so an age no win has ever reached counts
       // against the quote instead of falling back to the overall rate.
-      const wins = decided.filter((d) => d.won);
-      const losses = decided.filter((d) => !d.won);
-      const winsLater = wins.filter((d) => d.days >= age).length;
-      const lossesLater = losses.filter((d) => d.days >= age).length;
-      const pWinLate = (winsLater + 0.5) / (wins.length + 1);
-      const pLossLate = (lossesLater + 0.5) / (losses.length + 1);
-      let p = (winRate * pWinLate) / (winRate * pWinLate + (1 - winRate) * pLossLate);
+      const wins = decided.filter((d) => d.won && d.days != null);
+      const losses = decided.filter((d) => !d.won && d.days != null);
+      const winsLater = wins.filter((d) => d.days! >= age).length;
+      const lossesLater = losses.filter((d) => d.days! >= age).length;
+      // Timing only counts when enough wins have a known answer date.
+      const timed = wins.length >= 2 && losses.length >= 1;
+      let p = winRate;
+      if (timed && age > 0) {
+        const pWinLate = (winsLater + 0.5) / (wins.length + 1);
+        const pLossLate = (lossesLater + 0.5) / (losses.length + 1);
+        p = (winRate * pWinLate) / (winRate * pWinLate + (1 - winRate) * pLossLate);
+      }
       const band = num(q.total) > middle ? above : atOrBelow;
       const k = 4; // the band's rate is pulled towards the overall rate, worth four quotes
       if (band.length >= 4 && winRate > 0 && winRate < 1) {
@@ -803,14 +843,17 @@ export function quoteChances(quotes: QuoteRow[], today: string): QuoteChances {
       }
       // Silence past the point every win has come back by usually means no,
       // even when past refusals came back quickly too.
-      if (age > 0 && wins.length && winsLater === 0) p = Math.min(p, 0.15);
+      if (timed && age > 0 && winsLater === 0) p = Math.min(p, 0.15);
       p = Math.min(0.95, Math.max(0.03, p));
       const parts = [
-        age === 0
-          ? `sent today; you win ${Math.round(winRate * 100)}% of quotes`
-          : winsLater === 0
-            ? `none of your ${wins.length} wins took ${age} days or more to come back`
-            : `${winsLater} of your ${wins.length} wins came back after ${age} days or more`,
+        age === 0 ? "sent today" : `sent ${age} days ago, no reply yet`,
+        !timed
+          ? `you win ${Math.round(winRate * 100)}% of quotes; too few answer dates recorded to judge timing`
+          : age === 0
+            ? `you win ${Math.round(winRate * 100)}% of quotes`
+            : winsLater === 0
+              ? `none of your ${wins.length} wins with a known date took ${age} days or more`
+              : `${winsLater} of your ${wins.length} wins with a known date came after ${age} days or more`,
       ];
       if (band.length >= 4) {
         parts.push(
@@ -831,8 +874,13 @@ export function quoteChances(quotes: QuoteRow[], today: string): QuoteChances {
   return {
     decided: decided.length,
     won: won.length,
+    declined: decided.filter((d) => !d.won && !d.silent).length,
+    noReply: decided.filter((d) => d.silent).length,
     winRate: winRate == null ? null : Math.round(winRate * 100),
-    usualDaysToYes: won.length ? Math.round(median(won.map((d) => d.days))) : null,
+    usualDaysToYes: (() => {
+      const known = won.filter((d) => d.days != null).map((d) => d.days!);
+      return known.length ? Math.round(median(known)) : null;
+    })(),
     enoughHistory: enough,
     open,
   };

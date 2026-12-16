@@ -128,7 +128,22 @@ class SyncEngine(
 
     private suspend fun execute(op: QueuedOpDto) {
         when (op.kind) {
-            QueuedOpDto.INSERT -> client.from(op.requireTable()).insert(op.requirePayload())
+            QueuedOpDto.INSERT -> {
+                val payload = op.requirePayload()
+                if (payload["id"] != null) {
+                    // Replay-safe: rows are made on the phone with their own id, so a
+                    // retry after a half-finished sync (the insert reached the server,
+                    // the next step didn't) skips the row that's already there and
+                    // carries on, instead of failing on the duplicate and leaving the
+                    // rest of the change (marking the booking done) unapplied.
+                    client.from(op.requireTable()).upsert(payload) {
+                        onConflict = "id"
+                        ignoreDuplicates = true
+                    }
+                } else {
+                    client.from(op.requireTable()).insert(payload)
+                }
+            }
             QueuedOpDto.UPDATE -> client.from(op.requireTable()).update(op.requirePayload()) {
                 filter { applyMatch(op.match) }
             }
