@@ -36,6 +36,7 @@ import {
   type InvoiceRow,
   type JobRow,
   type QuoteRow,
+  type ReceiptRow,
   type VisitRow,
 } from "./insights.ts";
 
@@ -43,15 +44,23 @@ const PAGE = 1000;
 const MAX_ROWS = 10_000;
 const ZONE = "Europe/London";
 
+/** Rows, and whether the read stopped at MAX_ROWS with more left unread. */
+type Rows<T> = T[] & { capped?: boolean };
+
 /** Every row of a query, a page at a time: PostgREST returns 1,000 at most. */
 async function all<T>(
   page: (
     from: number,
     to: number,
   ) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
-): Promise<T[]> {
-  const rows: T[] = [];
-  for (let from = 0; from < MAX_ROWS; from += PAGE) {
+): Promise<Rows<T>> {
+  const rows: Rows<T> = [];
+  for (let from = 0; ; from += PAGE) {
+    if (from >= MAX_ROWS) {
+      // Never silently partial: the caller says the figures are incomplete.
+      rows.capped = true;
+      break;
+    }
     const { data, error } = await page(from, from + PAGE - 1);
     if (error) throw new Error(error.message);
     rows.push(...((data ?? []) as T[]));
@@ -76,7 +85,7 @@ const londonClock = (iso: string) =>
 const gbp = (n: number) =>
   `${n < 0 ? "-" : ""}£${Math.abs(n).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-function loadClients(supabase: SupabaseClient): Promise<ClientRow[]> {
+function loadClients(supabase: SupabaseClient): Promise<Rows<ClientRow>> {
   return all<ClientRow>((a, b) =>
     supabase
       .from("clients")
@@ -86,7 +95,7 @@ function loadClients(supabase: SupabaseClient): Promise<ClientRow[]> {
   );
 }
 
-function loadVisits(supabase: SupabaseClient, since: string): Promise<VisitRow[]> {
+function loadVisits(supabase: SupabaseClient, since: string): Promise<Rows<VisitRow>> {
   return all<VisitRow>((a, b) =>
     supabase
       .from("visits")
@@ -97,7 +106,7 @@ function loadVisits(supabase: SupabaseClient, since: string): Promise<VisitRow[]
   );
 }
 
-function loadInvoices(supabase: SupabaseClient, since: string): Promise<InvoiceRow[]> {
+function loadInvoices(supabase: SupabaseClient, since: string): Promise<Rows<InvoiceRow>> {
   // Recent ones, plus every unpaid one however old.
   return all<InvoiceRow>((a, b) =>
     supabase
@@ -109,27 +118,58 @@ function loadInvoices(supabase: SupabaseClient, since: string): Promise<InvoiceR
   );
 }
 
-async function loadCosts(supabase: SupabaseClient): Promise<CostRow[]> {
-  const { data, error } = await supabase
-    .from("running_costs")
-    .select("name, amount, frequency, spent_on");
-  if (error) throw new Error(error.message);
-  return (data ?? []) as CostRow[];
+function loadCosts(supabase: SupabaseClient): Promise<Rows<CostRow>> {
+  return all<CostRow>((a, b) =>
+    supabase
+      .from("running_costs")
+      .select("name, amount, frequency, spent_on")
+      .order("name")
+      .range(a, b),
+  );
 }
 
-async function loadLabourRate(supabase: SupabaseClient): Promise<number> {
-  const { data } = await supabase.from("settings").select("labour_rate").maybeSingle();
+/**
+ * The owner's labour rate: 0 when they haven't set one (a deliberate £0),
+ * null when settings couldn't be read, so profit is not shown as if it were 0.
+ */
+async function loadLabourRate(supabase: SupabaseClient): Promise<number | null> {
+  const { data, error } = await supabase.from("settings").select("labour_rate").maybeSingle();
+  if (error) return null;
   return Number(data?.labour_rate ?? 0) || 0;
+}
+
+/** Payments recorded against invoices, each with its own date. Null when unreadable. */
+function loadReceipts(supabase: SupabaseClient, since: string): Promise<Rows<ReceiptRow> | null> {
+  return all<ReceiptRow>((a, b) =>
+    supabase
+      .from("invoice_receipts")
+      .select("invoice_id, amount, created_at")
+      .gte("created_at", `${since}T00:00:00Z`)
+      .order("created_at")
+      .range(a, b),
+  ).catch(() => null);
+}
+
+/** What couldn't be read, or was cut short, in words the owner understands. */
+function problems(sources: Record<string, unknown[] | null | undefined>): string[] {
+  const out: string[] = [];
+  for (const [name, rows] of Object.entries(sources)) {
+    if (rows == null) out.push(`${name} couldn't be read`);
+    else if ((rows as Rows<unknown>).capped)
+      out.push(`${name}: only the first ${MAX_ROWS} were read`);
+  }
+  return out;
 }
 
 /** Basil: what is owed, unbilled, this month and last, the next four weeks, and payments that don't add up. */
 export async function businessNumbers(supabase: SupabaseClient, today: string) {
-  const [clients, visits, invoices, costs, labourRate, jobs, bank] = await Promise.all([
+  const [clients, visits, invoices, costs, labourRate, receipts, jobs, bank] = await Promise.all([
     loadClients(supabase),
     loadVisits(supabase, shiftDays(today, -400)),
     loadInvoices(supabase, shiftDays(today, -400)),
     loadCosts(supabase),
     loadLabourRate(supabase),
+    loadReceipts(supabase, shiftDays(today, -100)),
     all<JobRow>((a, b) =>
       supabase
         .from("scheduled_jobs")
@@ -144,22 +184,49 @@ export async function businessNumbers(supabase: SupabaseClient, today: string) {
         .select("posted_at, amount, counterparty, description, invoice_id, ignored")
         .gte("posted_at", `${shiftDays(today, -120)}T00:00:00Z`)
         .range(a, b),
-    ).catch(() => [] as BankRow[]),
+    ).catch(() => null),
   ]);
-  const money = moneySummary({ today, visits, invoices, costs, clients, labourRate });
+  const money = moneySummary({
+    today,
+    visits,
+    invoices,
+    costs,
+    clients,
+    labourRate: labourRate ?? 0,
+    receipts: receipts ?? [],
+  });
   const flow = cashFlow({ today, days: 28, visits, invoices, costs, clients, jobs });
+  // Missing inputs are said, and the totals that depend on them withheld,
+  // rather than shown as if complete.
+  const missing = problems({
+    clients,
+    visits,
+    invoices,
+    "running costs": costs,
+    "payments received": receipts,
+    "booked jobs": jobs,
+  });
+  if (labourRate == null) missing.push("your labour rate couldn't be read");
+  const profitKnown = labourRate != null && !costs.capped && !visits.capped;
   const month = (m: typeof money.thisMonth) => ({
     month: m.month,
     workDone: gbp(m.workDone),
     materials: gbp(m.materials),
     runningCosts: gbp(m.runningCosts),
-    ...(labourRate > 0 ? { labour: gbp(m.labour) } : {}),
-    profit: gbp(m.profit),
-    paidIn: gbp(m.paidIn),
+    ...(labourRate ? { labour: gbp(m.labour) } : {}),
+    profit: profitKnown ? gbp(m.profit) : "not available: an input is missing (see missingData)",
+    paidIn: receipts ? gbp(m.paidIn) : "not available: payments couldn't be read",
     hours: m.hours,
   });
   return {
     note: "All figures are worked out from the records; quote them as they are and do not add them up again.",
+    ...(missing.length
+      ? {
+          missingData: missing,
+          missingNote:
+            "Tell the owner what couldn't be read before giving figures; never present totals marked not available.",
+        }
+      : {}),
     outstanding: `${gbp(money.outstanding)} on ${money.outstandingCount} invoice(s)`,
     overdue: `${gbp(money.overdue)} on ${money.overdueCount} invoice(s)`,
     overdueInvoices: money.overdueInvoices
@@ -171,9 +238,11 @@ export async function businessNumbers(supabase: SupabaseClient, today: string) {
     thisMonthSoFar: month(money.thisMonth),
     lastMonth: month(money.lastMonth),
     profitNote:
-      labourRate > 0
-        ? `Profit is after materials, running costs and your time at ${gbp(labourRate)}/h.`
-        : "Profit is after materials and running costs; your own time is not costed (no labour rate set).",
+      labourRate == null
+        ? "Profit isn't shown: your labour rate couldn't be read."
+        : labourRate > 0
+          ? `Profit is after materials, running costs and your time at ${gbp(labourRate)}/h.`
+          : "Profit is after materials and running costs; your own time is not costed (no labour rate set).",
     monthlyRunningCosts: gbp(money.monthlyRunningCosts),
     nextFourWeeks: {
       dueIn: gbp(flow.dueIn),
@@ -184,9 +253,14 @@ export async function businessNumbers(supabase: SupabaseClient, today: string) {
       likelyNet: gbp(flow.likelyNet),
       basis: "likelyNet = due in + unbilled + booked work - running costs; overdue money left out",
     },
-    paymentsToCheck: paymentDiscrepancies({ today, invoices, bank, clients }).map(
-      (d) => `${d.kind}: ${d.detail}`,
-    ),
+    paymentsToCheck:
+      bank == null
+        ? "The bank feed couldn't be read, so payments weren't checked against it."
+        : !bank.length
+          ? "No bank transactions in the last 120 days (is the bank feed connected?), so only invoice records were checked."
+          : paymentDiscrepancies({ today, invoices, bank, clients }).map(
+              (d) => `${d.kind}: ${d.detail}`,
+            ),
   };
 }
 
@@ -727,7 +801,8 @@ async function businessNumbersRaw(supabase: SupabaseClient, today: string) {
     loadCosts(supabase),
     loadLabourRate(supabase),
   ]);
-  return moneySummary({ today, visits, invoices, costs, clients, labourRate });
+  // Only the owed and unbilled figures are used: neither needs the labour rate.
+  return moneySummary({ today, visits, invoices, costs, clients, labourRate: labourRate ?? 0 });
 }
 
 const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -750,17 +825,28 @@ export async function monthReport(
   supabase: SupabaseClient,
   today: string,
 ): Promise<MonthReport | null> {
-  const [clients, visits, invoices, costs, labourRate] = await Promise.all([
+  const [clients, visits, invoices, costs, labourRate, receipts] = await Promise.all([
     loadClients(supabase),
     loadVisits(supabase, shiftDays(today, -400)),
     loadInvoices(supabase, shiftDays(today, -400)),
     loadCosts(supabase),
     loadLabourRate(supabase),
+    loadReceipts(supabase, shiftDays(today, -100)),
   ]);
-  const summary = moneySummary({ today, visits, invoices, costs, clients, labourRate });
+  // A summary with a missing input would be wrong in a way nobody would spot:
+  // better a day late than wrong. The next check tries again.
+  if (labourRate == null || receipts == null || visits.capped || costs.capped) return null;
+  const summary = moneySummary({ today, visits, invoices, costs, clients, labourRate, receipts });
   const last = summary.lastMonth;
   if (!last.workDone && !last.paidIn) return null;
-  const before = monthFigures(previousMonth(last.month), visits, invoices, costs, labourRate);
+  const before = monthFigures(
+    previousMonth(last.month),
+    visits,
+    invoices,
+    costs,
+    labourRate,
+    receipts,
+  );
   const returns = clientReturns({ today, visits, clients });
   return {
     month: monthName(last.month),

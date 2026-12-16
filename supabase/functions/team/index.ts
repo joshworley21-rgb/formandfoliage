@@ -17,7 +17,13 @@ import { aiKeyMissingMessage, aiKeyOrNull } from "../_shared/ai.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { adminClient, requireUser } from "../_shared/supabase.ts";
 import { clean, completeJson, loadVoiceInfo, VOICE_MAX } from "../_shared/secretary.ts";
-import { cleanRule, editWorthLearning, LEARN_SYSTEM } from "../_shared/learn.ts";
+import {
+  cleanRule,
+  customerNames,
+  editWorthLearning,
+  LEARN_SYSTEM,
+  redactCustomer,
+} from "../_shared/learn.ts";
 import {
   type Action,
   type ChatTurn,
@@ -303,11 +309,15 @@ Deno.serve(
         const apiKey = aiKeyOrNull();
         if (!apiKey) return json({ rule: "" });
         const kind = clean(input.kind, 40) || "reply";
+        // Only asked for when the owner taps "Learn from my changes", and with
+        // customers' names and contact details taken out first.
+        const { data: people } = await caller.supabase.from("clients").select("name").limit(2000);
+        const names = customerNames((people ?? []).map((p) => String(p.name ?? "")));
         try {
           const result = await completeJson(
             apiKey,
             LEARN_SYSTEM,
-            `Kind of message: ${kind}\n\nDraft:\n${original}\n\nWhat the owner sent:\n${edited}`,
+            `Kind of message: ${kind}\n\nDraft:\n${redactCustomer(original, names)}\n\nWhat the owner sent:\n${redactCustomer(edited, names)}`,
             { temperature: 0.2, maxTokens: 200, label: "Learn" },
           );
           return json({ rule: cleanRule(result.rule) });

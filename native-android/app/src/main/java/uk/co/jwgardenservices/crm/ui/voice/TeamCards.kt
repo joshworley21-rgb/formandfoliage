@@ -153,16 +153,14 @@ internal fun ActionCard(
     var body by remember(action.type, action.callKey, action.quoteId, action.draft?.enquiryId) {
         mutableStateOf(initialBody)
     }
-    var learned by remember(action.type, action.callKey, action.quoteId, action.draft?.enquiryId) {
+    var changed by remember(action.type, action.callKey, action.quoteId, action.draft?.enquiryId) {
         mutableStateOf<String?>(null)
     }
 
     fun afterSend() {
         onDone()
-        if (body.trim() != initialBody.trim()) {
-            val sent = body
-            scope.launch { learned = TeamStore.learn(action.type, initialBody, sent) }
-        }
+        // Offer to learn from the owner's changes; nothing is sent until they tap.
+        if (body.trim() != initialBody.trim()) changed = body
         when (action.type) {
             "enquiry_reply" -> action.draft?.enquiryId?.let { id ->
                 val enquiry = state.enquiries.firstOrNull { it.id == id }
@@ -255,7 +253,9 @@ internal fun ActionCard(
                     phone?.let { launchIntent(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$it")), "No phone app found") }
                 }) { Text("Call instead") }
             }
-            learned?.let { rule -> LearnOffer(rule = rule, onClose = { learned = null }) }
+            changed?.let { sent ->
+                LearnOffer(kind = action.type, original = initialBody, edited = sent, onClose = { changed = null })
+            }
         }
     }
 }
@@ -353,7 +353,7 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
     val scope = rememberCoroutineScope()
     var body by remember(action.emailId) { mutableStateOf(action.body.orEmpty()) }
     var link by remember(action.emailId) { mutableStateOf<String?>(null) }
-    var learned by remember(action.emailId) { mutableStateOf<String?>(null) }
+    var changed by remember(action.emailId) { mutableStateOf<String?>(null) }
     val drafted = action.body.orEmpty()
     Surface(
         shape = RoundedCornerShape(JwTokens.cardRadius),
@@ -393,9 +393,7 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
                                     link = it
                                     onDone()
                                     toast(context, "Saved in Drafts — send it from Outlook")
-                                    if (body.trim() != drafted.trim()) {
-                                        learned = TeamStore.learn("email_reply", drafted, body)
-                                    }
+                                    if (body.trim() != drafted.trim()) changed = body
                                 }
                                 .onFailure { toast(context, it.friendly("Couldn't save the draft")) }
                         }
@@ -412,48 +410,84 @@ private fun EmailReplyCard(action: ChatAction, onDone: () -> Unit, onOpen: (Stri
                 }
                 TextButton(onClick = { onOpen("inbox") }) { Text("Open Inbox") }
             }
-            learned?.let { rule -> LearnOffer(rule = rule, onClose = { learned = null }) }
+            changed?.let { sent ->
+                LearnOffer(kind = "email_reply", original = drafted, edited = sent, onClose = { changed = null })
+            }
         }
     }
 }
 
 /**
- * After the owner changed a draft before sending it: "Remember for next time?"
- * with the lasting preference the team saw in the change. Saved as a team note
- * only on a tap, so every helper follows it from then on.
+ * After the owner changed a draft before sending it. Two separate choices:
+ * first whether the team may look at the change (names and contact details
+ * are removed on the server first), then whether to keep what it found as a
+ * team note. Nothing leaves the phone, and nothing is saved, without a tap.
  */
 @Composable
-private fun LearnOffer(rule: String, onClose: () -> Unit) {
+private fun LearnOffer(kind: String, original: String, edited: String, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var saving by remember(rule) { mutableStateOf(false) }
+    var busy by remember(edited) { mutableStateOf(false) }
+    var rule by remember(edited) { mutableStateOf<String?>(null) }
+    var nothing by remember(edited) { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(JwTokens.cardRadius),
         color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Remember for next time?", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            Text(rule, style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    enabled = !saving,
-                    onClick = {
-                        saving = true
-                        scope.launch {
-                            TeamStore.saveNote(rule)
-                                .onSuccess {
-                                    toast(context, "Noted for the whole team")
-                                    onClose()
+            val found = rule
+            when {
+                found != null -> {
+                    Text("Remember for next time?", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(found, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    TeamStore.saveNote(found)
+                                        .onSuccess {
+                                            toast(context, "Noted for the whole team")
+                                            onClose()
+                                        }
+                                        .onFailure {
+                                            busy = false
+                                            toast(context, it.friendly("Couldn't save the note"))
+                                        }
                                 }
-                                .onFailure {
-                                    saving = false
-                                    toast(context, it.friendly("Couldn't save the note"))
+                            },
+                        ) { Text("Save as team note") }
+                        TextButton(onClick = onClose) { Text("No thanks") }
+                    }
+                }
+                nothing -> {
+                    Text("Nothing there to remember for next time.", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = onClose) { Text("OK") }
+                }
+                else -> {
+                    Text("You changed this draft", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "The team can compare your version with theirs to find a preference to remember. " +
+                            "Customer names and contact details are taken out first.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    val result = TeamStore.learn(kind, original, edited)
+                                    busy = false
+                                    if (result != null) rule = result else nothing = true
                                 }
-                        }
-                    },
-                ) { Text("Save as team note") }
-                TextButton(onClick = onClose) { Text("No thanks") }
+                            },
+                        ) { Text(if (busy) "Looking…" else "Learn from my changes") }
+                        TextButton(onClick = onClose) { Text("No thanks") }
+                    }
+                }
             }
         }
     }
