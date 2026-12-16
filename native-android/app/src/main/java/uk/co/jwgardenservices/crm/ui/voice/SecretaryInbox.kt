@@ -81,6 +81,7 @@ import uk.co.jwgardenservices.crm.ui.common.StatusChip
 import uk.co.jwgardenservices.crm.voice.EnquiryDraft
 import uk.co.jwgardenservices.crm.voice.EnquiryReplyClient
 import uk.co.jwgardenservices.crm.voice.InboxDrafts
+import uk.co.jwgardenservices.crm.voice.InboxPeople
 import uk.co.jwgardenservices.crm.voice.MAIL_FOLDER_LABELS
 import uk.co.jwgardenservices.crm.voice.MailMessage
 import uk.co.jwgardenservices.crm.voice.Mailbox
@@ -112,8 +113,16 @@ private sealed interface InboxItem {
     val snippet: String
     val unread: Boolean
     val waiting: Boolean
+    /** One key per person, so their messages group into one conversation. */
+    val person: String
+    /** Someone to talk to, rather than paperwork or automatic mail. */
+    val conversation: Boolean
+    val clientId: String?
 
     data class Web(val enquiry: Enquiry, val draft: EnquiryDraft?) : InboxItem {
+        override val person = InboxPeople.personKey(enquiry.clientId, enquiry.email, enquiry.phone, "web-${enquiry.id}")
+        override val conversation = draft?.spam != true
+        override val clientId = enquiry.clientId
         override val key = "web-${enquiry.id}"
         override val at: Instant = parseTimestamp(enquiry.createdAt) ?: Instant.EPOCH
         override val sender = enquiry.name
@@ -123,7 +132,15 @@ private sealed interface InboxItem {
         override val waiting = enquiry.status == "new"
     }
 
-    data class Mail(val message: MailMessage) : InboxItem {
+    data class Mail(val message: MailMessage, val enquiry: Enquiry? = null) : InboxItem {
+        override val clientId = message.clientId ?: enquiry?.clientId
+        override val person = InboxPeople.personKey(
+            clientId,
+            message.fromEmail ?: enquiry?.email,
+            enquiry?.phone,
+            "mail-${message.id}",
+        )
+        override val conversation = InboxPeople.isConversation(clientId, message.fromEmail, message.category)
         override val key = "mail-${message.id}"
         override val at: Instant = parseTimestamp(message.receivedAt) ?: Instant.EPOCH
         override val sender = message.sender
@@ -134,12 +151,16 @@ private sealed interface InboxItem {
     }
 }
 
-private enum class InboxFilter(val label: String) {
-    All("All"),
+/** The three ways in: what's waiting on you, the people you talk to, and everything else. */
+private enum class InboxView(val label: String) {
     Reply("Needs reply"),
-    Website("Website"),
-    Enquiries("Enquiries"),
-    Customers("Customers"),
+    People("People"),
+    Other("Other"),
+}
+
+/** Folders inside Other. */
+private enum class OtherFolder(val label: String) {
+    All("All"),
     Suppliers("Suppliers"),
     Invoices("Invoices"),
     Admin("Admin"),
@@ -147,24 +168,36 @@ private enum class InboxFilter(val label: String) {
     Junk("Junk"),
 }
 
-private fun InboxItem.matches(filter: InboxFilter): Boolean = when (filter) {
-    InboxFilter.All -> !(this is InboxItem.Mail && message.category == "spam")
-    InboxFilter.Reply -> waiting
-    InboxFilter.Website -> this is InboxItem.Web
-    InboxFilter.Enquiries -> this is InboxItem.Web || (this is InboxItem.Mail && message.category == "enquiry")
-    InboxFilter.Customers -> this is InboxItem.Mail && message.category == "customer"
-    InboxFilter.Suppliers -> this is InboxItem.Mail && message.category == "supplier"
-    InboxFilter.Invoices -> this is InboxItem.Mail && message.category == "invoice"
-    InboxFilter.Admin -> this is InboxItem.Mail && message.category == "admin"
-    InboxFilter.Newsletters -> this is InboxItem.Mail && message.category == "newsletter"
-    InboxFilter.Junk -> (this is InboxItem.Mail && message.category == "spam") ||
-        (this is InboxItem.Web && draft?.spam == true)
+private fun InboxItem.junk(): Boolean =
+    (this is InboxItem.Mail && message.category == "spam") || (this is InboxItem.Web && draft?.spam == true)
+
+private fun InboxItem.inFolder(folder: OtherFolder): Boolean = when (folder) {
+    OtherFolder.All -> !junk()
+    OtherFolder.Suppliers -> this is InboxItem.Mail && message.category == "supplier"
+    OtherFolder.Invoices -> this is InboxItem.Mail && message.category == "invoice"
+    OtherFolder.Admin -> this is InboxItem.Mail && message.category == "admin"
+    OtherFolder.Newsletters -> this is InboxItem.Mail && message.category == "newsletter"
+    OtherFolder.Junk -> junk()
+}
+
+/** One person's messages, newest first, for the People list. */
+private data class Conversation(
+    val key: String,
+    val name: String,
+    val items: List<InboxItem>,
+    val isClient: Boolean,
+) {
+    val latest: InboxItem get() = items.first()
+    val unread: Int get() = items.count { it.unread }
+    val waiting: Boolean get() = items.any { it.waiting }
 }
 
 /**
- * Secretary's inbox: website enquiries and business email in one list, like a
- * mail app. Tap a row to read the whole message; the reply is written
- * underneath it, so the email is always there to read while replying.
+ * Secretary's inbox: website enquiries and business email together, in three
+ * views. Needs reply is the to-do list. People puts each person's website
+ * enquiry and emails in one conversation, so the history is there when you
+ * reply. Other holds suppliers, receipts, newsletters and automatic mail, out
+ * of the way. Tap a message to read it in full; the reply is written under it.
  */
 @Composable
 fun SecretaryInbox(
@@ -182,9 +215,9 @@ fun SecretaryInbox(
     val mail by Mailbox.messages.collectAsStateWithLifecycle()
     val status by Mailbox.status.collectAsStateWithLifecycle()
     val syncing by Mailbox.syncing.collectAsStateWithLifecycle()
-    var filter by rememberSaveable { mutableStateOf(InboxFilter.All) }
     var openKey by rememberSaveable(openFirst) { mutableStateOf(openFirst) }
     var autoReplyKey by rememberSaveable(openFirst) { mutableStateOf(if (replyOnOpen) openFirst else null) }
+    var openPerson by rememberSaveable { mutableStateOf<String?>(null) }
     var sortingWeb by remember { mutableStateOf(false) }
     var sortingMail by remember { mutableStateOf(false) }
 
@@ -197,14 +230,38 @@ fun SecretaryInbox(
     }
 
     val items = remember(state.enquiries, drafts, mail) {
+        val enquiries = state.enquiries.associateBy { it.id }
         val web = state.enquiries
             .filter { it.status == "new" || it.status == "contacted" }
             .map { InboxItem.Web(it, drafts[it.id]) }
-        (web + mail.map { InboxItem.Mail(it) }).sortedByDescending { it.at }
+        (web + mail.map { InboxItem.Mail(it, it.enquiryId?.let(enquiries::get)) }).sortedByDescending { it.at }
     }
-    val shown = items.filter { it.matches(filter) }
+    val clientNames = remember(state.clients) { state.clients.associate { it.id to it.name } }
+    val conversations = remember(items, clientNames) {
+        items.filter { it.conversation }
+            .groupBy { it.person }
+            .map { (key, list) ->
+                val clientId = list.firstNotNullOfOrNull { it.clientId }
+                Conversation(
+                    key = key,
+                    name = clientId?.let(clientNames::get) ?: list.first().sender,
+                    items = list,
+                    isClient = clientId != null,
+                )
+            }
+            .sortedByDescending { it.latest.at }
+    }
+    val waiting = items.filter { it.waiting && !it.junk() }
+    val others = items.filter { !it.conversation }
+    var view by rememberSaveable { mutableStateOf(if (waiting.isNotEmpty()) InboxView.Reply else InboxView.People) }
+    var folder by rememberSaveable { mutableStateOf(OtherFolder.All) }
     val unsortedWeb = state.enquiries.filter { it.status == "new" && drafts[it.id] == null }
     val unsortedMail = mail.count { it.unsorted }
+
+    fun open(item: InboxItem) {
+        openKey = item.key
+        if (item is InboxItem.Mail) scope.launch { Mailbox.markRead(item.message.id) }
+    }
 
     val opened = openKey?.let { key -> items.firstOrNull { it.key == key } }
     if (opened != null) {
@@ -219,6 +276,13 @@ fun SecretaryInbox(
             modifier = modifier,
             autoReply = autoReplyKey == opened.key,
         )
+        return
+    }
+
+    val person = openPerson?.let { key -> conversations.firstOrNull { it.key == key } }
+    if (person != null) {
+        BackHandler { openPerson = null }
+        PersonThread(conversation = person, onBack = { openPerson = null }, onOpen = ::open, modifier = modifier)
         return
     }
 
@@ -240,22 +304,31 @@ fun SecretaryInbox(
             onDisconnect = { scope.launch { Mailbox.disconnect() } },
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            InboxFilter.entries.forEach { option ->
-                val count = items.count { it.matches(option) && it.waiting }
-                FilterChip(
-                    selected = filter == option,
-                    onClick = { filter = option },
-                    label = {
-                        Text(if (option == InboxFilter.Reply && count > 0) "${option.label} $count" else option.label)
-                    },
-                )
+        SegmentedPillTabs(
+            options = InboxView.entries,
+            selected = view,
+            onSelect = { view = it },
+            label = { option ->
+                when (option) {
+                    InboxView.Reply -> if (waiting.isEmpty()) option.label else "${option.label} · ${waiting.size}"
+                    InboxView.People -> "${option.label} · ${conversations.size}"
+                    InboxView.Other -> option.label
+                }
+            },
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
+
+        if (view == InboxView.Other) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OtherFolder.entries.forEach { option ->
+                    FilterChip(selected = folder == option, onClick = { folder = option }, label = { Text(option.label) })
+                }
             }
         }
 
@@ -310,39 +383,144 @@ fun SecretaryInbox(
             }
         }
 
-        if (shown.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 40.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(
-                    Icons.Outlined.Inbox,
-                    null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(36.dp),
-                )
-                Spacer(Modifier.height(8.dp))
-                Text("Nothing here", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Website enquiries and email land here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        when (view) {
+            InboxView.People -> {
+                val automatic = others.count { !it.junk() }
+                if (automatic > 0) {
+                    Text(
+                        "$automatic from suppliers, receipts, newsletters and automatic senders are under Other.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+                if (conversations.isEmpty()) {
+                    EmptyInbox("No conversations yet", "Messages from clients and new enquiries land here.")
+                } else {
+                    LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
+                        items(conversations, key = { it.key }) { c ->
+                            ConversationRow(conversation = c, onClick = {
+                                if (c.items.size == 1) open(c.latest) else openPerson = c.key
+                            })
+                            HorizontalDivider()
+                        }
+                    }
+                }
             }
-            return@Column
+            InboxView.Reply, InboxView.Other -> {
+                val shown = if (view == InboxView.Reply) waiting else others.filter { it.inFolder(folder) }
+                if (shown.isEmpty()) {
+                    if (view == InboxView.Reply) {
+                        EmptyInbox("All replied to", "Nothing is waiting on you.")
+                    } else {
+                        EmptyInbox("Nothing here", "Suppliers, receipts, newsletters and automatic email land here.")
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
+                        items(shown, key = { it.key }) { item ->
+                            InboxRow(item = item, onClick = { open(item) })
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            }
         }
+    }
+}
 
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = 24.dp),
-        ) {
-            items(shown, key = { it.key }) { item ->
-                InboxRow(item = item, onClick = {
-                    openKey = item.key
-                    if (item is InboxItem.Mail) scope.launch { Mailbox.markRead(item.message.id) }
-                })
+@Composable
+private fun EmptyInbox(title: String, body: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            Icons.Outlined.Inbox,
+            null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(36.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** A person in the People list: name, their latest message, and how many. */
+@Composable
+private fun ConversationRow(conversation: Conversation, onClick: () -> Unit) {
+    val latest = conversation.latest
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 6.dp, end = 10.dp)
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (conversation.unread > 0) scheme.primary else Color.Transparent),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    conversation.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (conversation.unread > 0) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(shortTime(latest.at), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+            }
+            Text(
+                latest.snippet.ifBlank { latest.title },
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (conversation.isClient) StatusChip("Client", scheme.onSecondaryContainer, scheme.secondaryContainer)
+                else if (conversation.items.any { it is InboxItem.Web }) StatusChip("Enquiry", scheme.onSecondaryContainer, scheme.secondaryContainer)
+                if (conversation.waiting) StatusChip("Needs reply", scheme.onPrimaryContainer, scheme.primaryContainer)
+                if (conversation.items.size > 1) {
+                    StatusChip("${conversation.items.size} messages", scheme.onSurfaceVariant, scheme.surfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/** Everything from one person, website enquiry and emails together, newest first. */
+@Composable
+private fun PersonThread(
+    conversation: Conversation,
+    onBack: () -> Unit,
+    onOpen: (InboxItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+            TextButton(onClick = onBack) { Text("← People") }
+        }
+        Text(conversation.name, style = MaterialTheme.typography.titleLarge)
+        Text(
+            "${conversation.items.size} messages" + if (conversation.isClient) " · client" else "",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
+            items(conversation.items, key = { it.key }) { item ->
+                InboxRow(item = item, onClick = { onOpen(item) })
                 HorizontalDivider()
             }
         }

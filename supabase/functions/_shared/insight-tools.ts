@@ -349,7 +349,9 @@ export async function jobLengths(supabase: SupabaseClient, day: string) {
     .order("starts_at", { ascending: true });
   if (error) throw new Error(error.message);
   const jobs = (data ?? [])
-    .filter((j) => londonDay(j.starts_at) === day && j.status !== "cancelled")
+    .filter(
+      (j) => londonDay(j.starts_at) === day && j.status !== "cancelled" && j.status !== "on_hold",
+    )
     .map((j) => {
       const c = j.clients as unknown as { name?: string } | { name?: string }[] | null;
       const name = Array.isArray(c) ? c[0]?.name : c?.name;
@@ -472,7 +474,9 @@ async function jobsOn(supabase: SupabaseClient, day: string): Promise<DayJob[]> 
     .order("starts_at", { ascending: true });
   if (error) throw new Error(error.message);
   return (data ?? [])
-    .filter((j) => londonDay(j.starts_at) === day && j.status !== "cancelled")
+    .filter(
+      (j) => londonDay(j.starts_at) === day && j.status !== "cancelled" && j.status !== "on_hold",
+    )
     .map((j) => {
       const raw = j.clients as unknown as
         | { name?: string; address?: string | null }

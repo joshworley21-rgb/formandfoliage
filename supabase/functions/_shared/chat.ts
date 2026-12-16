@@ -780,7 +780,12 @@ export async function runTool(
         .limit(60);
       if (error) throw error;
       const jobs = (data ?? [])
-        .filter((job) => londonDate(new Date(job.starts_at)) === day && job.status !== "cancelled")
+        .filter(
+          (job) =>
+            londonDate(new Date(job.starts_at)) === day &&
+            job.status !== "cancelled" &&
+            job.status !== "on_hold",
+        )
         .map((job) => ({
           time: londonTime(job.starts_at),
           client: clientName(job),

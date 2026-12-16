@@ -12,7 +12,31 @@ data class DayRain(
     val millimetres: Double,
     val highC: Int? = null,
     val weatherCode: Int? = null,
+    val lowC: Int? = null,
+    /** Highest mean wind of the day, mph. */
+    val windMph: Int? = null,
+    /** Strongest gust of the day, mph. */
+    val gustMph: Int? = null,
 )
+
+/**
+ * Whether a day suits spraying weedkiller or feed: a guide only, from the
+ * usual label advice: little rain, light wind (drift), and not frosty or hot.
+ */
+enum class Spray(val label: String) { Good("Good for spraying"), Marginal("Spraying: marginal"), Poor("Not for spraying") }
+
+fun sprayFor(day: DayRain?): Spray? {
+    if (day?.windMph == null) return null
+    val wind = day.windMph
+    val gust = day.gustMph ?: wind
+    val tooCold = day.highC != null && day.highC < 5
+    val tooHot = day.highC != null && day.highC > 27
+    return when {
+        day.chancePercent >= 60 || day.millimetres >= 2.0 || wind > 12 || gust > 25 || tooCold || tooHot -> Spray.Poor
+        day.chancePercent >= 40 || wind > 8 || gust > 18 -> Spray.Marginal
+        else -> Spray.Good
+    }
+}
 
 /** What the sky is doing, from a WMO weather code, for the icon beside the date. */
 enum class Sky { Clear, PartCloud, Cloud, Fog, Rain, Snow, Storm }

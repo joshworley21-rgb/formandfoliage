@@ -120,7 +120,7 @@ internal fun RainRebookDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "Each visit keeps its booking until you save a new date. Texts open in your messages app for you to send.",
+                    "Each visit keeps its booking until you save a new date. Park one to take it off the Rota and rebook it from Home later. Texts open in your messages app for you to send.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -143,6 +143,21 @@ internal fun RainRebookDialog(
                                     }
                                 },
                             ) { Text("Save new date") }
+                            TextButton(
+                                enabled = !saving,
+                                onClick = {
+                                    scope.launch {
+                                        error = null
+                                        runCatching {
+                                            uk.co.jwgardenservices.crm.ui.dashboard.moveDraft(
+                                                job,
+                                                wet,
+                                                uk.co.jwgardenservices.crm.data.repository.ON_HOLD,
+                                            )?.let { saveJob(it) }
+                                        }.onFailure { error = it.friendly("Could not park that visit") }
+                                    }
+                                },
+                            ) { Text("Park, no date yet") }
                         }
                         RainRebook.Step.ToTell -> {
                             Text("Moved to ${row.bookedOn}. Not told yet.", style = MaterialTheme.typography.bodySmall)

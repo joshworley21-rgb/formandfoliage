@@ -139,7 +139,7 @@ object SiteWatch {
         val today = LocalDate.now()
         val now = System.currentTimeMillis()
         val clients = database.clientDao().observeAll().first().associateBy { it.id }
-        val jobs = database.scheduledJobDao().observeAll().first().filter { job ->
+        val jobs = database.scheduledJobDao().observeAll().first().filter { it.status != uk.co.jwgardenservices.crm.data.repository.ON_HOLD }.filter { job ->
             job.status != "cancelled" && parseTimestamp(job.startsAt)?.localDate() == today
         }
         val midnight = today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()

@@ -93,6 +93,13 @@ $$;
 REVOKE ALL ON FUNCTION public.ai_usage_today() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.ai_usage_today() TO authenticated;
 
+-- ---------- 20261216220000_job_on_hold.sql ----------
+
+-- "On hold": a booked visit taken off the rota without a new date yet (rain,
+-- client away, waiting on materials). It keeps its original time for
+-- reference and goes back to 'scheduled' when it's rebooked.
+ALTER TYPE public.job_status ADD VALUE IF NOT EXISTS 'on_hold';
+
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;
 CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
   version text PRIMARY KEY,
@@ -104,5 +111,7 @@ INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261216100000', 'garden_notes') ON CONFLICT (version) DO NOTHING;
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261216110000', 'ai_usage') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261216220000', 'job_on_hold') ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

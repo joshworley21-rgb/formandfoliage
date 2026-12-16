@@ -159,7 +159,7 @@ fun NeedsMarkingCard(state: CrmUiState, viewModel: CrmViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = { missing = job }, enabled = !state.saving) { Text("Missed") }
+                TextButton(onClick = { missing = job }, enabled = !state.saving) { Text("Didn't happen") }
                 Spacer(Modifier.width(4.dp))
                 PillButton(
                     label = "Finish",
@@ -190,16 +190,31 @@ fun NeedsMarkingCard(state: CrmUiState, viewModel: CrmViewModel) {
     missing?.let { job ->
         JwAlertDialog(
             onDismissRequest = { missing = null },
-            title = { Text("Mark as missed?") },
+            title = { Text("Didn't happen") },
             text = {
-                Text("${name(job)}, ${slot(job)}. It's kept as a record, charged at nothing and left off invoices.")
+                Text(
+                    "${name(job)}, ${slot(job)}.\n\nPark it to rebook later: it comes off the Rota and waits on Home under On hold.\n\n" +
+                        "Or mark it missed: kept as a record, charged at nothing and left off invoices.",
+                )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        save(job, 0.0, 0.0, null, "Missed visit", true, 0.0) { missing = null }
-                    },
-                ) { Text("Mark missed") }
+                Row {
+                    TextButton(
+                        onClick = {
+                            save(job, 0.0, 0.0, null, "Missed visit", true, 0.0) { missing = null }
+                        },
+                    ) { Text("Mark missed") }
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                error = null
+                                runCatching { parkJob(viewModel, job) }
+                                    .onFailure { error = it.friendly("Could not park that visit") }
+                                missing = null
+                            }
+                        },
+                    ) { Text("Park to rebook") }
+                }
             },
             dismissButton = { TextButton(onClick = { missing = null }) { Text("Cancel") } },
         )

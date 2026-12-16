@@ -22,6 +22,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -84,6 +85,9 @@ import uk.co.jwgardenservices.crm.data.remote.SupabaseProvider
 
 private const val PAGE_SIZE = 1000L
 
+/** A booked visit taken off the rota without a new date yet. */
+const val ON_HOLD = "on_hold"
+
 /**
  * Offline-first CRM data.
  *
@@ -116,7 +120,11 @@ class CrmRepository(
     fun observeClients(): Flow<List<Client>> = clients.observeAll()
     fun observeVisits(): Flow<List<Visit>> = visits.observeAll()
     fun observeInvoices(): Flow<List<Invoice>> = invoices.observeAll()
-    fun observeJobs(): Flow<List<ScheduledJob>> = jobs.observeAll()
+    /** Jobs on the rota: everything but visits parked "on hold". */
+    fun observeJobs(): Flow<List<ScheduledJob>> = jobs.observeAll().map { all -> all.filter { it.status != ON_HOLD } }
+
+    /** Every job, parked ones included. */
+    fun observeAllJobs(): Flow<List<ScheduledJob>> = jobs.observeAll()
     fun observeSettings(): Flow<Settings?> = settings.observe()
     fun observePendingWrites(): Flow<Int> = outbox.observeCount()
     fun observeFailedWrites(): Flow<List<OutboxEntry>> = outbox.observeFailed()
@@ -903,7 +911,7 @@ class CrmRepository(
             seriesId = existing?.seriesId,
             startsAt = startsAt,
             durationMinutes = duration,
-            status = existing?.status ?: "scheduled",
+            status = draft.status ?: existing?.status ?: "scheduled",
             notes = draft.notes.clean(),
             visitId = existing?.visitId,
             createdAt = existing?.createdAt,

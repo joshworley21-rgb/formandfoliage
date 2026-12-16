@@ -242,6 +242,8 @@ data class JobDraft(
     val time: String,
     val durationMinutes: Int,
     val notes: String? = null,
+    /** Set to change the status too: "on_hold" to park it, "scheduled" to rebook it. */
+    val status: String? = null,
 )
 
 /** A new repeating run, booked as real jobs up front. */

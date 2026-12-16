@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -79,20 +80,25 @@ object RainForecast {
         val lon = found["longitude"]?.jsonPrimitive?.content ?: return null
         val daily = get(
             "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
-                "&daily=precipitation_probability_max,precipitation_sum,temperature_2m_max,weather_code&timezone=auto&forecast_days=8",
+                "&daily=precipitation_probability_max,precipitation_sum,temperature_2m_max,temperature_2m_min,weather_code,wind_speed_10m_max,wind_gusts_10m_max" +
+                "&wind_speed_unit=mph&timezone=auto&forecast_days=8",
         )?.get("daily")?.jsonObject ?: return null
         val dates = daily["time"]?.jsonArray ?: return null
         val chances = daily["precipitation_probability_max"]?.jsonArray
         val amounts = daily["precipitation_sum"]?.jsonArray
         val highs = daily["temperature_2m_max"]?.jsonArray
         val codes = daily["weather_code"]?.jsonArray
+        val lows = daily["temperature_2m_min"]?.jsonArray
+        val winds = daily["wind_speed_10m_max"]?.jsonArray
+        val gusts = daily["wind_gusts_10m_max"]?.jsonArray
+        fun JsonArray?.int(i: Int) = this?.getOrNull(i)?.jsonPrimitive?.content?.toDoubleOrNull()?.let { Math.round(it).toInt() }
         return dates.mapIndexedNotNull { i, d ->
             val date = runCatching { LocalDate.parse(d.jsonPrimitive.content) }.getOrNull() ?: return@mapIndexedNotNull null
             val chance = chances?.getOrNull(i)?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt() ?: return@mapIndexedNotNull null
             val mm = amounts?.getOrNull(i)?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapIndexedNotNull null
             val high = highs?.getOrNull(i)?.jsonPrimitive?.content?.toDoubleOrNull()?.let { Math.round(it).toInt() }
             val code = codes?.getOrNull(i)?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt()
-            date to DayRain(chance, mm, high, code)
+            date to DayRain(chance, mm, high, code, lows.int(i), winds.int(i), gusts.int(i))
         }.toMap()
     }
 
@@ -111,20 +117,25 @@ object RainForecast {
 
     internal fun encode(days: Map<LocalDate, DayRain>): String =
         days.entries.joinToString(";") { (d, r) ->
-            "$d,${r.chancePercent},${r.millimetres},${r.highC ?: ""},${r.weatherCode ?: ""}"
+            "$d,${r.chancePercent},${r.millimetres},${r.highC ?: ""},${r.weatherCode ?: ""}," +
+                "${r.lowC ?: ""},${r.windMph ?: ""},${r.gustMph ?: ""}"
         }
 
     internal fun decode(text: String?): Map<LocalDate, DayRain> =
         text.orEmpty().split(';').mapNotNull { row ->
             val parts = row.split(',')
-            // Three fields from older saves; five once the high and weather code were added.
-            if (parts.size != 3 && parts.size != 5) return@mapNotNull null
+            // Three fields from older saves, five once the high and weather code were
+            // added, eight with the low and the wind.
+            if (parts.size != 3 && parts.size != 5 && parts.size != 8) return@mapNotNull null
             val date = runCatching { LocalDate.parse(parts[0]) }.getOrNull() ?: return@mapNotNull null
             date to DayRain(
                 parts[1].toIntOrNull() ?: 0,
                 parts[2].toDoubleOrNull() ?: 0.0,
                 parts.getOrNull(3)?.toIntOrNull(),
                 parts.getOrNull(4)?.toIntOrNull(),
+                parts.getOrNull(5)?.toIntOrNull(),
+                parts.getOrNull(6)?.toIntOrNull(),
+                parts.getOrNull(7)?.toIntOrNull(),
             )
         }.toMap()
 }

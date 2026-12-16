@@ -280,6 +280,11 @@ fun DashboardScreen(
             NeedsMarkingCard(state = state, viewModel = viewModel)
         }
 
+        // Visits taken off the rota that still need a new date.
+        item {
+            OnHoldCard(state = state, viewModel = viewModel, today = today)
+        }
+
         // What the team is waiting on you for: replies to send, quotes to nudge.
         item {
             uk.co.jwgardenservices.crm.ui.voice.TeamWaitingCard()
@@ -296,6 +301,11 @@ fun DashboardScreen(
 
         item {
             DueAgainCard(state = state, viewModel = viewModel)
+        }
+
+        // The week's weather: wind, rain and a spraying guide for planning.
+        item {
+            WeekWeatherCard(forecast = forecast, today = today)
         }
 
         // Week and month so far. "Logged" or "Logged + booked" by tap (and
