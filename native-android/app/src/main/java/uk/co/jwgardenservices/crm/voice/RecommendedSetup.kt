@@ -15,7 +15,7 @@ object RecommendedSetup {
         Listening("Nemotron", "live listening", NemotronDownloader.TOTAL_BYTES / MB),
         SecondLook("whisper.cpp small.en", "second look at each sentence", WhisperCppDownloader.TOTAL_BYTES / MB),
         FastModel("Qwen3 0.6B", "understanding, and answers on calls", LlmModel.Small.bytes / MB),
-        CleverModel("LFM2.5 1.2B", "typed chat", LlmModel.Large.bytes / MB),
+        CleverModel("Gemma 4 E2B", "typed chat", LlmModel.Best.bytes / MB),
     }
 
     private const val MB = 1024L * 1024L
@@ -25,7 +25,7 @@ object RecommendedSetup {
         Item.Listening -> NemotronDownloader.isInstalled(context)
         Item.SecondLook -> WhisperCppDownloader.isInstalled(context)
         Item.FastModel -> LocalLlm.isInstalled(context, LlmModel.Small)
-        Item.CleverModel -> LocalLlm.isInstalled(context, LlmModel.Large)
+        Item.CleverModel -> LocalLlm.isInstalled(context, LlmModel.Best)
     }
 
     fun missing(context: Context): List<Item> = Item.entries.filterNot { installed(context, it) }
@@ -38,7 +38,7 @@ object RecommendedSetup {
                 Item.Listening -> NemotronDownloader.start(context)
                 Item.SecondLook -> WhisperCppDownloader.start(context)
                 Item.FastModel -> LocalLlm.start(context, LlmModel.Small)
-                Item.CleverModel -> LocalLlm.start(context, LlmModel.Large)
+                Item.CleverModel -> LocalLlm.start(context, LlmModel.Best)
             }
         }
     }

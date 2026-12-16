@@ -1896,26 +1896,17 @@ private fun LocalModelsCard() {
                     "Loads when needed and closes after a few idle minutes.",
             )
             LocalModelRow(
-                model = LlmModel.Large,
-                blurb = "Clever. Used in typed chat, where it reads a summary of your diary, " +
-                    "money and clients to answer. Never used on a call. " +
-                    "Needs about 1.3 GB of free memory; without it the fast model answers.",
-            )
-            LocalModelRow(
                 model = LlmModel.Best,
-                blurb = "Cleverest. Google's Gemma 4 E2B: better reasoning, drafting and following " +
-                    "instructions than LFM2.5. When installed, typed chat uses it first. " +
-                    "A 2.5 GB download, best on Wi-Fi. Needs about 1.8 GB of free memory on the " +
-                    "graphics chip; without it LFM2.5 answers. Run the phone check after " +
-                    "downloading to compare their speed on this phone.",
+                blurb = "Main model for typed chat. Google's Gemma 4 E2B: the best answers this " +
+                    "phone can run, and it writes quickly. Reads a summary of your diary, " +
+                    "money and clients to answer. Never used on a call. A 2.5 GB download, " +
+                    "best on Wi-Fi. Needs about 1.8 GB of free memory.",
             )
             LocalModelRow(
-                model = LlmModel.Deep,
-                blurb = "Thinks hardest. Gemma 4 E4B: the strongest reasoning that fits a phone, " +
-                    "but about half the speed of E2B. When installed, typed chat uses it first. " +
-                    "A 3.5 GB download, best on Wi-Fi. Needs about 3.8 GB of free memory, which an " +
-                    "8 GB phone rarely has; without it E2B or LFM2.5 answers. Remove it to go back " +
-                    "to faster replies.",
+                model = LlmModel.Large,
+                blurb = "Backup for typed chat. Liquid AI's LFM3 1.7B answers when Gemma is not " +
+                    "installed or memory is short; it needs about 1.4 GB. A 1.4 GB download. " +
+                    "Replaces LFM2.5, whose file is deleted to free space.",
             )
         }
     }

@@ -2895,7 +2895,7 @@ class AssistantService : Service() {
     fun warmChat() {
         chatReleaseJob?.cancel()
         if (_callActive.value || !localThinking || lowBattery) return
-        if (!LocalLlm.isInstalled(this, LlmModel.Large)) return
+        if (LlmModel.clever.none { LocalLlm.isInstalled(this, it) }) return
         scope.launch {
             runCatching { speech.releaseIdle() }
             val started = System.currentTimeMillis()
