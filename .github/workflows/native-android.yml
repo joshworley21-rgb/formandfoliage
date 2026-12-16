@@ -100,9 +100,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Find the signing key
-        # Pull requests from forks cannot read repository secrets. Build a debug
-        # APK there rather than failing the whole check.
-        if: github.event_name != 'pull_request'
+        # Pull requests from forks cannot read repository secrets, so they get a
+        # debug APK rather than a failed check. Pull requests from this repo are
+        # signed with the real key like releases, so a test build installed on
+        # the phone can still be updated by the next release (a debug build is
+        # signed with a throwaway key, and Android refuses to update over it).
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           if [ -f "$COMMITTED_KEYSTORE" ]; then
             cp "$COMMITTED_KEYSTORE" "$RUNNER_TEMP/release.jks"
