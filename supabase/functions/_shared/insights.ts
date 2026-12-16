@@ -456,10 +456,24 @@ export function clientReturns(input: {
 // ---------------------------------------------------------------------------
 
 const STOP = new Set(
-  "a an and the of to for in on at with from by job jobs work garden gardens back front small large big general some few".split(
-    " ",
-  ),
+  (
+    "a an and the of to for in on at with from by job jobs work some few " +
+    "bag bags tip tips trip trips load loads hour hours visit visits done plus also then " +
+    "usual regular normal quick full half day days"
+  ).split(" "),
 );
+
+/** Words that narrow a job down but are often left out ("garden clearance" vs "clearance"). */
+const GENERIC = new Set([
+  "garden",
+  "back",
+  "front",
+  "small",
+  "larg",
+  "big",
+  "general",
+  "overgrown",
+]);
 
 /** A rough stem, so "hedges", "hedge" and "hedging" match, and "trimming" matches "trim". */
 export function stem(word: string): string {
@@ -511,6 +525,10 @@ export type PriceCheck = {
   /** proposed - suggested, when a price was given. */
   difference: number | null;
   confidence: "none" | "low" | "fair" | "good";
+  /** The words the past jobs were matched on. */
+  matchedOn: string[];
+  /** True when the narrowing words (like "garden") had to be dropped to find enough. */
+  broadened: boolean;
 };
 
 export function priceCheck(input: {
@@ -522,14 +540,29 @@ export function priceCheck(input: {
   today: string;
 }): PriceCheck {
   const words = keywords(input.job);
+  const core = words.filter((w) => !GENERIC.has(w));
   const names = new Map(input.clients.map((c) => [c.id, c.name]));
   const since = addDays(input.today, -730);
-  const similar = input.visits
-    .filter(
-      (v) =>
-        counts(v) && num(v.hours) > 0 && v.visit_date >= since && matchesJob(v.description, words),
-    )
-    .sort((a, b) => b.visit_date.localeCompare(a.visit_date));
+  const matching = (list: string[]) =>
+    input.visits
+      .filter(
+        (v) =>
+          counts(v) && num(v.hours) > 0 && v.visit_date >= since && matchesJob(v.description, list),
+      )
+      .sort((a, b) => b.visit_date.localeCompare(a.visit_date));
+  // Exact first ("garden clearance"); only when that finds fewer than three,
+  // drop the narrowing words ("clearance"), and say so.
+  let similar = matching(words);
+  let matchedOn = words;
+  let broadened = false;
+  if (similar.length < 3 && core.length && core.length < words.length) {
+    const wider = matching(core);
+    if (wider.length > similar.length) {
+      similar = wider;
+      matchedOn = core;
+      broadened = true;
+    }
+  }
   const medianHours = round2(median(similar.map((v) => num(v.hours))));
   const medianMaterials = round2(median(similar.map((v) => num(v.materials_cost))));
   const medianCharged = round2(median(similar.map((v) => num(v.amount))));
@@ -566,6 +599,8 @@ export function priceCheck(input: {
           : similar.length < 8
             ? "fair"
             : "good",
+    matchedOn,
+    broadened,
   };
 }
 
@@ -747,18 +782,35 @@ export function quoteChances(quotes: QuoteRow[], today: string): QuoteChances {
           reason: `only ${decided.length} answered quotes so far; needs ${MIN_HISTORY}`,
         };
       }
-      // Of the quotes that were still open at this age, how many were won.
-      const stillOpen = decided.filter((d) => d.days >= age);
-      const k = 4; // smoothing: worth four quotes at the overall rate
-      let p = (stillOpen.filter((d) => d.won).length + k * winRate) / (stillOpen.length + k);
+      // Still unanswered at this age: how likely is a yes, given how long your
+      // wins usually take and how long your losses (refusals and silences) do?
+      // Bayes on smoothed shares, so an age no win has ever reached counts
+      // against the quote instead of falling back to the overall rate.
+      const wins = decided.filter((d) => d.won);
+      const losses = decided.filter((d) => !d.won);
+      const winsLater = wins.filter((d) => d.days >= age).length;
+      const lossesLater = losses.filter((d) => d.days >= age).length;
+      const pWinLate = (winsLater + 0.5) / (wins.length + 1);
+      const pLossLate = (lossesLater + 0.5) / (losses.length + 1);
+      let p = (winRate * pWinLate) / (winRate * pWinLate + (1 - winRate) * pLossLate);
       const band = num(q.total) > middle ? above : atOrBelow;
-      if (band.length >= 4 && winRate > 0) {
-        const lean = (rateOf(band) * band.length + k * winRate) / (band.length + k) / winRate;
-        p *= lean;
+      const k = 4; // the band's rate is pulled towards the overall rate, worth four quotes
+      if (band.length >= 4 && winRate > 0 && winRate < 1) {
+        const bandRate = (rateOf(band) * band.length + k * winRate) / (band.length + k);
+        // Shift the odds by how much better or worse this price band does.
+        const odds = (p / (1 - p)) * (bandRate / (1 - bandRate) / (winRate / (1 - winRate)));
+        p = odds / (1 + odds);
       }
+      // Silence past the point every win has come back by usually means no,
+      // even when past refusals came back quickly too.
+      if (age > 0 && wins.length && winsLater === 0) p = Math.min(p, 0.15);
       p = Math.min(0.95, Math.max(0.03, p));
       const parts = [
-        `${stillOpen.length} past quotes were still unanswered after ${age} days, ${stillOpen.filter((d) => d.won).length} of them won`,
+        age === 0
+          ? `sent today; you win ${Math.round(winRate * 100)}% of quotes`
+          : winsLater === 0
+            ? `none of your ${wins.length} wins took ${age} days or more to come back`
+            : `${winsLater} of your ${wins.length} wins came back after ${age} days or more`,
       ];
       if (band.length >= 4) {
         parts.push(

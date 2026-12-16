@@ -60,6 +60,7 @@ export type MonthReport = {
   paidIn: string;
   materials: string;
   runningCosts: string;
+  /** "£2,550.00 profit" or "a loss of £165.00" */
   profit: string;
   hours: number;
   workChange: number | null; // percent against the month before
@@ -78,7 +79,7 @@ export function monthlySummary(r: MonthReport): string {
         : `, ${Math.abs(r.workChange)}% ${r.workChange > 0 ? "up on" : "down on"} the month before`;
   const parts = [
     `${r.month}: ${r.workDone} of work done over ${r.hours} hours${change}.`,
-    `${r.paidIn} came in. Materials ${r.materials}, running costs ${r.runningCosts}, leaving ${r.profit} profit.`,
+    `${r.paidIn} came in. Materials ${r.materials}, running costs ${r.runningCosts}, leaving ${r.profit}.`,
     `Still owed: ${r.outstanding}; still to invoice: ${r.unbilled}.`,
   ];
   if (r.belowTarget.length) {

@@ -74,7 +74,7 @@ const londonClock = (iso: string) =>
   );
 
 const gbp = (n: number) =>
-  `£${n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  `${n < 0 ? "-" : ""}£${Math.abs(n).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function loadClients(supabase: SupabaseClient): Promise<ClientRow[]> {
   return all<ClientRow>((a, b) =>
@@ -166,7 +166,9 @@ export async function businessNumbers(supabase: SupabaseClient, today: string) {
       .slice(0, 8)
       .map((i) => `${i.number} ${i.client} ${gbp(i.balance)}, ${i.daysOverdue} days overdue`),
     unbilledWork: `${gbp(money.unbilled)} from ${money.unbilledVisits} visit(s) not yet invoiced`,
-    thisMonth: month(money.thisMonth),
+    // The month so far: running costs are the whole month's, so early on it
+    // looks like a loss. Say "so far" when quoting it.
+    thisMonthSoFar: month(money.thisMonth),
     lastMonth: month(money.lastMonth),
     profitNote:
       labourRate > 0
@@ -237,6 +239,9 @@ export async function priceFromHistory(
   return {
     job,
     similarJobs: check.similarVisits,
+    matchedOn: check.broadened
+      ? `any job mentioning ${check.matchedOn.join(" and ")} (not enough mentioning all of "${job}")`
+      : check.matchedOn.join(" and "),
     confidence: check.confidence,
     usualHours: check.medianHours,
     usualMaterials: gbp(check.medianMaterials),
@@ -763,7 +768,7 @@ export async function monthReport(
     paidIn: gbp(last.paidIn),
     materials: gbp(last.materials),
     runningCosts: gbp(last.runningCosts),
-    profit: gbp(last.profit),
+    profit: last.profit >= 0 ? `${gbp(last.profit)} profit` : `a loss of ${gbp(-last.profit)}`,
     hours: last.hours,
     workChange:
       before.workDone > 0

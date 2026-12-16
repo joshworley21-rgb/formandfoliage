@@ -49,7 +49,7 @@ test("the month's summary", () => {
       paidIn: "£2,900.00",
       materials: "£240.00",
       runningCosts: "£410.00",
-      profit: "£2,550.00",
+      profit: "£2,550.00 profit",
       hours: 96,
       workChange: -12,
       outstanding: "£1,840.00",

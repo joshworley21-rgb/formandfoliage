@@ -4,7 +4,7 @@
 //          as cards with Read and Draft reply (drafted when asked)
 //   Rowan  once a day: quotes that have gone quiet, with nudges ready
 //   Basil  once a day: invoices overdue
-//   Sage   mornings: today's round; from 4pm: tomorrow's
+//   Sage   from 4pm: tomorrow's round, with weather and driving
 //   Fern   once a week (from Thursday), if work was logged: two posts
 //   Ivy    mornings (6-11): a briefing from everyone's figures
 //   Basil  early each month: the month just gone
@@ -385,7 +385,8 @@ async function basil(ctx: Ctx, out: TeamRow[]): Promise<void> {
 async function sage(ctx: Ctx, out: TeamRow[]): Promise<void> {
   const hour = londonHour();
   const today = londonDate();
-  const which = hour >= 16 ? "tomorrow" : hour < 11 ? "today" : null;
+  // Mornings are Ivy's briefing, which covers today; Sage plans tomorrow.
+  const which = hour >= 16 ? "tomorrow" : null;
   if (!which) return;
   const key = `sage-${which}-${today}`;
   if (await posted(ctx.userId, key)) return;
@@ -397,7 +398,7 @@ async function sage(ctx: Ctx, out: TeamRow[]): Promise<void> {
   let extra = "";
   if (jobs.length) {
     // Weather and driving for the round, when the postcodes and forecast allow.
-    const day = which === "today" ? today : addDays(today, 1);
+    const day = addDays(today, 1);
     const plan = (await roundPlan(ctx.supabase, day).catch(() => null)) as Record<
       string,
       unknown
@@ -419,11 +420,11 @@ async function sage(ctx: Ctx, out: TeamRow[]): Promise<void> {
     }
   }
   const content = jobs.length
-    ? `${which === "today" ? "Today" : "Tomorrow"}: ${jobs.length} job${jobs.length === 1 ? "" : "s"}. ` +
+    ? `Tomorrow: ${jobs.length} job${jobs.length === 1 ? "" : "s"}. ` +
       jobs.map((j) => `${j.time} ${j.client}`).join(", ") +
       "." +
       extra
-    : `Nothing on the rota ${which === "today" ? "today" : "tomorrow"}.`;
+    : "Nothing on the rota tomorrow.";
   const row = await postUpdate(ctx.userId, "sage", content, {
     actions: [{ type: "open", screen: "schedule", label: "Open the rota" }],
     dedupeKey: key,

@@ -20,6 +20,7 @@ import {
 import { adminClient, type SupabaseClient } from "./supabase.ts";
 import { aiChat } from "./ai.ts";
 import { businessBriefing } from "./briefing.ts";
+import { postcodeIn } from "./geo.ts";
 import { forgetNote, handOver, loadNotes, notesForPrompt, saveNote } from "./team-notes.ts";
 import {
   businessNumbers,
@@ -266,7 +267,7 @@ const TOOLS = [
   {
     name: "fits_round",
     description:
-      "Which days in the next fortnight a new address fits the round best: the estimated drive from the nearest job already booked each day. Use for new enquiries and fitting in extra work. Needs a full UK postcode.",
+      "Which days in the next fortnight a new address fits the round best: the estimated drive from the nearest job already booked each day. Use for new enquiries (list_enquiries gives their postcode) and fitting in extra work. Needs a full UK postcode.",
     parameters: {
       type: "object",
       properties: { address: { type: "string", description: "The address or just the postcode." } },
@@ -430,7 +431,7 @@ export const HELPERS: Record<
     name: "Fern",
     role: "Social",
     focus:
-      "social media posts written from the jobs, in the owner's own voice and rules, finished jobs worth showing off, seasonal campaigns and review requests",
+      "social media posts written from the jobs, in the owner's own voice and rules, finished jobs worth showing off, and seasonal campaigns",
     manner:
       "creative, enthusiastic and commercially aware; proud of the work, writes as the owner, never as herself",
   },
@@ -612,7 +613,7 @@ export async function runTool(
       const status = clean(args.status, 12) || "new";
       let query = supabase
         .from("enquiries")
-        .select("id, name, status, message, email, phone, created_at")
+        .select("id, name, status, message, email, phone, address, created_at")
         .order("created_at", { ascending: false })
         .limit(15);
       if (status === "new" || status === "contacted") query = query.eq("status", status);
@@ -636,6 +637,8 @@ export async function runTool(
         message: snippet(row.message),
         canEmail: Boolean(row.email),
         canText: Boolean(row.phone),
+        // For fits_round: from the address, or the message when that's where they put it.
+        postcode: postcodeIn(row.address) ?? postcodeIn(row.message),
       }));
     }
 

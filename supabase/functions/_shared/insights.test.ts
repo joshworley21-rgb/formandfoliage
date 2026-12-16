@@ -514,3 +514,60 @@ describe("rebooking", () => {
     expect(result.occasional[0].notHad).toEqual(["hedge", "trimming"]);
   });
 });
+
+describe("audit fixes", () => {
+  test("a garden clearance is priced from garden clearances, broadening only when there are too few", () => {
+    const visits = [
+      visit({ description: "Garden clearance", hours: 6, materials_cost: 60 }),
+      visit({ description: "Garden clearance and tip run", hours: 7, materials_cost: 70 }),
+      visit({ description: "Back garden clearance", hours: 5, materials_cost: 65 }),
+      visit({ description: "Leaf clearance", hours: 1, materials_cost: 0 }),
+      visit({ description: "Leaf clearance", hours: 1, materials_cost: 0 }),
+    ];
+    const exact = priceCheck({
+      job: "garden clearance",
+      visits,
+      clients,
+      target: 30,
+      today: TODAY,
+    });
+    expect(exact.similarVisits).toBe(3);
+    expect(exact.broadened).toBe(false);
+    const few = priceCheck({
+      job: "garden clearance",
+      visits: visits.slice(2),
+      clients,
+      target: 30,
+      today: TODAY,
+    });
+    expect(few.broadened).toBe(true);
+    expect(few.matchedOn).toEqual(["clearanc"]);
+  });
+
+  test("a quote quieter than any win has ever been is given low odds", () => {
+    const q = (over: Partial<QuoteRow>): QuoteRow => ({
+      id: "q",
+      number: "Q",
+      contact_name: "C",
+      total: 200,
+      status: "accepted",
+      issue_date: "2026-09-01",
+      sent_at: "2026-09-01T09:00:00Z",
+      decided_at: "2026-09-04T09:00:00Z",
+      valid_until: null,
+      ...over,
+    });
+    const history: QuoteRow[] = [];
+    for (let i = 0; i < 6; i++) history.push(q({ number: `W${i}` }));
+    for (let i = 0; i < 4; i++) history.push(q({ number: `D${i}`, status: "declined" }));
+    const quiet = q({
+      number: "QUIET",
+      status: "sent",
+      decided_at: null,
+      sent_at: "2026-11-20T09:00:00Z",
+    });
+    const result = quoteChances([...history, quiet], TODAY);
+    expect(result.open[0].chance!).toBeLessThan(40);
+    expect(result.open[0].reason).toContain("none of your 6 wins took 25 days or more");
+  });
+});
