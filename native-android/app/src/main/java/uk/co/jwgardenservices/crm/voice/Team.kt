@@ -52,35 +52,35 @@ enum class Helper(
         "Ivy",
         "Office",
         "Email, website enquiries and missed calls.",
-        listOf("Any emails I need to answer?", "Reply to the new enquiries", "Any missed calls?", "Sort my inbox"),
+        listOf("Any emails I need to answer?", "Reply to the new enquiries", "Which day would the new enquiry fit?", "Any missed calls?"),
     ),
     Rowan(
         "rowan",
         "Rowan",
         "Sales",
         "Quotes gone quiet, rebooking, reviews.",
-        listOf("Who should I chase?", "Nudge the oldest quote", "Which quotes are still open?"),
+        listOf("Who should I chase?", "Chances on my open quotes?", "Price a garden clearance", "Who should I rebook?"),
     ),
     Fern(
         "fern",
         "Fern",
         "Social",
         "Posts written from your jobs.",
-        listOf("Write an Instagram post", "A Facebook post about this week", "A Google post: now booking"),
+        listOf("What should I post about?", "Write an Instagram post", "A seasonal campaign idea", "A Google post: now booking"),
     ),
     Basil(
         "basil",
         "Basil",
         "Books",
         "Invoices, money owed, payments and costs.",
-        listOf("Who owes me money?", "What's overdue?", "How much is unbilled?"),
+        listOf("How's this month looking?", "Who owes me money?", "Which clients earn least per hour?", "Any payments that don't add up?"),
     ),
     Sage(
         "sage",
         "Sage",
         "Rota & jobs",
         "Your round, the rota and logging work.",
-        listOf("What's on today?", "What's on tomorrow?", "Log 2 hours at …"),
+        listOf("Plan tomorrow's round", "Will rain affect this week?", "Will tomorrow run over?", "Log 2 hours at …"),
     ),
     /** The floating button's general helper: not one of the team threads. */
     Assistant(
@@ -506,6 +506,26 @@ object TeamStore {
             Notes.serializer(),
         ).notes
     }
+
+    @Serializable
+    private data class Learned(val rule: String = "")
+
+    /**
+     * The owner changed a drafted [original] into [edited] before sending it:
+     * a lasting preference to offer as a team note, or null. Never saves.
+     */
+    suspend fun learn(kind: String, original: String, edited: String): String? = runCatching {
+        if (original.trim() == edited.trim()) return@runCatching null
+        call(
+            "learn",
+            buildJsonObject {
+                put("kind", kind)
+                put("original", original.take(4000))
+                put("edited", edited.take(4000))
+            },
+            Learned.serializer(),
+        ).rule.trim().ifBlank { null }
+    }.getOrNull()
 
     suspend fun deleteNote(id: String): Result<List<Note>> = runCatching {
         call(
