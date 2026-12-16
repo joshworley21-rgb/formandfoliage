@@ -101,11 +101,32 @@ export async function forgetNote(
   return { forgotten: true, note: match[0].content };
 }
 
+/** Checks a hand-over before anything runs: the teammate, and that there's a brief. */
+export function checkHandOver(
+  from: HelperId,
+  to: string,
+  message: string,
+): { ok: true; target: HelperId; text: string } | { ok: false; reason: string } {
+  const target = clean(to, 20).toLowerCase() as HelperId;
+  if (!TEAM.includes(target))
+    return { ok: false, reason: `Hand over to one of: ${TEAM.join(", ")}.` };
+  if (target === from) return { ok: false, reason: "That's your own job; do it now." };
+  const text = clean(message, 800);
+  if (!text) return { ok: false, reason: "Say what they need to do." };
+  return { ok: true, target, text };
+}
+
+/**
+ * Posts a hand-over in the teammate's thread, unread. With [done], what the
+ * teammate did with it straight away (their reply and any cards); without, the
+ * brief alone, for them to pick up when the owner opens their thread.
+ */
 export async function handOver(
   userId: string,
   from: HelperId,
   to: string,
   message: string,
+  done?: { reply: string; actions: unknown[] },
 ): Promise<{ handedOver: boolean; to?: string; reason?: string }> {
   const target = clean(to, 20).toLowerCase() as HelperId;
   if (!TEAM.includes(target)) {
@@ -122,7 +143,10 @@ export async function handOver(
       helper: target,
       author: "helper",
       speaker: target,
-      content: `${sender} passed this to me: ${text}`,
+      content: done
+        ? `${sender} passed me: ${text}\n\n${done.reply}`
+        : `${sender} passed this to me: ${text}`,
+      actions: done?.actions ?? [],
       kind: "update",
       // Unread, so it shows on the teammate's thread until the owner opens it.
       read_at: null,

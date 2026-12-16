@@ -21,6 +21,8 @@ internal fun FieldReviewCard(state: CrmUiState, today: LocalDate, openRota: () -
     val owner = state.settings?.userId ?: return
     val prefs = remember(owner) { context.getSharedPreferences("field-review-$owner", Context.MODE_PRIVATE) }
     var page by remember(owner) { mutableStateOf("") }
+    // Folded to one line on Home; the field work comes first.
+    var open by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf(false) }
     val forecast by RainForecast.days.collectAsStateWithLifecycle()
     val tomorrow = today.plusDays(1)
     val gaps = remember(state.jobs, tomorrow) { diaryGaps(state.jobs, tomorrow) }
@@ -30,8 +32,14 @@ internal fun FieldReviewCard(state: CrmUiState, today: LocalDate, openRota: () -
     val fmt = { n: Double -> "%.1f".format(Locale.UK, n) }
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Text("Business review", style = MaterialTheme.typography.titleLarge)
-            Text("${fmt(hours)}h free over the next 7 days", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Business review", style = MaterialTheme.typography.titleMedium)
+                    Text("${fmt(hours)}h free over the next 7 days", style = MaterialTheme.typography.bodyMedium)
+                }
+                TextButton(onClick = { open = !open }) { Text(if (open) "Hide" else "Open") }
+            }
+            if (open) {
             Text("Mon–Fri, 08:00–17:00 · 15 min either side of bookings", style = MaterialTheme.typography.bodySmall)
             Row {
                 listOf("Rates", "Diary", "Records").forEach { name ->
@@ -108,6 +116,7 @@ internal fun FieldReviewCard(state: CrmUiState, today: LocalDate, openRota: () -
                 }
             }
             if (page == "Records") GardenLog(state, prefs, today)
+            }
         }
     }
 }

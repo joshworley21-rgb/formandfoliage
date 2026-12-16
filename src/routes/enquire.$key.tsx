@@ -1,11 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { LOGO_URL } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { checkEnquiry, type EnquiryErrors } from "@/lib/enquiry-rules";
 import { submitEnquiry } from "@/lib/public-api";
 
 export const Route = createFileRoute("/enquire/$key")({
@@ -30,21 +31,53 @@ export const Route = createFileRoute("/enquire/$key")({
 });
 
 const EMPTY = { name: "", email: "", phone: "", address: "", message: "", website: "" };
+const ORDER = ["name", "email", "phone", "address", "message"] as const;
+
+/** A field's error, read out with the field by screen readers. */
+function FieldError({ id, message }: { id: string; message?: string | undefined }) {
+  if (!message) return null;
+  return (
+    <p id={id} className="text-sm text-destructive">
+      {message}
+    </p>
+  );
+}
 
 function EnquiryFormPage() {
   const { key } = Route.useParams();
   const [form, setForm] = useState(EMPTY);
   const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<EnquiryErrors>({});
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function update(field: keyof typeof EMPTY, value: string) {
+    const next = { ...form, [field]: value };
+    setForm(next);
+    // Once a problem has been shown, clear it as soon as it's fixed.
+    if (Object.keys(errors).length) setErrors(checkEnquiry(next));
+  }
+
+  function describedBy(field: keyof EnquiryErrors, hint?: string) {
+    return [hint, errors[field] ? `${field}-error` : null].filter(Boolean).join(" ") || undefined;
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    const found = checkEnquiry(form);
+    setErrors(found);
+    const first = ORDER.find((field) => found[field]);
+    if (first) {
+      formRef.current?.querySelector<HTMLElement>(`#${first}`)?.focus();
+      return;
+    }
     setState("sending");
     try {
       await submitEnquiry({ ...form, key, source: "website form" });
       setState("sent");
       setForm(EMPTY);
+      setErrors({});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send your enquiry");
       setState("idle");
@@ -66,7 +99,7 @@ function EnquiryFormPage() {
       <Card>
         <CardContent className="py-6">
           {state === "sent" ? (
-            <div className="space-y-4 text-center">
+            <div className="space-y-4 text-center" role="status">
               <p className="text-base font-medium text-foreground">Thanks — enquiry received.</p>
               <p className="text-sm text-muted-foreground">
                 We'll be in touch using the details you gave us.
@@ -76,61 +109,96 @@ function EnquiryFormPage() {
               </Button>
             </div>
           ) : (
-            <form className="space-y-3" onSubmit={submit}>
+            <form ref={formRef} className="space-y-4" onSubmit={submit} noValidate>
               <div className="space-y-1.5">
                 <Label htmlFor="name">Name</Label>
                 <Input
                   id="name"
+                  name="name"
+                  autoComplete="name"
                   required
                   maxLength={120}
                   value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  aria-invalid={Boolean(errors.name)}
+                  aria-describedby={describedBy("name")}
+                  onChange={(e) => update("name", e.target.value)}
                 />
+                <FieldError id="name-error" message={errors.name} />
               </div>
+
+              <fieldset className="space-y-3">
+                <legend className="text-sm font-medium text-foreground">How can we reply?</legend>
+                <p id="contact-hint" className="text-sm text-muted-foreground">
+                  An email address or a phone number — either is fine.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="email">Email</Label>
+                    <Input
+                      id="email"
+                      name="email"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      maxLength={255}
+                      value={form.email}
+                      aria-invalid={Boolean(errors.email)}
+                      aria-describedby={describedBy("email", "contact-hint")}
+                      onChange={(e) => update("email", e.target.value)}
+                    />
+                    <FieldError id="email-error" message={errors.email} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="phone">Phone number</Label>
+                    <Input
+                      id="phone"
+                      name="phone"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      maxLength={40}
+                      value={form.phone}
+                      aria-invalid={Boolean(errors.phone)}
+                      aria-describedby={describedBy("phone", "contact-hint")}
+                      onChange={(e) => update("phone", e.target.value)}
+                    />
+                    <FieldError id="phone-error" message={errors.phone} />
+                  </div>
+                </div>
+              </fieldset>
+
               <div className="space-y-1.5">
-                <Label htmlFor="address">Address</Label>
-                <Textarea
+                <Label htmlFor="address">Postcode or town</Label>
+                <Input
                   id="address"
-                  rows={2}
+                  name="address"
+                  autoComplete="postal-code"
                   maxLength={400}
+                  placeholder="HP22 5AB"
                   value={form.address}
-                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                  aria-describedby="address-hint"
+                  onChange={(e) => update("address", e.target.value)}
                 />
+                <p id="address-hint" className="text-sm text-muted-foreground">
+                  So we can see where you are. We'll ask for the full address when we book.
+                </p>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="email">Email</Label>
-                  <Input
-                    id="email"
-                    type="email"
-                    maxLength={255}
-                    value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="phone">Phone number</Label>
-                  <Input
-                    id="phone"
-                    maxLength={40}
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  />
-                </div>
-              </div>
+
               <div className="space-y-1.5">
-                <Label htmlFor="message">Description of job(s) required</Label>
+                <Label htmlFor="message">What would you like done?</Label>
                 <Textarea
                   id="message"
+                  name="message"
                   rows={5}
                   maxLength={4000}
                   placeholder="Lawn cutting fortnightly, hedge trimmed, borders tidied…"
                   value={form.message}
-                  onChange={(e) => setForm({ ...form, message: e.target.value })}
+                  onChange={(e) => update("message", e.target.value)}
                 />
               </div>
               <input
                 type="text"
+                name="website"
                 tabIndex={-1}
                 autoComplete="off"
                 aria-hidden="true"
@@ -138,7 +206,11 @@ function EnquiryFormPage() {
                 value={form.website}
                 onChange={(e) => setForm({ ...form, website: e.target.value })}
               />
-              {error ? <p className="text-sm text-destructive">{error}</p> : null}
+              {error ? (
+                <p className="text-sm text-destructive" role="alert">
+                  {error}
+                </p>
+              ) : null}
               <Button type="submit" className="w-full" disabled={state === "sending"}>
                 {state === "sending" ? "Sending…" : "Send enquiry"}
               </Button>

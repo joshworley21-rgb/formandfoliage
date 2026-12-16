@@ -206,6 +206,12 @@ fun DashboardScreen(
         .mapValues { (_, visits) -> visits.sumOf { it.amount } }
         .maxByOrNull { it.value }
 
+    // Finish visit, opened from the job on site now.
+    var finishing by remember { mutableStateOf<uk.co.jwgardenservices.crm.data.model.ScheduledJob?>(null) }
+    finishing?.let { job ->
+        FinishVisitDialog(job = job, state = state, viewModel = viewModel, onClose = { finishing = null })
+    }
+
     if (state.loading) {
         Column(modifier = Modifier.fillMaxSize()) {
             CompactScreenHeader(title = "Home")
@@ -264,10 +270,14 @@ fun DashboardScreen(
                 onOpenSchedule = onOpenSchedule,
                 onOpenInvoices = onOpenInvoices,
                 onOpenBusiness = onOpenBusiness,
+                onFinish = { finishing = it },
             )
         }
+        // Straight under the next job: visits done but not yet marked, so the
+        // day's work is finished while it's fresh. (Changes still waiting for
+        // signal show in the banner above every screen.)
         item {
-            FieldReviewCard(state, today, onOpenSchedule, onOpenSecretary)
+            NeedsMarkingCard(state = state, viewModel = viewModel)
         }
 
         // What the team is waiting on you for: replies to send, quotes to nudge.
@@ -285,15 +295,19 @@ fun DashboardScreen(
         }
 
         item {
-            NeedsMarkingCard(state = state, viewModel = viewModel)
-        }
-
-        item {
             DueAgainCard(state = state, viewModel = viewModel)
         }
 
-        // Week and month so far, swipe for done + booked (moved down from the header).
+        // Week and month so far. "Logged" or "Logged + booked" by tap (and
+        // TalkBack); the old swipe still works too.
         item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SegmentedPillTabs(
+                options = listOf(false, true),
+                selected = projected,
+                onSelect = { projected = it },
+                label = { if (it) "Logged + booked" else "Logged" },
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -315,7 +329,7 @@ fun DashboardScreen(
                     projectedValue = moneyCompact(weekProjected),
                     projected = projected,
                     detail = "${weekVisits.size} ${if (weekVisits.size == 1) "visit" else "visits"} · so far",
-                    hint = if (projected) "Done + booked, as on the Rota" else "Swipe for done + booked →",
+                    hint = if (projected) "Done + booked, as on the Rota" else "Work logged so far",
                     modifier = Modifier.weight(1f),
                 )
                 HomeStat(
@@ -324,10 +338,16 @@ fun DashboardScreen(
                     projectedValue = moneyCompact(monthProjected),
                     projected = projected,
                     detail = "${monthVisits.size} ${if (monthVisits.size == 1) "visit" else "visits"} · so far",
-                    hint = if (projected) "Done + booked this month" else "Swipe for done + booked →",
+                    hint = if (projected) "Done + booked this month" else "Work logged so far",
                     modifier = Modifier.weight(1f),
                 )
             }
+            }
+        }
+
+        // The business review, folded to one line: the detail is a tap away.
+        item {
+            FieldReviewCard(state, today, onOpenSchedule, onOpenSecretary)
         }
 
         if (state.error != null) {

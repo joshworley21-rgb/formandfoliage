@@ -6,6 +6,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,8 +21,8 @@ import androidx.compose.ui.Modifier
 import java.util.Locale
 
 /**
- * Drop-down pickers for times of day and for hours worked, so nothing has to be
- * typed. Values keep the shape the app already stores: "HH:mm" for a time, and
+ * Drop-down pickers for times of day, and a box for hours worked that can be
+ * typed into or picked from a list. Values keep the shape the app already stores: "HH:mm" for a time, and
  * a plain decimal string ("2.5") for hours.
  */
 object TimeChoices {
@@ -92,6 +96,12 @@ fun TimeDropdown(
     )
 }
 
+/**
+ * Hours worked, typed or picked. Type "2.5", "2:30", "2h 30", "90m" or "2½";
+ * or open the list for quarter-hour steps. [value] and [onValueChange] keep
+ * the stored shape, a plain decimal ("2.5"); while what's typed can't be read
+ * yet, [onValueChange] gets "" and the box says what it expects.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HoursDropdown(
@@ -101,17 +111,67 @@ fun HoursDropdown(
     label: String = "Hours",
     enabled: Boolean = true,
 ) {
-    val options = remember(value) { TimeChoices.hourOptions(value) }
-    PickerField(
-        shown = if (value.isBlank()) "" else TimeChoices.hoursLabel(value),
-        options = options,
-        optionLabel = TimeChoices::hoursLabel,
-        label = label,
-        placeholder = "Pick hours",
-        enabled = enabled,
+    // What's in the box; kept apart from [value] so "2:" can be typed on the way to "2:30".
+    var typed by remember { mutableStateOf(value) }
+    LaunchedEffect(value) {
+        val current = uk.co.jwgardenservices.crm.domain.VisitNote.parseHours(typed)
+        val incoming = value.toDoubleOrNull()
+        if (incoming != current && !(value.isBlank() && current == null)) typed = value
+    }
+    var expanded by remember { mutableStateOf(false) }
+    val parsed = uk.co.jwgardenservices.crm.domain.VisitNote.parseHours(typed)
+    val unreadable = typed.isNotBlank() && parsed == null
+    ExposedDropdownMenuBox(
+        expanded = expanded && enabled,
+        onExpandedChange = { if (enabled) expanded = !expanded },
         modifier = modifier,
-        onPick = onValueChange,
-    )
+    ) {
+        OutlinedTextField(
+            value = typed,
+            onValueChange = { text ->
+                typed = text
+                val hours = uk.co.jwgardenservices.crm.domain.VisitNote.parseHours(text)
+                onValueChange(hours?.let(TimeChoices::hoursText).orEmpty())
+            },
+            enabled = enabled,
+            singleLine = true,
+            label = { Text(label) },
+            placeholder = { Text("e.g. 2.5 or 2:30") },
+            isError = unreadable,
+            supportingText = {
+                when {
+                    unreadable -> Text("Try 2.5, 2:30 or 90m")
+                    parsed != null && TimeChoices.hoursText(parsed) != typed.trim() ->
+                        Text(TimeChoices.hoursLabel(TimeChoices.hoursText(parsed)))
+                    else -> {}
+                }
+            },
+            trailingIcon = {
+                IconButton(onClick = { if (enabled) expanded = !expanded }) {
+                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled)
+                }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier
+                .menuAnchor(MenuAnchorType.PrimaryEditable, enabled)
+                .fillMaxWidth(),
+        )
+        ExposedDropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = { expanded = false },
+        ) {
+            TimeChoices.hourOptions(parsed?.let(TimeChoices::hoursText).orEmpty()).forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(TimeChoices.hoursLabel(option)) },
+                    onClick = {
+                        typed = option
+                        onValueChange(option)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

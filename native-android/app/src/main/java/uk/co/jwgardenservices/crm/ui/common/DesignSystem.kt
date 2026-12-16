@@ -46,6 +46,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -363,7 +367,12 @@ fun <T> SegmentedPillTabs(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp),
+                        .height(36.dp)
+                        // TalkBack says which one is chosen, not just "button".
+                        .semantics {
+                            role = Role.Tab
+                            this.selected = active
+                        },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(

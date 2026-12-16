@@ -21,7 +21,15 @@ import { adminClient, type SupabaseClient } from "./supabase.ts";
 import { aiChat } from "./ai.ts";
 import { businessBriefing } from "./briefing.ts";
 import { postcodeIn } from "./geo.ts";
-import { forgetNote, handOver, loadNotes, notesForPrompt, saveNote } from "./team-notes.ts";
+import {
+  checkHandOver,
+  forgetNote,
+  handOver,
+  loadNotes,
+  notesForPrompt,
+  saveNote,
+} from "./team-notes.ts";
+import { activityDigest, type ActivityRow } from "./team-activity.ts";
 import {
   businessNumbers,
   clientProfitability,
@@ -371,7 +379,7 @@ const TOOLS = [
   {
     name: "hand_over",
     description:
-      "Pass something to a teammate to act on later: it lands as an unread message in their thread. Include who and what it is about and what they should do. Not for things you can do now with the tools.",
+      "Hand something to a teammate whose job it is. They work on it straight away with their own tools (look it up, prepare drafts as cards) and post the result in their thread; you get back what they did, to tell the owner. Give a full brief: who and what it is about, what you already know, and what they should do. Not for things you can do now with the tools.",
     parameters: {
       type: "object",
       properties: {
@@ -504,7 +512,7 @@ export function systemPrompt(
 Reply as the team. Whoever has something useful speaks, each on a new line that starts with their name and a colon, for example:
 Sage: You've got three jobs tomorrow, first at 8:30.
 Ivy: And two emails want an answer before then. Rowan, one is a quote request, so it'll come your way.
-Usually one or two speak, never more than three. They talk to the owner and to each other by first name, back each other up, and never repeat each other. Keep each line short. When something needs a teammate to act on it later, call hand_over so it is actually waiting in their thread.`;
+Usually one or two speak, never more than three. They talk to the owner and to each other by first name, back each other up, and never repeat each other. Keep each line short. When a job really belongs to one teammate (pricing to Rowan, the round to Sage, money to Basil, posts to Fern, the inbox to Ivy), call hand_over with a full brief: they work on it straight away and their result lands in their thread. Say who's got it and what they did; never claim a teammate is doing something unless hand_over says so.`;
   } else if (helper === "assistant") {
     who = `You are the Assistant in the ${businessName} app: the owner's general helper for any question, not just the business. Answer general questions (gardening and plant care, weather, tools and machinery, business admin, writing, anything else) from your own knowledge, and say plainly when you're not sure. For anything about this business, use the tools. The owner also has a team in the Team tab (${ROSTER}); mention them when one of them looks after something.`;
   } else {
@@ -512,7 +520,7 @@ Usually one or two speak, never more than three. They talk to the owner and to e
       .map((id) => `${HELPERS[id].name} (${HELPERS[id].role})`)
       .join(", ");
     who = `You are ${me.name}, who looks after ${me.focus} for ${businessName}. You're ${me.manner}. Speak as ${me.name}, in the first person, like a real member of a small team.
-Your teammates are ${others}. You share one brain with them, so you can do anything they can; when something is really theirs, still answer using the tools, and mention them by name as a teammate would ("Basil's keeping an eye on that one"). If it needs them to act on it later, call hand_over so it is actually waiting in their thread, and say you've passed it on.`;
+Your teammates are ${others}. You share one brain with them, so you can do anything they can; when something is really theirs, still answer using the tools, and mention them by name as a teammate would ("Basil's keeping an eye on that one"). If it really needs their judgement (Rowan pricing, Sage planning the round, Basil on money, Fern on posts, Ivy on the inbox), call hand_over with a full brief: who and what, what you already know, what they should do. They work on it straight away; tell the owner what they did and that it's in their thread. Never say a teammate is doing something unless hand_over says so.`;
   }
   return `${who}
 ${businessName} is a UK garden business. You are chatting with the owner on their phone, often between jobs.
@@ -575,6 +583,9 @@ export async function runTool(
     actions: Action[];
     helper?: HelperId;
     speaker?: HelperId;
+    /** Running as a teammate's hand-over: no further hand-overs. */
+    nested?: boolean;
+    handOvers?: number;
   },
 ): Promise<unknown> {
   const { supabase } = ctx;
@@ -1038,13 +1049,51 @@ export async function runTool(
     case "forget_note":
       return await forgetNote(ctx.userId, clean(args.id, 40));
 
-    case "hand_over":
-      return await handOver(
-        ctx.userId,
-        ctx.speaker ?? ctx.helper ?? "room",
-        clean(args.to, 20),
-        clean(args.message, 800),
-      );
+    case "hand_over": {
+      const from = ctx.speaker ?? ctx.helper ?? "room";
+      const check = checkHandOver(from, clean(args.to, 20), clean(args.message, 800));
+      if (!check.ok) return { handedOver: false, reason: check.reason };
+      // A teammate's own hand-over, or a third in one turn, is left as a note.
+      if (ctx.nested || (ctx.handOvers ?? 0) >= 2) {
+        return await handOver(ctx.userId, from, check.target, check.text);
+      }
+      ctx.handOvers = (ctx.handOvers ?? 0) + 1;
+      const fromName = TEAM.includes(from) ? HELPERS[from].name : "The owner's team";
+      try {
+        const done = await runChat({
+          supabase,
+          userId: ctx.userId,
+          apiKey: ctx.apiKey,
+          device: ctx.device,
+          helper: check.target,
+          nested: true,
+          history: [
+            {
+              role: "user",
+              content:
+                `${fromName} has handed this to you: ${check.text}\n\n` +
+                "Do what you can now with your tools: look things up, and prepare any drafts as cards. " +
+                "Then reply in two or three sentences: what you did, and what the owner needs to do. " +
+                "You can't hand it on again.",
+            },
+          ],
+        });
+        await handOver(ctx.userId, from, check.target, check.text, {
+          reply: done.reply,
+          actions: done.actions,
+        });
+        return {
+          handedOver: true,
+          to: HELPERS[check.target].name,
+          theyDid: done.reply.slice(0, 600),
+          cards: done.actions.length,
+          note: "Tell the owner in a sentence what they did and that it's in their thread.",
+        };
+      } catch (error) {
+        console.error("Hand-over run failed:", (error as Error).message);
+        return await handOver(ctx.userId, from, check.target, check.text);
+      }
+    }
 
     case "show_voice": {
       const voice = await loadVoice(supabase, ctx.userId);
@@ -1076,11 +1125,14 @@ export async function runChat(options: {
   device: Device;
   helper: HelperId;
   history: ChatTurn[];
+  /** Running a teammate's hand-over: no further hand-overs from here. */
+  nested?: boolean;
 }): Promise<{ reply: string; actions: Action[]; speaker: HelperId; segments: Segment[] }> {
-  const [profile, notes, briefing] = await Promise.all([
+  const [profile, notes, briefing, activity] = await Promise.all([
     loadProfile(options.supabase, options.userId),
     loadNotes(options.userId),
     businessBriefing(options.supabase).catch(() => ""),
+    recentActivity(options.userId).catch(() => ""),
   ]);
   const ctx = {
     supabase: options.supabase,
@@ -1090,6 +1142,8 @@ export async function runChat(options: {
     actions: [] as Action[],
     helper: options.helper,
     speaker: undefined as HelperId | undefined,
+    nested: options.nested ?? false,
+    handOvers: 0,
   };
   let speaker: HelperId = options.helper;
   const messages: unknown[] = [
@@ -1099,7 +1153,7 @@ export async function runChat(options: {
         profile.businessName,
         londonDate(),
         options.helper,
-        [briefing, notesForPrompt(notes)].filter(Boolean).join("\n\n"),
+        [briefing, notesForPrompt(notes), activity].filter(Boolean).join("\n\n"),
       ),
     },
     ...options.history
@@ -1107,15 +1161,17 @@ export async function runChat(options: {
       .map((m) => ({ role: m.role, content: m.content.slice(0, 2_000) })),
   ];
 
-  for (let round = 0; round < MAX_ROUNDS; round++) {
+  // A hand-over runs inside someone else's turn, so it gets fewer rounds.
+  const rounds = options.nested ? 4 : MAX_ROUNDS;
+  for (let round = 0; round < rounds; round++) {
     const parsed = (await aiChat(
       options.apiKey,
       {
         temperature: 0.3,
         max_tokens: 700,
         messages,
-        tools: TOOLS,
-        tool_choice: round === MAX_ROUNDS - 1 ? "none" : "auto",
+        tools: options.nested ? TOOLS.filter((t) => t.function.name !== "hand_over") : TOOLS,
+        tool_choice: round === rounds - 1 ? "none" : "auto",
       },
       "Team chat",
       "smart",
@@ -1163,6 +1219,19 @@ export async function runChat(options: {
     speaker,
     segments: [{ speaker, text, actions: ctx.actions }],
   };
+}
+
+/** The last three days of the team's posts, for every helper's instructions. */
+async function recentActivity(userId: string): Promise<string> {
+  const { data } = await adminClient()
+    .from("team_messages")
+    .select("helper, speaker, content, actions, created_at")
+    .eq("user_id", userId)
+    .eq("author", "helper")
+    .gte("created_at", new Date(Date.now() - 3 * 86_400_000).toISOString())
+    .order("created_at", { ascending: false })
+    .limit(25);
+  return activityDigest((data ?? []) as ActivityRow[]);
 }
 
 /** One teammate's line in the Team room, with the cards that belong to them. */
