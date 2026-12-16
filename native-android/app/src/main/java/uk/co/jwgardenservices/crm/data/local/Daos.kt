@@ -90,6 +90,9 @@ interface ScheduledJobDao {
     @Query("SELECT * FROM scheduled_jobs WHERE seriesId = :seriesId ORDER BY startsAt ASC")
     suspend fun bySeries(seriesId: String): List<ScheduledJob>
 
+    @Query("SELECT * FROM scheduled_jobs WHERE clientId = :clientId AND status = 'scheduled'")
+    suspend fun scheduledForClient(clientId: String): List<ScheduledJob>
+
     @Query("DELETE FROM scheduled_jobs WHERE id = :id")
     suspend fun deleteById(id: String)
 

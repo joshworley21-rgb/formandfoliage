@@ -487,6 +487,8 @@ internal fun CompleteJobDialog(
         description: String,
         missed: Boolean,
         amount: Double,
+        /** A note for the client's next booking ("check the ties"), or null. */
+        nextTime: String?,
     ) -> Unit,
     /** Start with no hours, so the owner always says how long it really took. */
     askHours: Boolean = false,
@@ -502,6 +504,10 @@ internal fun CompleteJobDialog(
     // A one-off figure for this job instead of the client's saved rate.
     var ownPrice by remember(job.id) { mutableStateOf(false) }
     var price by remember(job.id) { mutableStateOf("") }
+    // Finish visit: say or type it all in one go, then check the boxes it fills.
+    var quick by remember(job.id) { mutableStateOf("") }
+    var filled by remember(job.id) { mutableStateOf<String?>(null) }
+    var nextTime by remember(job.id) { mutableStateOf("") }
 
     val hoursValue = hours.toDoubleOrNull() ?: 0.0
     val materialsValue = materials.toDoubleOrNull() ?: 0.0
@@ -516,7 +522,7 @@ internal fun CompleteJobDialog(
     }
 
     JwDialog(onDismissRequest = onDismiss, maxHeight = 720.dp) {
-                DialogTitle("Complete job — $clientName")
+                DialogTitle("Finish visit — $clientName")
 
                 if (alreadyLogged != null && !enteringAnyway) {
                     Text(
@@ -558,6 +564,59 @@ internal fun CompleteJobDialog(
                         Text("Log separate hours instead")
                     }
                 } else {
+                    // One box for all of it. The keyboard's microphone works here too.
+                    OutlinedTextField(
+                        value = quick,
+                        onValueChange = { quick = it },
+                        label = { Text("Say or type it") },
+                        placeholder = {
+                            Text("2 hours, £18 compost, pruned the wisteria, check the ties next visit")
+                        },
+                        minLines = 2,
+                        enabled = !saving,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = quick.isNotBlank() && !saving,
+                            onClick = {
+                                val note = uk.co.jwgardenservices.crm.domain.VisitNote.parse(quick)
+                                val parts = mutableListOf<String>()
+                                note.hours?.let {
+                                    hours = uk.co.jwgardenservices.crm.ui.common.TimeChoices.hoursText(it)
+                                    parts += uk.co.jwgardenservices.crm.ui.common.TimeChoices.hoursLabel(hours)
+                                }
+                                if (!isStaff) {
+                                    note.materials?.let {
+                                        materials = uk.co.jwgardenservices.crm.ui.common.TimeChoices.hoursText(it)
+                                        parts += "${money(it)} materials"
+                                    }
+                                    note.materialsNote?.let { materialsNote = it }
+                                    note.nextTime?.let {
+                                        nextTime = it
+                                        parts += "a note for next time"
+                                    }
+                                }
+                                if (note.workDone.isNotBlank()) {
+                                    description = note.workDone
+                                    parts += "work done"
+                                }
+                                filled = if (parts.isEmpty()) {
+                                    "Nothing recognised: fill the boxes below."
+                                } else {
+                                    "Filled in ${parts.joinToString(", ")}. Check below."
+                                }
+                            },
+                        ) { Text("Fill in") }
+                        filled?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
                     if (!isStaff) {
                         SettingSwitchRow(
                             title = "Did not happen (missed)",
@@ -630,6 +689,16 @@ internal fun CompleteJobDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
+                    if (!isStaff && !missed) {
+                        OutlinedTextField(
+                            value = nextTime,
+                            onValueChange = { nextTime = it },
+                            label = { Text("For next time (optional)") },
+                            supportingText = { Text("Added to their next booking, so it's there when you arrive.") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
                     if (!isStaff) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -677,6 +746,7 @@ internal fun CompleteJobDialog(
                                     description,
                                     missed,
                                     amount,
+                                    nextTime.trim().takeIf { !missed && it.isNotEmpty() },
                                 )
                             },
                         ) {
@@ -684,7 +754,7 @@ internal fun CompleteJobDialog(
                                 when {
                                     isStaff -> "Complete job"
                                     missed -> "Save missed job"
-                                    else -> "Log visit & complete"
+                                    else -> "Finish visit"
                                 },
                             )
                         }

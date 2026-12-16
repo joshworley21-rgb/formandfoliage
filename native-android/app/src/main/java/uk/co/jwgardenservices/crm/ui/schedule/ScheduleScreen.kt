@@ -780,7 +780,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                     }
                 }
             },
-            onComplete = { hours, materials, materialsNote, description, missed, amount ->
+            onComplete = { hours, materials, materialsNote, description, missed, amount, nextTime ->
                 if (isStaff) {
                     scope.launch {
                         saveError = null
@@ -809,6 +809,15 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                                         completesJobId = job.id,
                                         jobOutcome = if (missed) "missed" else "done",
                                     ),
+                                )
+                                val nextOn = nextTime?.let {
+                                    runCatching { viewModel.noteForNextVisit(job.clientId, it) }.getOrNull()
+                                }
+                                uk.co.jwgardenservices.crm.ui.dashboard.savedMessage(
+                                    calendarContext,
+                                    offline = state.offline,
+                                    nextTime = nextTime,
+                                    nextOn = nextOn,
                                 )
                                 closeDialogs()
                             } catch (error: Exception) {

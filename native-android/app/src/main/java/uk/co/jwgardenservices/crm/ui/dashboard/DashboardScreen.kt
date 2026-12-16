@@ -206,6 +206,12 @@ fun DashboardScreen(
         .mapValues { (_, visits) -> visits.sumOf { it.amount } }
         .maxByOrNull { it.value }
 
+    // Finish visit, opened from the job on site now.
+    var finishing by remember { mutableStateOf<uk.co.jwgardenservices.crm.data.model.ScheduledJob?>(null) }
+    finishing?.let { job ->
+        FinishVisitDialog(job = job, state = state, viewModel = viewModel, onClose = { finishing = null })
+    }
+
     if (state.loading) {
         Column(modifier = Modifier.fillMaxSize()) {
             CompactScreenHeader(title = "Home")
@@ -264,6 +270,7 @@ fun DashboardScreen(
                 onOpenSchedule = onOpenSchedule,
                 onOpenInvoices = onOpenInvoices,
                 onOpenBusiness = onOpenBusiness,
+                onFinish = { finishing = it },
             )
         }
         // Straight under the next job: visits done but not yet marked, so the

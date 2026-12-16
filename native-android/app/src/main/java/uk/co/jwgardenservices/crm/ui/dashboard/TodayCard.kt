@@ -74,6 +74,8 @@ fun TodayCard(
     onOpenSchedule: () -> Unit,
     onOpenInvoices: () -> Unit,
     onOpenBusiness: () -> Unit,
+    /** Opens Finish visit for a job that has started; null hides the button. */
+    onFinish: ((ScheduledJob) -> Unit)? = null,
 ) {
     val byId = clients.associateBy { it.id }
     val dayJobs = jobs.filter { it.status != "cancelled" }
@@ -86,7 +88,14 @@ fun TodayCard(
     Column(verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap)) {
         val next = remaining.firstOrNull()
         if (next != null) {
-            NextVisitHero(next.first, next.second, byId[next.first.clientId], now, onOpenSchedule)
+            NextVisitHero(
+                next.first,
+                next.second,
+                byId[next.first.clientId],
+                now,
+                onOpenSchedule,
+                onFinish?.let { finish -> { finish(next.first) } },
+            )
         } else {
             DoneHero(hadWork = dayJobs.isNotEmpty(), onOpenInvoices = onOpenInvoices, onOpenSchedule = onOpenSchedule)
         }
@@ -161,6 +170,7 @@ private fun NextVisitHero(
     client: Client?,
     now: Instant,
     onOpenSchedule: () -> Unit,
+    onFinish: (() -> Unit)? = null,
 ) {
     val palette = JwTheme.colors
     val context = LocalContext.current
@@ -194,7 +204,11 @@ private fun NextVisitHero(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
-                val what = job.notes?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "Garden visit"
+                // Notes from the last visit ("From 12 Jun: check the ties") are shown
+                // apart, so they're the first thing read at the gate.
+                val noteLines = job.notes?.lineSequence()?.map { it.trim() }?.filter { it.isNotEmpty() }?.toList().orEmpty()
+                val fromLast = noteLines.filter { it.startsWith("From ") && ':' in it }
+                val what = noteLines.firstOrNull { it !in fromLast } ?: "Garden visit"
                 Text(
                     listOfNotNull(what, price.takeIf { it > 0 }?.let(::moneyCompact)).joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium,
@@ -202,6 +216,15 @@ private fun NextVisitHero(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                fromLast.takeLast(2).forEach { line ->
+                    Text(
+                        "Last time: " + line.substringAfter(':').trim(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 shortAddress(client?.address)?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = ink.copy(alpha = 0.9f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -230,6 +253,21 @@ private fun NextVisitHero(
                         phone?.let { dialNumber(context, it) }
                     }
                     HeroIcon(Icons.AutoMirrored.Outlined.Assignment, "Job sheet", onClick = onOpenSchedule)
+                }
+                // On site: finish the visit from here, hours, materials and notes together.
+                if (started && onFinish != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        onClick = onFinish,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(JwTokens.chipRadius),
+                        color = palette.brass,
+                        contentColor = palette.onBrass,
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 12.dp)) {
+                            Text("Finish visit", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                 }
             }
         }

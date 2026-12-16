@@ -48,7 +48,6 @@ import uk.co.jwgardenservices.crm.ui.common.JwAlertDialog
 import uk.co.jwgardenservices.crm.ui.common.JwCard
 import uk.co.jwgardenservices.crm.ui.common.PillButton
 import uk.co.jwgardenservices.crm.ui.common.PillStyle
-import uk.co.jwgardenservices.crm.ui.schedule.CompleteJobDialog
 import uk.co.jwgardenservices.crm.voice.VoicePlans
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -163,7 +162,7 @@ fun NeedsMarkingCard(state: CrmUiState, viewModel: CrmViewModel) {
                 TextButton(onClick = { missing = job }, enabled = !state.saving) { Text("Missed") }
                 Spacer(Modifier.width(4.dp))
                 PillButton(
-                    label = "Log",
+                    label = "Finish",
                     onClick = { logging = job },
                     enabled = !state.saving,
                     style = PillStyle.Forest,
@@ -185,21 +184,7 @@ fun NeedsMarkingCard(state: CrmUiState, viewModel: CrmViewModel) {
     }
 
     logging?.let { job ->
-        CompleteJobDialog(
-            job = job,
-            client = clients[job.clientId],
-            clientName = name(job),
-            isStaff = false,
-            alreadyLogged = null,
-            saving = state.saving,
-            errorMessage = error,
-            onDismiss = { if (!state.saving) logging = null },
-            onUseLogged = {},
-            onComplete = { hours, materials, note, description, missed, amount ->
-                save(job, hours, materials, note, description, missed, amount) { logging = null }
-            },
-            askHours = true,
-        )
+        FinishVisitDialog(job = job, state = state, viewModel = viewModel, onClose = { logging = null })
     }
 
     missing?.let { job ->
