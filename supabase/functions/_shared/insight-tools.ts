@@ -610,9 +610,7 @@ export async function marketingIdeas(supabase: SupabaseClient, today: string) {
   >();
   for (const photo of data ?? []) {
     const rawJob = photo.scheduled_jobs as unknown as
-      | Record<string, unknown>
-      | Record<string, unknown>[]
-      | null;
+      Record<string, unknown> | Record<string, unknown>[] | null;
     const job = Array.isArray(rawJob) ? rawJob[0] : rawJob;
     if (!job) continue;
     const rawClient = job.clients as { name?: string } | { name?: string }[] | null;
