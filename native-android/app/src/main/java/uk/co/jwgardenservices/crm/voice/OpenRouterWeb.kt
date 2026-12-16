@@ -87,6 +87,7 @@ object OpenRouterWeb {
                 .build()
             runCatching {
                 client(timeoutSeconds).newCall(request).execute().use { response ->
+                    uk.co.jwgardenservices.crm.data.ai.AiUsage.countOpenRouter(limited = response.code == 429)
                     val text = response.body?.string().orEmpty()
                     when {
                         response.code == 401 -> { lastNote = "key refused (check it in Settings)"; null }

@@ -186,7 +186,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     val rainContext = androidx.compose.ui.platform.LocalContext.current
     val rain by RainForecast.days.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { RainForecast.refresh(rainContext) }
-    var rainMove by remember { mutableStateOf<Pair<LocalDate, LocalDate>?>(null) }
+    var rainDay by remember { mutableStateOf<LocalDate?>(null) }
     val weekJobs = state.jobs.filter { job ->
         job.status != "cancelled" &&
             parseTimestamp(job.startsAt)?.localDate()?.let {
@@ -439,8 +439,25 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                             jobCount = jobsByDay[wet].orEmpty().count { it.status == "scheduled" },
                             moveTo = dry,
                             today = today,
-                            onMove = { if (dry != null) rainMove = wet to dry },
+                            onMove = { rainDay = wet },
                         )
+                    }
+                } else {
+                    // Visits already moved off a wet day whose clients still need telling.
+                    val left = rainDaysLeftToTell(rainContext, (0..13).map { today.minusDays(7).plusDays(it.toLong()) })
+                    left.firstOrNull()?.let { day ->
+                        item {
+                            JwCard(modifier = Modifier.fillMaxWidth()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "Rain day ${day.formatDayMonth()}: some clients not told yet",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    PillButton(label = "Open list", onClick = { rainDay = day }, style = PillStyle.Forest)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -830,52 +847,15 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
         )
     }
 
-    rainMove?.let { (from, to) ->
-        val moving = jobsByDay[from].orEmpty().filter { it.status == "scheduled" }
-        JwAlertDialog(
-            onDismissRequest = { if (!state.saving) rainMove = null },
-            title = { Text("Move ${moving.size} ${if (moving.size == 1) "job" else "jobs"} to ${to.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.UK))}?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    moving.forEach { job ->
-                        Text("${parseTimestamp(job.startsAt)?.formatTime() ?: ""}  ${clientNames[job.clientId] ?: "Client"}")
-                    }
-                    Text(
-                        text = "Same times, on the next dry day in the forecast. Clients are not told automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !state.saving,
-                    onClick = {
-                        scope.launch {
-                            saveError = null
-                            try {
-                                moving.forEach { job ->
-                                    val start = parseTimestamp(job.startsAt) ?: return@forEach
-                                    viewModel.saveJob(
-                                        JobDraft(
-                                            id = job.id,
-                                            clientId = job.clientId,
-                                            date = to.toString(),
-                                            time = start.formatTime(),
-                                            durationMinutes = job.durationMinutes,
-                                            notes = job.notes,
-                                        ),
-                                    )
-                                }
-                                rainMove = null
-                            } catch (error: Exception) {
-                                saveError = error.friendly("Could not move those jobs")
-                            }
-                        }
-                    },
-                ) { Text("Move them") }
-            },
-            dismissButton = { TextButton(onClick = { rainMove = null }) { Text("Cancel") } },
+    rainDay?.let { wet ->
+        RainRebookDialog(
+            wet = wet,
+            jobs = state.jobs,
+            clients = state.clients,
+            forecast = rain,
+            saving = state.saving,
+            saveJob = { viewModel.saveJob(it) },
+            onClose = { rainDay = null },
         )
     }
 
@@ -1257,9 +1237,11 @@ private fun RainBanner(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (moveTo != null) {
-                PillButton(label = "Move to ${moveTo.format(java.time.format.DateTimeFormatter.ofPattern("EEE d", java.util.Locale.UK))}", onClick = onMove, style = PillStyle.Forest)
-            }
+            PillButton(
+                label = "Rebook",
+                onClick = onMove,
+                style = PillStyle.Forest,
+            )
         }
     }
 }

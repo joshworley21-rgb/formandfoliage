@@ -36,6 +36,12 @@ data class QueuedOpDto(
     val onConflict: String? = null,
     val fn: String? = null,
     val args: JsonObject? = null,
+    /**
+     * For an UPDATE: the row's updated_at when this phone last had it from the
+     * server. If the server's row has changed since (edited on another device),
+     * the update stops instead of silently overwriting that edit.
+     */
+    val ifUpdatedAt: String? = null,
 ) {
     companion object {
         const val INSERT = "insert"

@@ -438,6 +438,7 @@ class CrmRepository(
                         table = "clients",
                         payload = payload,
                         match = idMatch(row.id),
+                        ifUpdatedAt = existing.updatedAt,
                     ),
                 ),
             )
@@ -834,6 +835,7 @@ class CrmRepository(
                     table = "visits",
                     payload = payload,
                     match = idMatch(id),
+                    ifUpdatedAt = existing.updatedAt,
                 )
             }
 
@@ -929,6 +931,7 @@ class CrmRepository(
                             table = "scheduled_jobs",
                             payload = payload,
                             match = idMatch(row.id),
+                            ifUpdatedAt = existing.updatedAt,
                         )
                     },
                 ),

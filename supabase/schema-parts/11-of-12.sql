@@ -1,4 +1,4 @@
--- JW Garden Services CRM schema — part 11 of 11.
+-- JW Garden Services CRM schema — part 11 of 12.
 --
 -- GENERATED FILE. Run the parts in order, one at a time, in the Supabase
 -- SQL Editor. Each part is its own transaction: if one fails, nothing in

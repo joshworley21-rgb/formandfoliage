@@ -206,6 +206,10 @@ interface OutboxDao {
     @Query("UPDATE outbox SET failedReason = NULL, attempts = 0 WHERE id = :id")
     suspend fun retry(id: String)
 
+    /** Rewrites a waiting change's writes (a conflict drops its version check, so Retry keeps this phone's edit). */
+    @Query("UPDATE outbox SET opsJson = :opsJson WHERE id = :id")
+    suspend fun replaceOps(id: String, opsJson: String)
+
     @Query("UPDATE outbox SET failedReason = NULL, attempts = 0 WHERE failedReason IS NOT NULL")
     suspend fun retryAll()
 

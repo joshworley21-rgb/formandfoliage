@@ -1009,6 +1009,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
         LocalModelsCard()
         WebAnswersCard()
 
+        AiUsageCard()
+
         SectionCard(
             title = "Conversation & memory",
             subtitle = "What Secretary remembers.",
@@ -1788,6 +1790,42 @@ private fun SettingsNote(text: String) {
 
 /** The two on-device models, each with one fixed job, and the switch for using them at all. */
 /** Optional: a large free model on OpenRouter writes web answers from what the phone found. */
+/** Today's AI requests against the free allowances. */
+@Composable
+private fun AiUsageCard() {
+    var lines by remember { mutableStateOf<List<String>?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        lines = uk.co.jwgardenservices.crm.data.ai.AiUsage.describe(uk.co.jwgardenservices.crm.data.ai.AiUsage.today())
+    }
+    SectionCard(
+        title = "AI used today",
+        subtitle = "Counts reset at midnight.",
+        leadingIcon = Icons.Outlined.Chat,
+    ) {
+        Column(
+            modifier = Modifier.padding(JwTokens.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            (lines ?: listOf("Checking…")).forEach {
+                Text(text = it, style = MaterialTheme.typography.bodySmall)
+            }
+            Text(
+                text = "Free allowances are set by Google and OpenRouter and change from time to time. " +
+                    "When one runs out, the app falls back to a smaller model or the phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = {
+                scope.launch {
+                    lines = null
+                    lines = uk.co.jwgardenservices.crm.data.ai.AiUsage.describe(uk.co.jwgardenservices.crm.data.ai.AiUsage.today())
+                }
+            }) { Text("Refresh") }
+        }
+    }
+}
+
 @Composable
 private fun WebAnswersCard() {
     val context = LocalContext.current

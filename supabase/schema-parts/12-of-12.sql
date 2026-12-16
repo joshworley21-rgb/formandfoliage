@@ -1,0 +1,108 @@
+-- JW Garden Services CRM schema — part 12 of 12.
+--
+-- GENERATED FILE. Run the parts in order, one at a time, in the Supabase
+-- SQL Editor. Each part is its own transaction: if one fails, nothing in
+-- that part is applied and you can fix it and run the same part again.
+--
+-- Only needed if you are building the database by hand. The
+-- "Set up Supabase" GitHub Action does all of this without any pasting.
+
+BEGIN;
+
+-- ---------- 20261216100000_garden_notes.sql ----------
+
+-- The garden and equipment log: planting, treatments, pruning and machine
+-- servicing, with an optional next-due date. It used to live only in the
+-- phone's preferences (with Android backup off), so a lost or replaced phone
+-- lost it. Rows are made on the phone with their own id and synced through
+-- the offline queue, so saving twice never makes two.
+
+CREATE TABLE IF NOT EXISTS public.garden_notes (
+  id uuid PRIMARY KEY,
+  user_id uuid NOT NULL DEFAULT auth.uid(),
+  -- Null for equipment rather than a garden.
+  client_id uuid REFERENCES public.clients(id) ON DELETE CASCADE,
+  note text NOT NULL CHECK (char_length(btrim(note)) BETWEEN 1 AND 600),
+  noted_on date NOT NULL DEFAULT CURRENT_DATE,
+  due_on date,
+  done boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS garden_notes_owner_idx
+  ON public.garden_notes(user_id, client_id, noted_on DESC);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.garden_notes TO authenticated;
+GRANT ALL ON public.garden_notes TO service_role;
+ALTER TABLE public.garden_notes ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "own garden notes" ON public.garden_notes
+  FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+
+CREATE TRIGGER t_garden_notes_updated BEFORE UPDATE ON public.garden_notes
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- ---------- 20261216110000_ai_usage.sql ----------
+
+-- How many AI requests the Edge Functions made each day, by provider and model,
+-- so the owner can see how close the day is to the free Gemini allowance.
+-- One shared count: the allowance belongs to the project's key, not to a person.
+
+CREATE TABLE IF NOT EXISTS public.ai_usage (
+  day date NOT NULL,
+  provider text NOT NULL,
+  model text NOT NULL,
+  requests integer NOT NULL DEFAULT 0,
+  -- Requests the provider refused for its limit (HTTP 429).
+  limited integer NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, provider, model)
+);
+
+GRANT ALL ON public.ai_usage TO service_role;
+ALTER TABLE public.ai_usage ENABLE ROW LEVEL SECURITY;
+
+-- Called by the Edge Functions (service role) after each AI request.
+CREATE OR REPLACE FUNCTION public.bump_ai_usage(p_provider text, p_model text, p_limited boolean DEFAULT false)
+RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  INSERT INTO public.ai_usage (day, provider, model, requests, limited)
+  VALUES ((now() AT TIME ZONE 'Europe/London')::date, p_provider, p_model, 1, CASE WHEN p_limited THEN 1 ELSE 0 END)
+  ON CONFLICT (day, provider, model) DO UPDATE
+    SET requests = public.ai_usage.requests + 1,
+        limited = public.ai_usage.limited + EXCLUDED.limited;
+$$;
+REVOKE ALL ON FUNCTION public.bump_ai_usage(text, text, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bump_ai_usage(text, text, boolean) TO service_role;
+
+-- Today's counts (UK day), for anyone signed in to the business.
+CREATE OR REPLACE FUNCTION public.ai_usage_today()
+RETURNS TABLE (provider text, model text, requests integer, limited integer)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT provider, model, requests, limited FROM public.ai_usage
+  WHERE day = (now() AT TIME ZONE 'Europe/London')::date
+    AND auth.uid() IS NOT NULL
+  ORDER BY requests DESC;
+$$;
+REVOKE ALL ON FUNCTION public.ai_usage_today() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ai_usage_today() TO authenticated;
+
+CREATE SCHEMA IF NOT EXISTS supabase_migrations;
+CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
+  version text PRIMARY KEY,
+  statements text[],
+  name text
+);
+
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261216100000', 'garden_notes') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261216110000', 'ai_usage') ON CONFLICT (version) DO NOTHING;
+
+COMMIT;
