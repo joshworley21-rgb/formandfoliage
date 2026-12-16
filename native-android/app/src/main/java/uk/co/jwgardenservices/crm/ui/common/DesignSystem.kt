@@ -371,7 +371,7 @@ fun <T> SegmentedPillTabs(
                         // TalkBack says which one is chosen, not just "button".
                         .semantics {
                             role = Role.Tab
-                            selected = active
+                            this.selected = active
                         },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
