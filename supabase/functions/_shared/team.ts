@@ -25,7 +25,20 @@ import {
 } from "./secretary.ts";
 import { loadConnection, syncInbox } from "./mailbox.ts";
 import { monthlySummary, morningBriefing } from "./team-words.ts";
-import { briefingParts, monthReport, rebooking, roundPlan } from "./insight-tools.ts";
+import { briefingParts, fitsRound, monthReport, rebooking, roundPlan } from "./insight-tools.ts";
+import { districtOf, postcodeIn } from "./geo.ts";
+import { roomDigest } from "./team-activity.ts";
+
+/** "2026-12-17: about 6 min from Mrs Patel (3 job(s) that day)" -> "Thursday, about 6 min from Mrs Patel" */
+function dayAndDistance(best: string): string {
+  const m = best.match(/^(\d{4}-\d{2}-\d{2}): (about \d+ min from [^(]+?) \(/);
+  if (!m) return best;
+  const day = new Date(`${m[1]}T12:00:00Z`).toLocaleDateString("en-GB", {
+    weekday: "long",
+    timeZone: "UTC",
+  });
+  return `${day}, ${m[2]}`;
+}
 import {
   type Action,
   addDays,
@@ -239,7 +252,7 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
 
   const { data: enquiries } = await supabase
     .from("enquiries")
-    .select("id, name, message, created_at")
+    .select("id, name, message, address, created_at")
     .eq("status", "new")
     .gte("created_at", since)
     .order("created_at", { ascending: false })
@@ -294,8 +307,23 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
     }
   }
   if (newEnquiries.length) {
+    // Where each one is and which day it would fit, worked out now (Sage's
+    // fits_round), so the reply can offer a day straight away.
+    const placed = await Promise.all(
+      newEnquiries.slice(0, 4).map(async (e) => {
+        const postcode = postcodeIn(e.address) ?? postcodeIn(e.message);
+        if (!postcode) return null;
+        const fit = await fitsRound(supabase, londonDate(), postcode).catch(() => null);
+        const best = fit && "bestDays" in fit ? fit.bestDays?.[0] : undefined;
+        return best
+          ? `${e.name} (${districtOf(postcode)}) would fit ${dayAndDistance(best)}`
+          : null;
+      }),
+    );
+    const fits = placed.filter((p): p is string => !!p);
     parts.push(
-      `${newEnquiries.length} new website enquir${newEnquiries.length === 1 ? "y" : "ies"}`,
+      `${newEnquiries.length} new website enquir${newEnquiries.length === 1 ? "y" : "ies"}` +
+        (fits.length ? ` (${fits.join("; ")})` : ""),
     );
     for (const e of newEnquiries.slice(0, 4)) {
       actions.push({
@@ -503,48 +531,19 @@ async function rowanRebooking(ctx: Ctx, out: TeamRow[]): Promise<void> {
 }
 
 /**
- * A few lines in the Team room about what just came in, so the team sounds
- * like a team: who's got what, and who it goes to next. Read already, so it
- * never doubles the notifications.
+ * A line per helper in the Team room about what just came in, so the room
+ * shows the whole team's news in one place. Read already, so it never doubles
+ * the notifications.
  */
 async function roomChatter(ctx: Ctx, posted: TeamRow[]): Promise<void> {
-  const worth = posted.filter((row) => row.helper !== "room" && row.helper !== "assistant");
-  if (!worth.length) return;
-  const news = worth
-    .map(
-      (row) =>
-        `${HELPERS[row.helper].name} just posted in their own thread: ${row.content.slice(0, 300)}`,
-    )
-    .join("\n");
-  let lines: { speaker: HelperId; text: string }[] = [];
-  try {
-    const raw = await completeJson(
-      ctx.apiKey,
-      `You write two or three short lines of a group chat between the helpers of a small UK garden business: ${TEAM.map(
-        (id) => `${HELPERS[id].name} (${HELPERS[id].role}; ${HELPERS[id].manner})`,
-      ).join(
-        ", ",
-      )}. They've just posted news in their own threads. In the Team room they mention it in a line or two, point the owner to their thread, and talk to each other by first name where it hands over ("Rowan, the allotment one wants a quote, so it's yours once David replies"). Only use facts from the news. Plain text, no markdown, no emoji. Respond with JSON only: {"lines":[{"speaker":"ivy","text":"..."}]}`,
-      news,
-      { label: "Team chatter", temperature: 0.7, maxTokens: 300 },
-    );
-    const list = Array.isArray(raw.lines) ? (raw.lines as Record<string, unknown>[]) : [];
-    lines = list
-      .map((l) => ({
-        speaker: String(l.speaker ?? "").toLowerCase() as HelperId,
-        text: String(l.text ?? "").trim(),
-      }))
-      .filter((l) => TEAM.includes(l.speaker) && l.text)
-      .slice(0, 3);
-  } catch (error) {
-    console.error("Team chatter failed:", error);
-  }
-  if (!lines.length) {
-    lines = worth.slice(0, 3).map((row) => ({
-      speaker: row.helper,
-      text: `${row.content.split("\n")[0]} It's in my thread.`,
-    }));
-  }
+  // One plain line per helper, from what they actually posted. Written by
+  // code, not a model, so the room never claims a hand-over or a promise that
+  // didn't happen, and it costs nothing from the AI allowance.
+  const lines = roomDigest(posted).map((line) => ({
+    speaker: line.helper as HelperId,
+    text: line.text,
+  }));
+  if (!lines.length) return;
   const now = Date.now();
   await adminClient()
     .from("team_messages")
