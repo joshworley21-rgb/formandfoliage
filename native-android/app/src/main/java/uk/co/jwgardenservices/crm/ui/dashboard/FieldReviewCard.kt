@@ -11,7 +11,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
+import uk.co.jwgardenservices.crm.data.garden.GardenNotes
 import uk.co.jwgardenservices.crm.data.weather.RainForecast
+import uk.co.jwgardenservices.crm.ui.common.DateField
 import uk.co.jwgardenservices.crm.domain.*
 import uk.co.jwgardenservices.crm.ui.CrmUiState
 
@@ -127,24 +130,37 @@ private fun GardenLog(state: CrmUiState, prefs: android.content.SharedPreference
     var selected by remember(prefs) { mutableStateOf("") }
     var note by remember(prefs, selected) { mutableStateOf("") }
     var due by remember(prefs, selected) { mutableStateOf("") }
-    var raw by remember(prefs) { mutableStateOf(prefs.getString("log", "[]") ?: "[]") }
-    val log = remember(raw) { org.json.JSONArray(raw) }
-    fun save(entries: org.json.JSONArray) {
-        raw = entries.toString()
-        prefs.edit().putString("undo", prefs.getString("log", "[]")).putString("log", raw).apply()
+    var log by remember(prefs) { mutableStateOf(GardenNotes.load(prefs)) }
+    var synced by remember(prefs) { mutableStateOf<Boolean?>(null) }
+    var canUndo by remember(prefs) { mutableStateOf(prefs.contains("undo")) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(prefs) {
+        val merged = GardenNotes.sync(prefs)
+        if (merged != null) log = merged
+        synced = merged != null
+    }
+    fun save(entries: List<GardenNotes.Entry>) {
+        log = entries
+        canUndo = true
+        scope.launch { GardenNotes.save(prefs, entries); log = GardenNotes.load(prefs) }
     }
     Text("Garden and equipment log", style = MaterialTheme.typography.titleMedium)
-    Text("Kept on this phone for this account. Dates flag upcoming work here.", style = MaterialTheme.typography.bodySmall)
+    Text(
+        when (synced) {
+            true -> "Backed up to your account, so a new phone gets it back. Dates flag upcoming work here."
+            false -> "Saved on this phone; it backs up to your account when you're online."
+            null -> "Checking your account for the latest log…"
+        },
+        style = MaterialTheme.typography.bodySmall,
+    )
     val names = state.clients.associate { it.id to it.name }
-    val items = (0 until log.length()).map { log.getJSONObject(it) }
-    items.filter { !it.optBoolean("done") && it.optString("due").isNotEmpty() &&
-        it.optString("due") <= today.plusDays(14).toString() }.sortedBy { it.optString("due") }.forEach { row ->
-        Text("${row.optString("due")} · ${names[row.optString("client")] ?: "Equipment"} · ${row.optString("note")}")
-        TextButton(onClick = {
-            row.put("done", true)
-            save(log)
-        }) { Text("Complete") }
-    }
+    log.filter { !it.done && it.due.isNotEmpty() && it.due <= today.plusDays(14).toString() }
+        .sortedBy { it.due }.forEach { row ->
+            Text("${row.due} · ${names[row.client] ?: "Equipment"} · ${row.note}")
+            TextButton(onClick = {
+                save(log.map { if (it.id == row.id) GardenNotes.completed(it) else it })
+            }) { Text("Complete") }
+        }
     OutlinedTextField(query, { query = it }, singleLine = true, label = { Text("Find a garden") })
     if (query.isNotBlank()) {
         state.clients.filter { it.name.contains(query, ignoreCase = true) }.take(5).forEach { c ->
@@ -154,20 +170,25 @@ private fun GardenLog(state: CrmUiState, prefs: android.content.SharedPreference
     if (selected.isNotBlank()) TextButton(onClick = { selected = "" }) { Text("Switch to equipment") }
     Text(names[selected] ?: "Equipment", style = MaterialTheme.typography.titleMedium)
     OutlinedTextField(note, { note = it.take(600) }, label = { Text(if (selected.isBlank()) "Machine and service details" else "Planting, treatment or pruning") })
-    OutlinedTextField(due, { due = it }, label = { Text("Next due YYYY-MM-DD (optional)") }, singleLine = true)
-    Button(enabled = note.isNotBlank() && (due.isBlank() || runCatching { LocalDate.parse(due) }.isSuccess), onClick = {
-        save(log.put(org.json.JSONObject().put("client", selected).put("note", note.trim())
-            .put("date", today.toString()).put("due", due.trim())))
+    DateField(due, { due = it }, label = "Next due (optional)")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AssistChip(onClick = { due = today.plusWeeks(1).toString() }, label = { Text("Next week") })
+        AssistChip(onClick = { due = today.plusMonths(1).toString() }, label = { Text("Next month") })
+        AssistChip(onClick = { due = today.plusYears(1).toString() }, label = { Text("Next year") })
+        if (due.isNotBlank()) AssistChip(onClick = { due = "" }, label = { Text("No date") })
+    }
+    Button(enabled = note.isNotBlank(), onClick = {
+        save(log + GardenNotes.newEntry(selected, note, today.toString(), due))
         note = ""
         due = ""
     }) { Text("Save record") }
-    if (prefs.contains("undo")) TextButton(onClick = {
-        raw = prefs.getString("undo", "[]") ?: "[]"
-        prefs.edit().remove("undo").putString("log", raw).apply()
+    if (canUndo) TextButton(onClick = {
+        canUndo = false
+        scope.launch { log = GardenNotes.undo(prefs) }
     }) { Text("Undo last log change") }
-    items.asReversed().filter { it.optString("client") == selected }.forEach { row ->
+    log.asReversed().filter { it.client == selected }.forEach { row ->
         HorizontalDivider()
-        Text("${row.optString("date")} · ${row.optString("note")}")
-        if (row.optString("due").isNotBlank()) Text(if (row.optBoolean("done")) "Completed" else "Due ${row.optString("due")}")
+        Text("${row.date} · ${row.note}")
+        if (row.due.isNotBlank()) Text(if (row.done) "Completed" else "Due ${row.due}")
     }
 }
