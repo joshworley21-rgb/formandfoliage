@@ -27,11 +27,20 @@ function validate(raw: EnquiryInput) {
   const email = text(raw.email, 255);
   if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("Email is invalid");
 
+  // One way to reply is needed; the form says so beside the fields, and a
+  // plain HTML form posting here gets the same answer.
+  const phone = text(raw.phone, 40);
+  if (!email && !phone) throw new Error("Add an email address or a phone number so we can reply.");
+  const digits = phone.replace(/\D/g, "").length;
+  if (phone && (digits < 10 || digits > 13)) {
+    throw new Error("That phone number looks too short or too long.");
+  }
+
   return {
     key,
     name,
     email,
-    phone: text(raw.phone, 40),
+    phone,
     address: text(raw.address, 400),
     message: text(raw.message, 4000),
     source: text(raw.source, 60),

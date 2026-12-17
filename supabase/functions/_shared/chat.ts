@@ -6,6 +6,7 @@
 // send, post or change a record comes back as an action card for the owner to
 // tap; nothing here sends or changes anything by itself.
 
+import { withoutEnquiryCopies } from "./enquiry-mail.ts";
 import {
   clean,
   draftEnquiryReply,
@@ -20,7 +21,27 @@ import {
 import { adminClient, type SupabaseClient } from "./supabase.ts";
 import { aiChat } from "./ai.ts";
 import { businessBriefing } from "./briefing.ts";
-import { forgetNote, handOver, loadNotes, notesForPrompt, saveNote } from "./team-notes.ts";
+import { postcodeIn } from "./geo.ts";
+import {
+  checkHandOver,
+  forgetNote,
+  handOver,
+  loadNotes,
+  notesForPrompt,
+  saveNote,
+} from "./team-notes.ts";
+import { activityDigest, type ActivityRow } from "./team-activity.ts";
+import {
+  businessNumbers,
+  clientProfitability,
+  fitsRound,
+  jobLengths,
+  marketingIdeas,
+  priceFromHistory,
+  quoteOdds,
+  rebooking,
+  roundPlan,
+} from "./insight-tools.ts";
 import {
   draftEmailReply,
   loadConnection,
@@ -181,6 +202,94 @@ const TOOLS = [
     parameters: { type: "object", properties: {} },
   },
   {
+    name: "business_numbers",
+    description:
+      "Worked-out money figures: outstanding and overdue invoices, work not yet invoiced, this month and last month (work done, materials, running costs, profit, money in), the next four weeks' likely cash flow, and payments that don't add up (underpaid, marked paid but short, bank payments not yet marked against an invoice). Use for any question about money, profit, cash flow or how the business is doing.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "client_profitability",
+    description:
+      "What each client earns per hour on site over the last 12 months (after materials), and which earn below the owner's target rate. Use for 'who is worth it', 'underpriced work', 'which clients should I put my prices up for'.",
+    parameters: {
+      type: "object",
+      properties: {
+        target_hourly: {
+          type: "number",
+          description: "The owner's target £ per hour, if they said one.",
+        },
+      },
+    },
+  },
+  {
+    name: "price_check",
+    description:
+      "Price a job from similar jobs already done: their usual hours, materials and charge, and a suggested price at the owner's rate. Give a short job description (e.g. 'garden clearance', 'hedge trimming'). If the owner gave a price, pass it to compare.",
+    parameters: {
+      type: "object",
+      properties: {
+        job: { type: "string", description: "A few words: the kind of job." },
+        proposed_price: {
+          type: "number",
+          description: "The price the owner is thinking of, in £.",
+        },
+        target_hourly: {
+          type: "number",
+          description: "The owner's target £ per hour, if they said one.",
+        },
+      },
+      required: ["job"],
+    },
+  },
+  {
+    name: "job_lengths",
+    description:
+      "For a day's jobs: how long each client's visits usually take from past visits, against the time booked, where one would run into the next, and free gaps. Use for planning the day, overruns, or fitting in another job.",
+    parameters: {
+      type: "object",
+      properties: { day: { type: "string", description: "'today', 'tomorrow' or YYYY-MM-DD" } },
+      required: ["day"],
+    },
+  },
+  {
+    name: "quote_chances",
+    description:
+      "The rough chance each open quote is accepted, from the owner's own past quotes (how often quotes still unanswered after so many days, and at that price, went on to be won). Says plainly when there isn't enough history yet.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "rebooking_opportunities",
+    description:
+      "Clients worth getting back in touch with: lapsed ones (no visit for 4 months, nothing booked) and occasional ones who could become regulars, with what they spent last year and which of the business's usual services they've never had. Use for rebooking, dormant customers, recurring work and suggesting extra services.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "round_plan",
+    description:
+      "A day's round on the map and in the weather: the areas covered, estimated driving in the booked order against a shorter order, the day's rain forecast, which jobs rain spoils (mowing, lawn care), and drier days this week to move them to.",
+    parameters: {
+      type: "object",
+      properties: { day: { type: "string", description: "'today', 'tomorrow' or YYYY-MM-DD" } },
+      required: ["day"],
+    },
+  },
+  {
+    name: "fits_round",
+    description:
+      "Which days in the next fortnight a new address fits the round best: the estimated drive from the nearest job already booked each day. Use for new enquiries (list_enquiries gives their postcode) and fitting in extra work. Needs a full UK postcode.",
+    parameters: {
+      type: "object",
+      properties: { address: { type: "string", description: "The address or just the postcode." } },
+      required: ["address"],
+    },
+  },
+  {
+    name: "marketing_ideas",
+    description:
+      "Recently finished jobs that have photos (the best material for posts), and what's in season for gardens this month, for posts and seasonal campaigns.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
     name: "find_client",
     description:
       "Look up a client by name: contact details, recent visits, unpaid invoices and open quotes.",
@@ -271,7 +380,7 @@ const TOOLS = [
   {
     name: "hand_over",
     description:
-      "Pass something to a teammate to act on later: it lands as an unread message in their thread. Include who and what it is about and what they should do. Not for things you can do now with the tools.",
+      "Hand something to a teammate whose job it is. They work on it straight away with their own tools (look it up, prepare drafts as cards) and post the result in their thread; you get back what they did, to tell the owner. Give a full brief: who and what it is about, what you already know, and what they should do. Not for things you can do now with the tools.",
     parameters: {
       type: "object",
       properties: {
@@ -314,33 +423,41 @@ export const HELPERS: Record<
   ivy: {
     name: "Ivy",
     role: "Office",
-    focus: "email, website enquiries and missed calls",
+    focus:
+      "email, website enquiries, missed calls, complaints and urgent requests, the morning briefing, and which day a new job fits",
     manner:
-      "organised and warm; keeps the inbox tidy and says when she's passing something to a teammate",
+      "organised, warm and reassuring; gets ahead of things, keeps the inbox tidy and says when she's passing something to a teammate",
   },
   rowan: {
     name: "Rowan",
     role: "Sales",
-    focus: "quotes going quiet, rebooking past clients, review requests",
-    manner: "upbeat and keen; never lets a quote go cold, likes a good follow-up",
+    focus:
+      "quotes going quiet and their chances, pricing jobs from past work, profitable and unprofitable work, rebooking lapsed clients, turning one-off clients into regulars, extra services to offer, review requests",
+    manner:
+      "commercially minded, confident and helpful; never lets a quote go cold, and says plainly when a price is too low",
   },
   fern: {
     name: "Fern",
     role: "Social",
-    focus: "social media posts written from the jobs, in the owner's own voice and rules",
-    manner: "creative and proud of the work; writes as the owner, never as herself",
+    focus:
+      "social media posts written from the jobs, in the owner's own voice and rules, finished jobs worth showing off, and seasonal campaigns",
+    manner:
+      "creative, enthusiastic and commercially aware; proud of the work, writes as the owner, never as herself",
   },
   basil: {
     name: "Basil",
     role: "Books",
-    focus: "invoices, money owed, payments and costs",
-    manner: "precise and a little dry; talks in exact figures",
+    focus: "invoices, money owed, payments, costs, profit and cash flow",
+    manner:
+      "precise, analytical and straightforward; talks in exact figures and says what they're based on",
   },
   sage: {
     name: "Sage",
     role: "Rota & jobs",
-    focus: "the day's round, the rota, logging work and visits",
-    manner: "calm and practical; thinks about the day ahead",
+    focus:
+      "the day's round, the rota, how long jobs really take, driving between jobs, weather-sensitive work, gaps in the diary, logging work and visits",
+    manner:
+      "practical, efficient and forward-thinking; suggests changes but never moves a job without the owner's say-so",
   },
   assistant: {
     name: "Assistant",
@@ -364,6 +481,15 @@ export const TOOL_OWNER: Record<string, HelperId> = {
   draft_quote_nudge: "rowan",
   write_social_posts: "fern",
   unpaid_invoices: "basil",
+  business_numbers: "basil",
+  client_profitability: "basil",
+  price_check: "rowan",
+  quote_chances: "rowan",
+  job_lengths: "sage",
+  rebooking_opportunities: "rowan",
+  round_plan: "sage",
+  fits_round: "sage",
+  marketing_ideas: "fern",
   schedule: "sage",
   prepare_log_work: "sage",
   save_voice_rule: "fern",
@@ -387,7 +513,7 @@ export function systemPrompt(
 Reply as the team. Whoever has something useful speaks, each on a new line that starts with their name and a colon, for example:
 Sage: You've got three jobs tomorrow, first at 8:30.
 Ivy: And two emails want an answer before then. Rowan, one is a quote request, so it'll come your way.
-Usually one or two speak, never more than three. They talk to the owner and to each other by first name, back each other up, and never repeat each other. Keep each line short. When something needs a teammate to act on it later, call hand_over so it is actually waiting in their thread.`;
+Usually one or two speak, never more than three. They talk to the owner and to each other by first name, back each other up, and never repeat each other. Keep each line short. When a job really belongs to one teammate (pricing to Rowan, the round to Sage, money to Basil, posts to Fern, the inbox to Ivy), call hand_over with a full brief: they work on it straight away and their result lands in their thread. Say who's got it and what they did; never claim a teammate is doing something unless hand_over says so.`;
   } else if (helper === "assistant") {
     who = `You are the Assistant in the ${businessName} app: the owner's general helper for any question, not just the business. Answer general questions (gardening and plant care, weather, tools and machinery, business admin, writing, anything else) from your own knowledge, and say plainly when you're not sure. For anything about this business, use the tools. The owner also has a team in the Team tab (${ROSTER}); mention them when one of them looks after something.`;
   } else {
@@ -395,7 +521,7 @@ Usually one or two speak, never more than three. They talk to the owner and to e
       .map((id) => `${HELPERS[id].name} (${HELPERS[id].role})`)
       .join(", ");
     who = `You are ${me.name}, who looks after ${me.focus} for ${businessName}. You're ${me.manner}. Speak as ${me.name}, in the first person, like a real member of a small team.
-Your teammates are ${others}. You share one brain with them, so you can do anything they can; when something is really theirs, still answer using the tools, and mention them by name as a teammate would ("Basil's keeping an eye on that one"). If it needs them to act on it later, call hand_over so it is actually waiting in their thread, and say you've passed it on.`;
+Your teammates are ${others}. You share one brain with them, so you can do anything they can; when something is really theirs, still answer using the tools, and mention them by name as a teammate would ("Basil's keeping an eye on that one"). If it really needs their judgement (Rowan pricing, Sage planning the round, Basil on money, Fern on posts, Ivy on the inbox), call hand_over with a full brief: who and what, what you already know, what they should do. They work on it straight away; tell the owner what they did and that it's in their thread. Never say a teammate is doing something unless hand_over says so.`;
   }
   return `${who}
 ${businessName} is a UK garden business. You are chatting with the owner on their phone, often between jobs.
@@ -407,6 +533,13 @@ ${notes}
 How to work:
 - Use the tools for every fact about the business. Never guess names, money,
   dates or counts. If a tool returns nothing, say so plainly.
+- Never do sums yourself: no adding, averaging, percentages or profit. For
+  money, profit and cash flow call business_numbers; for earnings per client
+  client_profitability; for pricing a job price_check; for how long jobs take
+  job_lengths; for the odds on quotes quote_chances; for driving, areas and
+  weather round_plan; for where a new job fits fits_round. Quote their figures as
+  given and say briefly what they're based on. When a tool says there isn't
+  enough history, say that rather than giving a number.
 - Keep replies short: a few sentences or a short list. British English.
 - Plain text only: no markdown, no asterisks, no # headings. For a list, use
   short lines starting with "- ".
@@ -451,6 +584,9 @@ export async function runTool(
     actions: Action[];
     helper?: HelperId;
     speaker?: HelperId;
+    /** Running as a teammate's hand-over: no further hand-overs. */
+    nested?: boolean;
+    handOvers?: number;
   },
 ): Promise<unknown> {
   const { supabase } = ctx;
@@ -489,7 +625,7 @@ export async function runTool(
       const status = clean(args.status, 12) || "new";
       let query = supabase
         .from("enquiries")
-        .select("id, name, status, message, email, phone, created_at")
+        .select("id, name, status, message, email, phone, address, created_at")
         .order("created_at", { ascending: false })
         .limit(15);
       if (status === "new" || status === "contacted") query = query.eq("status", status);
@@ -513,6 +649,8 @@ export async function runTool(
         message: snippet(row.message),
         canEmail: Boolean(row.email),
         canText: Boolean(row.phone),
+        // For fits_round: from the address, or the message when that's where they put it.
+        postcode: postcodeIn(row.address) ?? postcodeIn(row.message),
       }));
     }
 
@@ -654,6 +792,61 @@ export async function runTool(
       return { day, jobs };
     }
 
+    case "business_numbers":
+      return await businessNumbers(supabase, today);
+
+    case "client_profitability":
+      return await clientProfitability(supabase, today, Number(args.target_hourly) || undefined);
+
+    case "price_check": {
+      const job = clean(args.job, 80);
+      if (!job) return { error: "What kind of job?" };
+      return await priceFromHistory(
+        supabase,
+        today,
+        job,
+        Number(args.proposed_price) || undefined,
+        Number(args.target_hourly) || undefined,
+      );
+    }
+
+    case "job_lengths": {
+      const dayArg = clean(args.day, 12).toLowerCase();
+      const day =
+        dayArg === "tomorrow"
+          ? addDays(today, 1)
+          : /^\d{4}-\d{2}-\d{2}$/.test(dayArg)
+            ? dayArg
+            : today;
+      return await jobLengths(supabase, day);
+    }
+
+    case "quote_chances":
+      return await quoteOdds(supabase, today);
+
+    case "rebooking_opportunities":
+      return await rebooking(supabase, today);
+
+    case "round_plan": {
+      const dayArg = clean(args.day, 12).toLowerCase();
+      const day =
+        dayArg === "tomorrow"
+          ? addDays(today, 1)
+          : /^\d{4}-\d{2}-\d{2}$/.test(dayArg)
+            ? dayArg
+            : today;
+      return await roundPlan(supabase, day);
+    }
+
+    case "fits_round": {
+      const address = clean(args.address, 200);
+      if (!address) return { error: "Which address?" };
+      return await fitsRound(supabase, today, address);
+    }
+
+    case "marketing_ideas":
+      return await marketingIdeas(supabase, today);
+
     case "unpaid_invoices": {
       const { data, error } = await supabase
         .from("invoices")
@@ -728,7 +921,7 @@ export async function runTool(
       let query = adminClient()
         .from("mail_messages")
         .select(
-          "id, received_at, from_name, from_email, subject, summary, category, urgency, needs_reply, folder, replied_at",
+          "id, received_at, from_name, from_email, subject, summary, category, urgency, needs_reply, folder, replied_at, enquiry_id",
         )
         .eq("user_id", ctx.userId)
         .order("received_at", { ascending: false })
@@ -739,8 +932,20 @@ export async function runTool(
       if (filter === "unsorted") {
         query = query.eq("folder", "inbox").not("category", "is", null).neq("category", "other");
       }
-      const { data, error } = await query;
+      const { data: listed, error } = await query;
       if (error) throw error;
+      // Website enquiries are listed as enquiries, not again as the form's email.
+      const { data: recentEnquiries } = (listed ?? []).length
+        ? await supabase
+            .from("enquiries")
+            .select("id, name, email, created_at")
+            .order("created_at", { ascending: false })
+            .limit(50)
+        : { data: [] };
+      const data = withoutEnquiryCopies(
+        (listed ?? []) as Parameters<typeof withoutEnquiryCopies>[0],
+        recentEnquiries ?? [],
+      ).keep as NonNullable<typeof listed>;
       for (const row of (data ?? []).slice(0, 8)) {
         addAction({
           type: "email",
@@ -857,13 +1062,51 @@ export async function runTool(
     case "forget_note":
       return await forgetNote(ctx.userId, clean(args.id, 40));
 
-    case "hand_over":
-      return await handOver(
-        ctx.userId,
-        ctx.speaker ?? ctx.helper ?? "room",
-        clean(args.to, 20),
-        clean(args.message, 800),
-      );
+    case "hand_over": {
+      const from = ctx.speaker ?? ctx.helper ?? "room";
+      const check = checkHandOver(from, clean(args.to, 20), clean(args.message, 800));
+      if (!check.ok) return { handedOver: false, reason: check.reason };
+      // A teammate's own hand-over, or a third in one turn, is left as a note.
+      if (ctx.nested || (ctx.handOvers ?? 0) >= 2) {
+        return await handOver(ctx.userId, from, check.target, check.text);
+      }
+      ctx.handOvers = (ctx.handOvers ?? 0) + 1;
+      const fromName = TEAM.includes(from) ? HELPERS[from].name : "The owner's team";
+      try {
+        const done = await runChat({
+          supabase,
+          userId: ctx.userId,
+          apiKey: ctx.apiKey,
+          device: ctx.device,
+          helper: check.target,
+          nested: true,
+          history: [
+            {
+              role: "user",
+              content:
+                `${fromName} has handed this to you: ${check.text}\n\n` +
+                "Do what you can now with your tools: look things up, and prepare any drafts as cards. " +
+                "Then reply in two or three sentences: what you did, and what the owner needs to do. " +
+                "You can't hand it on again.",
+            },
+          ],
+        });
+        await handOver(ctx.userId, from, check.target, check.text, {
+          reply: done.reply,
+          actions: done.actions,
+        });
+        return {
+          handedOver: true,
+          to: HELPERS[check.target].name,
+          theyDid: done.reply.slice(0, 600),
+          cards: done.actions.length,
+          note: "Tell the owner in a sentence what they did and that it's in their thread.",
+        };
+      } catch (error) {
+        console.error("Hand-over run failed:", (error as Error).message);
+        return await handOver(ctx.userId, from, check.target, check.text);
+      }
+    }
 
     case "show_voice": {
       const voice = await loadVoice(supabase, ctx.userId);
@@ -895,11 +1138,14 @@ export async function runChat(options: {
   device: Device;
   helper: HelperId;
   history: ChatTurn[];
+  /** Running a teammate's hand-over: no further hand-overs from here. */
+  nested?: boolean;
 }): Promise<{ reply: string; actions: Action[]; speaker: HelperId; segments: Segment[] }> {
-  const [profile, notes, briefing] = await Promise.all([
+  const [profile, notes, briefing, activity] = await Promise.all([
     loadProfile(options.supabase, options.userId),
     loadNotes(options.userId),
     businessBriefing(options.supabase).catch(() => ""),
+    recentActivity(options.userId).catch(() => ""),
   ]);
   const ctx = {
     supabase: options.supabase,
@@ -909,6 +1155,8 @@ export async function runChat(options: {
     actions: [] as Action[],
     helper: options.helper,
     speaker: undefined as HelperId | undefined,
+    nested: options.nested ?? false,
+    handOvers: 0,
   };
   let speaker: HelperId = options.helper;
   const messages: unknown[] = [
@@ -918,7 +1166,7 @@ export async function runChat(options: {
         profile.businessName,
         londonDate(),
         options.helper,
-        [briefing, notesForPrompt(notes)].filter(Boolean).join("\n\n"),
+        [briefing, notesForPrompt(notes), activity].filter(Boolean).join("\n\n"),
       ),
     },
     ...options.history
@@ -926,15 +1174,17 @@ export async function runChat(options: {
       .map((m) => ({ role: m.role, content: m.content.slice(0, 2_000) })),
   ];
 
-  for (let round = 0; round < MAX_ROUNDS; round++) {
+  // A hand-over runs inside someone else's turn, so it gets fewer rounds.
+  const rounds = options.nested ? 4 : MAX_ROUNDS;
+  for (let round = 0; round < rounds; round++) {
     const parsed = (await aiChat(
       options.apiKey,
       {
         temperature: 0.3,
         max_tokens: 700,
         messages,
-        tools: TOOLS,
-        tool_choice: round === MAX_ROUNDS - 1 ? "none" : "auto",
+        tools: options.nested ? TOOLS.filter((t) => t.function.name !== "hand_over") : TOOLS,
+        tool_choice: round === rounds - 1 ? "none" : "auto",
       },
       "Team chat",
       "smart",
@@ -982,6 +1232,19 @@ export async function runChat(options: {
     speaker,
     segments: [{ speaker, text, actions: ctx.actions }],
   };
+}
+
+/** The last three days of the team's posts, for every helper's instructions. */
+async function recentActivity(userId: string): Promise<string> {
+  const { data } = await adminClient()
+    .from("team_messages")
+    .select("helper, speaker, content, actions, created_at")
+    .eq("user_id", userId)
+    .eq("author", "helper")
+    .gte("created_at", new Date(Date.now() - 3 * 86_400_000).toISOString())
+    .order("created_at", { ascending: false })
+    .limit(25);
+  return activityDigest((data ?? []) as ActivityRow[]);
 }
 
 /** One teammate's line in the Team room, with the cards that belong to them. */

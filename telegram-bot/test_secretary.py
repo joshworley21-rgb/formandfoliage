@@ -1,0 +1,417 @@
+"""Drives the bot against a pretend Supabase and Telegram to check each path."""
+import asyncio, json, os, re, sys, tempfile, uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace as NS
+from urllib.parse import parse_qsl, urlparse
+
+import httpx
+
+tmp = tempfile.mkdtemp()
+os.environ.update(TELEGRAM_BOT_TOKEN="1:x", ALLOWED_USER_IDS="42", SUPABASE_URL="https://x.supabase.co",
+                  SUPABASE_ANON_KEY="anon", CRM_EMAIL="josh@example.com", SUPABASE_SERVICE_ROLE_KEY="svc",
+                  DATA_DIR=tmp)
+sys.path.insert(0, os.path.dirname(__file__))
+import jwgs_secretary as J
+
+TZ = J.TZ
+now = datetime.now(TZ)
+today = now.date()
+UID = "user-1"
+DB = {
+    "clients": [
+        {"id": "c1", "user_id": UID, "name": "Hazel Brooks", "address": "4 Oakwood Rd\nLeeds LS6 2AB", "billing_mode": "hourly", "hourly_rate": 25, "fixed_price": 0, "active": True, "phone": None, "email": None},
+        {"id": "c2", "user_id": UID, "name": "Tom Fisher", "address": "9 Mill Lane", "billing_mode": "fixed", "hourly_rate": 0, "fixed_price": 60, "active": True, "phone": None, "email": None},
+        {"id": "c3", "user_id": UID, "name": "Tom Hale", "greeting_name": "Tommy", "address": "1 High St", "phone": "07700 900123", "billing_mode": "hourly", "hourly_rate": 30, "fixed_price": 0, "active": True, "email": None},
+    ],
+    "scheduled_jobs": [
+        {"id": "j1", "client_id": "c1", "starts_at": J.utc(now.replace(hour=9, minute=0)), "duration_minutes": 120, "status": "scheduled", "notes": "Hedge", "visit_id": None},
+        {"id": "j2", "client_id": "c2", "starts_at": J.utc(now.replace(hour=13, minute=0)), "duration_minutes": 60, "status": "scheduled", "notes": None, "visit_id": None},
+        {"id": "j0", "client_id": "c3", "starts_at": J.utc(now - timedelta(days=10)), "duration_minutes": 60, "status": "done", "notes": None, "visit_id": None},
+    ],
+    "visits": [{"id": "v0", "client_id": "c3", "visit_date": str(today), "hours": 2, "amount": 60, "billed": False, "missed": False, "invoice_id": None}],
+    "garden_notes": [], "job_photos": [],
+    "settings": [{"user_id": UID, "vat_registered": True, "vat_rate": 20, "business_name": "JW Garden Services"}],
+    "invoices": [{"id": "i7", "client_id": "c2", "number": "INV-7", "total": 120, "received": 0, "due_date": str(today - timedelta(days=3)), "issue_date": str(today - timedelta(days=20)), "status": "sent"},
+                 {"id": "i5", "client_id": "c2", "number": "INV-5", "total": 80, "received": 30, "due_date": str(today - timedelta(days=30)), "issue_date": str(today - timedelta(days=40)), "status": "sent"}],
+}
+CALLS = []
+UPLOADS = []
+TEAM_REPLY = {}
+WAITING = []
+INVOICES = []
+
+
+def match(row, k, v):
+    if k in ("select", "order", "limit"):
+        return True
+    if k == "and":
+        return all(match(row, *c.split(".", 1)) for c in v.strip("()").split(","))
+    op, val = v.split(".", 1)
+    cell = row.get(k)
+    if op == "eq":
+        return str(cell).lower() == val.lower() if isinstance(cell, bool) else str(cell) == val
+    if op == "is":
+        return cell is None
+    if op == "gte":
+        return str(cell) >= val
+    if op == "lt":
+        return str(cell) < val
+    if op == "lte":
+        return str(cell) <= val
+    raise ValueError(op)
+
+
+def handler(req: httpx.Request):
+    u = urlparse(str(req.url))
+    q = parse_qsl(u.query)
+    body = json.loads(req.content) if req.content and req.headers.get("content-type", "").startswith("application/json") else None
+    CALLS.append((req.method, u.path, q, body))
+    if u.hostname == "api.postcodes.io":
+        return httpx.Response(200, json={"result": {"latitude": 53.8, "longitude": -1.55}})
+    if u.hostname == "api.open-meteo.com":
+        base = datetime(today.year, today.month, today.day)
+        N = 168
+        times = [(base + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(N)]
+        rainy = lambda i: 24 + 8 <= i < 24 + 12   # tomorrow 08:00-12:00
+        return httpx.Response(200, json={"hourly": {"time": times,
+            "precipitation_probability": [90 if rainy(i) else 10 for i in range(N)],
+            "precipitation": [1.5 if rainy(i) else 0 for i in range(N)],
+            "temperature_2m": [-2 if i < 10 else 6 for i in range(N)],
+            "wind_gusts_10m": [20] * N}})
+    if u.path == "/auth/v1/admin/generate_link":
+        assert req.headers["authorization"] == "Bearer svc"
+        return httpx.Response(200, json={"hashed_token": "h", "id": UID})
+    if u.path == "/auth/v1/verify":
+        return httpx.Response(200, json={"access_token": "tok", "refresh_token": "r", "expires_in": 3600, "user": {"id": UID}})
+    assert req.headers["authorization"] == "Bearer tok", req.headers
+    if u.path.startswith("/rest/v1/"):
+        t = u.path.split("/")[-1]
+        rows = DB[t]
+        sel = [r for r in rows if all(match(r, k, v) for k, v in q)]
+        if req.method == "GET":
+            order = dict(q).get("order", "")
+            if order:
+                col = order.split(".")[0]
+                sel.sort(key=lambda r: r.get(col) or "", reverse=order.endswith(".desc"))
+            if "limit" in dict(q):
+                sel = sel[: int(dict(q)["limit"])]
+            return httpx.Response(200, json=sel)
+        if req.method == "POST":
+            rows.append(body)
+            return httpx.Response(201)
+        if req.method == "PATCH":
+            for r in sel:
+                r.update(body)
+            return httpx.Response(204)
+        if req.method == "DELETE":
+            for r in sel:
+                rows.remove(r)
+            return httpx.Response(204)
+    if u.path == "/functions/v1/team":
+        if body["action"] == "send":
+            return httpx.Response(200, json=TEAM_REPLY)
+        if body["action"] == "done":
+            return httpx.Response(200, json={"ok": True})
+        if body["action"] == "waiting_unused":
+            pass
+        if body["action"] == "waiting":
+            return httpx.Response(200, json={"messages": WAITING})
+    if u.path == "/functions/v1/invoice-payments":
+        inv = next(i for i in DB["invoices"] if i["id"] == body["invoiceId"])
+        if round((inv["total"] - inv["received"]) * 100) != body["expectedPence"]:
+            return httpx.Response(500, json={"error": "Check the current balance before recording a payment"})
+        inv["received"] += body["pence"] / 100
+        if inv["received"] >= inv["total"]: inv["status"] = "paid"
+        return httpx.Response(200, json={"remaining": inv["total"] - inv["received"]})
+    if u.path == "/functions/v1/create-invoice":
+        vs = [v for v in DB["visits"] if v["id"] in body["visitIds"] and not v["billed"]]
+        sub = round(sum(v["amount"] for v in vs), 2); tot = round(sub * 1.2, 2)
+        if tot != body["expectedTotal"]:
+            return httpx.Response(500, json={"error": "Invoice total changed. Check the draft before billing."})
+        for v in vs: v["billed"] = True; v["invoice_id"] = body["requestId"]
+        INVOICES.append(body)
+        return httpx.Response(200, json={"invoiceId": body["requestId"], "number": "INV-8", "total": tot})
+    if u.path.startswith("/storage/v1/object/job-photos/"):
+        UPLOADS.append((u.path, req.headers["content-type"], len(req.content)))
+        return httpx.Response(200, json={})
+    return httpx.Response(404, text="no route " + u.path)
+
+
+out = []
+
+
+class Msg:
+    def __init__(self, text=None, photo=None, caption=None):
+        self.text, self.photo, self.caption, self.document, self.voice, self.audio = text, photo, caption, None, None, None
+    async def reply_text(self, t, reply_markup=None):
+        out.append((t, reply_markup))
+        m = Msg(t); return m
+    async def edit_text(self, t, reply_markup=None):
+        out.append(("EDIT " + t, reply_markup)); self.text = t
+    def get_bot(self):
+        return BOT
+
+
+class Bot:
+    async def send_chat_action(self, *a): pass
+    async def send_message(self, chat, t, reply_markup=None): out.append((f"PUSH {chat}: {t}", reply_markup))
+    async def get_file(self, fid):
+        async def dl(): return bytearray(b"jpegdata")
+        return NS(download_as_bytearray=dl)
+
+
+BOT = Bot()
+
+
+def upd(msg, uid=42):
+    return NS(message=msg, effective_message=msg, effective_user=NS(id=uid, full_name="Josh"),
+              effective_chat=NS(id=uid, type="private"))
+
+
+ctx = NS(bot=BOT, args=[])
+
+
+def buttons(i=-1):
+    m = out[i][1]
+    return [(b.text, b.callback_data) for row in m.inline_keyboard for b in row] if m else []
+
+
+async def press(data, msg):
+    q = NS(data=data, from_user=NS(id=42), message=msg)
+    async def ans(*a): pass
+    q.answer = ans
+    await s.on_button(NS(callback_query=q), ctx)
+
+
+async def main():
+    global s
+    s = J.Secretary()
+    s.sb.http = s.weather.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    def show(label):
+        print(f"\n== {label}")
+        for t, m in out:
+            print("  ", t.replace("\n", "\n   "), [b.text for row in m.inline_keyboard for b in row] if m else "")
+        out.clear()
+
+    # strangers are ignored
+    await s.on_text(upd(Msg("log 3 hours at hazel"), uid=7), ctx); assert not out and not DB["visits"][1:]
+
+    await s.on_text(upd(Msg("log 3 hours at Hazel's - cut the hedge")), ctx)
+    v = DB["visits"][-1]; assert v["hours"] == 3 and v["amount"] == 75 and v["client_id"] == "c1" and v["user_id"] == UID
+    assert DB["scheduled_jobs"][0]["status"] == "done" and DB["scheduled_jobs"][0]["visit_id"] == v["id"]
+    undo = buttons()[0][1]; show("hours, one client")
+
+    await press(undo, Msg("✓ Logged"))
+    assert DB["scheduled_jobs"][0]["status"] == "scheduled" and v not in DB["visits"]; show("undo")
+
+    await s.on_text(upd(Msg("2.5h for Tom yesterday")), ctx)
+    names = buttons(); assert [n for n, _ in names] == ["Tom Fisher", "Tom Hale"] or len(names) == 2
+    pick = dict(names)["Tom Fisher"]; show("ambiguous")
+    await press(pick, Msg("Which Tom?"))
+    v = DB["visits"][-1]; assert v["amount"] == 60 and v["visit_date"] == str(today - timedelta(days=1)); show("picked fixed-price client")
+
+    await s.on_text(upd(Msg("log 3 hours at Zebedee")), ctx); show("unknown client")
+
+    await s.on_text(upd(Msg("note for Hazel: wants the laurel cut back by Friday")), ctx)
+    assert DB["garden_notes"][-1]["note"].startswith("wants the laurel") and DB["garden_notes"][-1]["client_id"] == "c1"; show("garden note")
+
+    await s.on_text(upd(Msg("remind me at 8 tomorrow to call Hazel")), ctx); show("reminder")
+    for t in ["remind me to order gravel in 2 hours", "remind me on friday to invoice Tom",
+              "remind me to ring the skip firm at 3", "remind me tonight to check the van", "remind me about stuff"]:
+        print("   ", t, "->", J.parse_reminder(t, now))
+
+    TEAM_REPLY.clear()
+    TEAM_REPLY.update({"replies": [
+        {"id": "m1", "speaker": "sage", "content": "Logged that for you to check.", "actions": [
+            {"type": "log_work", "clientId": "c3", "name": "Tom Hale", "hours": 1.5, "day": str(today), "description": "Mowing"}]},
+        {"id": "m2", "speaker": "ivy", "content": "Here's a reply.", "actions": [
+            {"type": "enquiry_reply", "contact": {"name": "Ann", "email": "ann@x.com"}, "draft": {"subject": "Your enquiry", "body": "Hi Ann, yes we can."}},
+            {"type": "social_posts", "platform": "Instagram", "posts": [{"title": "Hedge", "caption": "Before and after", "hashtags": ["#leeds"], "photoIdea": "Wide shot"}]},
+            {"type": "open", "screen": "invoices", "label": "Invoices"}]},
+    ]})
+    await s.on_text(upd(Msg("what's on and can you sort Ann's enquiry")), ctx)
+    log_btn = [b for t, m in out if m for row in m.inline_keyboard for b in row if b.text == "Log it"][0].callback_data
+    show("team chat with cards")
+    sent = [c for c in CALLS if c[1] == "/functions/v1/team" and c[3]["action"] == "send"][-1][3]
+    assert sent == {"action": "send", "helper": "room", "text": "what's on and can you sort Ann's enquiry", "device": {}}
+    await press(log_btn, Msg("🕒 Log 1h 30m at Tom Hale"))
+    assert DB["visits"][-1]["amount"] == 45 and any(c[3] and c[3].get("action") == "done" for c in CALLS); show("Log it card")
+
+    # photo with a client in the caption
+    await s.on_photo(upd(Msg(photo=[NS(file_id="f1")], caption="Hazel - hedge done")), ctx)
+    assert UPLOADS[-1][0].startswith(f"/storage/v1/object/job-photos/{UID}/j1/") and DB["job_photos"][-1]["caption"] == "hedge done"; show("photo with caption")
+    # photo with no caption: two jobs today -> buttons
+    await s.on_photo(upd(Msg(photo=[NS(file_id="f2")])), ctx)
+    names = dict(buttons()); show("photo, pick")
+    await press(names["Tom Fisher"], Msg("Which client?"))
+    assert DB["job_photos"][-1]["job_id"] == "j2"; show("photo filed")
+    # photo then typed name for a client with only an old job
+    await s.on_photo(upd(Msg(photo=[NS(file_id="f3")])), ctx); out.clear()
+    await s.on_text(upd(Msg("tom hale")), ctx)
+    assert DB["job_photos"][-1]["job_id"] == "j0"; show("photo by typed name, older job")
+
+    for cmd in (s.cmd_today, s.cmd_tomorrow, s.cmd_week, s.cmd_unbilled, s.cmd_owed):
+        await cmd(upd(Msg("/x")), ctx)
+    show("commands")
+
+    # proactive: first run records backlog silently, then new ones are pushed
+    s.state.kv("owner_chat", "42")
+    WAITING[:] = [{"id": "old", "speaker": "ivy", "content": "old news", "actions": [], "created_at": "1"}]
+    await s.tick_updates(ctx); assert not out
+    WAITING.insert(0, {"id": "new", "speaker": "ivy", "content": "New enquiry from Bob", "urgent": True,
+                       "actions": [{"type": "enquiry", "name": "Bob", "preview": "Can you quote a patio?"}], "created_at": "2"})
+    await s.tick_updates(ctx); await s.tick_updates(ctx); show("pushed update (once)")
+
+    s.briefing = f"{now.hour:02d}:00"
+    s.state.kv("briefed", "")
+    await s.tick_briefing(ctx); show("briefing (may be skipped if run late in the day)")
+
+    with s.state.db() as c:
+        c.execute("UPDATE reminders SET due_at='2000-01-01T00:00'")
+    await s.tick_reminders(ctx); await s.tick_reminders(ctx); show("reminder fires once")
+
+    # invoices
+    for t in ["invoice Tom Hale", "can you make an invoice for Tom Hale for last month", "invoice Zebedee",
+              "invoice Tom was paid?"]:
+        print("   ", t, "->", J.INVOICE_RE.match(t) and J.INVOICE_RE.match(t).groupdict())
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m9", "speaker": "basil", "content": "Tom paid on Monday.", "actions": []}]})
+    await s.on_text(upd(Msg("invoice Tom was paid?")), ctx); show("question about invoices goes to the team")
+    await s.on_text(upd(Msg("invoice Tom Hale for last month")), ctx); show("nothing last month")
+    await s.on_text(upd(Msg("invoice Tom")), ctx)
+    pick = dict(buttons())["Tom Hale"]; show("invoice: which Tom")
+    await press(pick, Msg("Invoice which client?"))
+    preview = out[-1]; make = dict(buttons())["Create draft"]; show("invoice preview")
+    m = Msg(preview[0])
+    await press(make, m)
+    assert INVOICES and INVOICES[-1]["clientId"] == "c3" and all(v["billed"] for v in DB["visits"] if v["client_id"] == "c3")
+    show("invoice created")
+    await press(make, m); show("double tap is harmless")
+    await s.on_text(upd(Msg("invoice Tom Hale")), ctx); show("nothing left to invoice")
+
+    # ---- materials ----
+    await s.on_text(upd(Msg("£42 bark for Hazel")), ctx)
+    hv = [v for v in DB["visits"] if v["client_id"] == "c1"][-1]
+    assert hv["hours"] == 0 and hv["materials_cost"] == 42 and hv["amount"] == 42
+    mu = buttons()[0][1]; show("materials, new visit")
+    await press(mu, Msg("🧾")); assert hv not in DB["visits"]; show("materials undo")
+    await s.on_text(upd(Msg("log 3 hours at Hazel")), ctx); out.clear()
+    await s.on_text(upd(Msg("spent £18.50 on compost for Hazel")), ctx)
+    hv = [v for v in DB["visits"] if v["client_id"] == "c1"][-1]
+    assert hv["amount"] == 93.5 and hv["materials_cost"] == 18.5 and hv["materials_note"] == "compost"
+    mu = buttons()[0][1]; show("materials on today's visit")
+    await press(mu, Msg("🧾")); assert hv["amount"] == 75 and hv["materials_cost"] == 0; show("undo restores")
+    await s.on_photo(upd(Msg(photo=[NS(file_id="r1")], caption="£42 bark for Hazel")), ctx)
+    assert DB["job_photos"][-1]["caption"] == "Receipt: £42.00 bark" and hv["materials_cost"] == 42; show("receipt photo")
+
+    # ---- payments ----
+    await s.on_text(upd(Msg("Tom Fisher paid £120")), ctx)
+    pay = dict(buttons())["Record it"]; show("payment exact match")
+    m = Msg(out and "" or "💷"); await press(pay, Msg("💷 Record"))
+    assert DB["invoices"][0]["status"] == "paid"; show("payment recorded")
+    await s.on_text(upd(Msg("Tom Fisher paid £20")), ctx)
+    pay = dict(buttons())["Record it"]; show("part payment goes on the only open invoice")
+    await press(pay, Msg("💷")); assert DB["invoices"][1]["received"] == 50; show("part recorded")
+    await s.on_text(upd(Msg("Tom Fisher paid £500")), ctx); show("too much")
+    await s.on_text(upd(Msg("Tom Hale paid")), ctx); show("no invoices")
+    await s.on_text(upd(Msg("Tom paid")), ctx); show("which Tom")
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m10", "speaker": "basil", "content": "Who's Zed?", "actions": []}]})
+    await s.on_text(upd(Msg("Zed paid £10")), ctx); show("not a client -> team")
+
+    # ---- bookings ----
+    await s.on_text(upd(Msg("book Hazel tomorrow at 8am for 3 hours - hedge")), ctx)
+    bk = dict(buttons())["Book it"]; show("booking preview with weather")
+    await press(bk, Msg("📅")); nj = DB["scheduled_jobs"][-1]
+    assert nj["client_id"] == "c1" and nj["duration_minutes"] == 180 and nj["notes"] == "hedge"
+    und = dict(buttons())["Undo"]; show("booked")
+    await press(und, Msg("📅")); assert nj not in DB["scheduled_jobs"]; show("unbooked")
+    await s.on_text(upd(Msg(f"book Tom Hale today at {(now + timedelta(hours=1)).hour if now.hour < 22 else 23}:00")), ctx); show("clash / usual length")
+    await s.on_text(upd(Msg("book Hazel")), ctx); show("no day")
+    await s.on_text(upd(Msg("book a skip for Friday")), ctx); show("not a client -> team")
+
+    # ---- end of day ----
+    s.eod = f"{now.hour:02d}:00"; s.state.kv("eod", "")
+    DB["scheduled_jobs"][0].update(status="scheduled", visit_id=None)
+    await s.tick_end_of_day(ctx)
+    log_btn = [b.callback_data for t, mk in out if mk for row in mk.inline_keyboard for b in row if b.text.startswith("Log")]
+    show("end of day")
+    j2 = DB["scheduled_jobs"][1]
+    await press(log_btn[-1], Msg("🕕")); show("logged from end of day")
+    await s.tick_end_of_day(ctx); assert not out  # once a day
+
+    # ---- health ----
+    real = s.sb.select
+    async def broken(*a, **k): raise J.CrmError("Sign-in failed (400): invalid_grant")
+    s.sb.select = broken
+    await s.tick_health(ctx); assert not out
+    await s.tick_health(ctx); await s.tick_health(ctx)
+    s.sb.select = real
+    await s.tick_health(ctx); show("health warning once, then recovery")
+
+    # ---- loose phrasings ----
+    n_before = len(DB["visits"])
+    await s.on_text(upd(Msg("put Hazel down for 2")), ctx); assert len(DB["visits"]) == n_before + 1; show("put Hazel down for 2")
+    await s.on_text(upd(Msg("Tom Hale 1.5h yesterday")), ctx); assert DB["visits"][-1]["visit_date"] == str(today - timedelta(days=1)); show("Tom Hale 1.5h yesterday")
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m11", "speaker": "sage", "content": "(team answered)", "actions": []}]})
+    n_before = len(DB["visits"])
+    await s.on_text(upd(Msg("can you check the last 3 hours")), ctx); assert len(DB["visits"]) == n_before; show("chat that looks like hours -> team")
+    await s.on_text(upd(Msg("Hazel note: lawn needs scarifying in spring")), ctx); assert "scarifying" in DB["garden_notes"][-1]["note"]; show("Hazel note:")
+    await s.on_text(upd(Msg("bill Tom Fisher")), ctx); show("bill = invoice")
+
+    # ---- move / cancel ----
+    tomorrow9 = (now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    DB["scheduled_jobs"].append({"id": "jt", "client_id": "c1", "starts_at": J.utc(tomorrow9), "duration_minutes": 120,
+                                 "status": "scheduled", "notes": None, "visit_id": None, "series_id": "s1"})
+    await s.on_text(upd(Msg("move Hazel to the day after tomorrow")), ctx); show("move: unclear target")
+    target = (now + timedelta(days=3))
+    await s.on_text(upd(Msg(f"move Hazel to {J.WEEKDAYS[target.weekday()]} at 10")), ctx)
+    mvk = dict(buttons()).get("Move it") or dict(buttons()).get("Move anyway"); show("move preview")
+    await press(mvk, Msg("📅")); jt = next(j for j in DB["scheduled_jobs"] if j["id"] == "jt")
+    assert J.job_start(jt).hour == 10 and J.job_start(jt).date() == target.date()
+    und = dict(buttons())["Undo"]; show("moved")
+    await press(und, Msg("📅")); assert J.job_start(jt) == tomorrow9; show("moved back")
+    await s.on_text(upd(Msg("Hazel cancelled tomorrow")), ctx)
+    cxk = dict(buttons())["Cancel the job"]; show("cancel preview")
+    await press(cxk, Msg("❌")); assert jt["status"] == "cancelled"
+    und = dict(buttons())["Undo"]; show("cancelled")
+    await press(und, Msg("❌")); assert jt["status"] == "scheduled"; show("uncancelled")
+    await s.on_text(upd(Msg("cancel Zebedee")), ctx); show("cancel non-client -> team")
+
+    # ---- evening: tomorrow's wet job gets dry-day buttons ----
+    s.eod = f"{now.hour:02d}:00"; s.state.kv("eod", "")
+    await s.tick_end_of_day(ctx)
+    slot = [(b.text, b.callback_data) for t, mk in out if mk and "dry and free" in t for row in mk.inline_keyboard for b in row]
+    show("evening with move buttons")
+    assert slot, "expected dry-day buttons"
+    await press(slot[0][1], Msg("🌧"))
+    mv = dict(buttons()); show("picked a dry day")
+    await press(mv.get("Move it") or mv.get("Move anyway"), Msg("📅")); assert J.job_start(jt).date() != tomorrow9.date(); show("moved to dry day")
+
+    # ---- Friday summary ----
+    s.weekly = f"{now.hour:02d}:00"; s.state.kv("weekly", "")
+    real_now = J.datetime
+    class FakeDT(J.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            d = real_now.now(tz)
+            return d + timedelta(days=(4 - d.weekday()) % 7)
+    J.datetime = FakeDT
+    try:
+        await s.tick_weekly(ctx)
+    finally:
+        J.datetime = real_now
+    show("friday summary")
+
+    # ---- chasers ----
+    DB["invoices"].append({"id": "i9", "client_id": "c3", "number": "INV-9", "total": 90, "received": 0,
+                           "due_date": str(today - timedelta(days=10)), "issue_date": str(today - timedelta(days=24)), "status": "sent"})
+    s.briefing = "00:00"; s.state.kv("chased", "")
+    await s.tick_chasers(ctx)
+    wa = [b.url for t, mk in out if mk for row in mk.inline_keyboard for b in row if b.url]
+    show("chaser")
+    assert wa and wa[0].startswith("https://wa.me/447700900123?text=Hi%20Tommy")
+    s.state.kv("chased", ""); await s.tick_chasers(ctx); assert not out  # not again within a week
+
+    print("\nALL CHECKS PASSED")
+
+asyncio.run(main())

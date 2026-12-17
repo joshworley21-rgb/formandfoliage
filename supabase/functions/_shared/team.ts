@@ -4,14 +4,18 @@
 //          as cards with Read and Draft reply (drafted when asked)
 //   Rowan  once a day: quotes that have gone quiet, with nudges ready
 //   Basil  once a day: invoices overdue
-//   Sage   mornings: today's round; from 4pm: tomorrow's
+//   Sage   from 4pm: tomorrow's round, with weather and driving
 //   Fern   once a week (from Thursday), if work was logged: two posts
+//   Ivy    mornings (6-11): a briefing from everyone's figures
+//   Basil  early each month: the month just gone
+//   Rowan  Mondays: clients worth rebooking
 //
 // Run by the phone's background check (every 30 minutes or so) and when the
 // Team tab opens. Each update has a dedupe key, and Ivy remembers what she has
 // already mentioned in team_announced, so nothing is posted twice.
 
 import { adminClient, type SupabaseClient } from "./supabase.ts";
+import { withoutEnquiryCopies } from "./enquiry-mail.ts";
 import {
   completeJson,
   loadProfile,
@@ -21,6 +25,21 @@ import {
   writeSocialPosts,
 } from "./secretary.ts";
 import { loadConnection, syncInbox } from "./mailbox.ts";
+import { monthlySummary, morningBriefing } from "./team-words.ts";
+import { briefingParts, fitsRound, monthReport, rebooking, roundPlan } from "./insight-tools.ts";
+import { districtOf, postcodeIn } from "./geo.ts";
+import { roomDigest } from "./team-activity.ts";
+
+/** "2026-12-17: about 6 min from Mrs Patel (3 job(s) that day)" -> "Thursday, about 6 min from Mrs Patel" */
+function dayAndDistance(best: string): string {
+  const m = best.match(/^(\d{4}-\d{2}-\d{2}): (about \d+ min from [^(]+?) \(/);
+  if (!m) return best;
+  const day = new Date(`${m[1]}T12:00:00Z`).toLocaleDateString("en-GB", {
+    weekday: "long",
+    timeZone: "UTC",
+  });
+  return `${day}, ${m[2]}`;
+}
 import {
   type Action,
   addDays,
@@ -234,7 +253,7 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
 
   const { data: enquiries } = await supabase
     .from("enquiries")
-    .select("id, name, message, created_at")
+    .select("id, name, message, address, created_at")
     .eq("status", "new")
     .gte("created_at", since)
     .order("created_at", { ascending: false })
@@ -243,7 +262,7 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
     ? await adminClient()
         .from("mail_messages")
         .select(
-          "id, from_name, from_email, subject, summary, preview, urgency, category, received_at",
+          "id, from_name, from_email, subject, summary, preview, urgency, category, received_at, enquiry_id",
         )
         .eq("user_id", userId)
         .eq("needs_reply", true)
@@ -262,7 +281,38 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
   ];
   const seen = await announced(userId, refs);
   const newEnquiries = (enquiries ?? []).filter((e) => !seen.has(`enq:${e.id}`));
-  const newMail = (mail ?? []).filter((m) => !seen.has(`mail:${m.id}`));
+  // The form's notification email for an enquiry is the same thing twice:
+  // show the enquiry, link the email to it, and never announce the copy.
+  const { data: recentEnquiries } = (mail ?? []).length
+    ? await supabase
+        .from("enquiries")
+        .select("id, name, email, created_at")
+        .gte("created_at", new Date(Date.parse(since) - 6 * 3_600_000).toISOString())
+        .order("created_at", { ascending: false })
+        .limit(50)
+    : { data: [] as { id: string; name: string; email: string | null; created_at: string }[] };
+  const { keep: realMail, copies } = withoutEnquiryCopies(
+    (mail ?? []) as Parameters<typeof withoutEnquiryCopies>[0],
+    recentEnquiries ?? [],
+  );
+  if (copies.length) {
+    await markAnnounced(
+      userId,
+      copies.map((c) => `mail:${c.mail.id}`),
+    );
+    await Promise.all(
+      copies
+        .filter((c) => !c.mail.enquiry_id)
+        .map((c) =>
+          adminClient()
+            .from("mail_messages")
+            .update({ enquiry_id: c.enquiry.id })
+            .eq("id", c.mail.id)
+            .eq("user_id", userId),
+        ),
+    );
+  }
+  const newMail = (realMail as NonNullable<typeof mail>).filter((m) => !seen.has(`mail:${m.id}`));
   const newCalls = calls.filter((c) => !seen.has(`call:${c.key}`));
   if (!newEnquiries.length && !newMail.length && !newCalls.length) return;
 
@@ -289,8 +339,23 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
     }
   }
   if (newEnquiries.length) {
+    // Where each one is and which day it would fit, worked out now (Sage's
+    // fits_round), so the reply can offer a day straight away.
+    const placed = await Promise.all(
+      newEnquiries.slice(0, 4).map(async (e) => {
+        const postcode = postcodeIn(e.address) ?? postcodeIn(e.message);
+        if (!postcode) return null;
+        const fit = await fitsRound(supabase, londonDate(), postcode).catch(() => null);
+        const best = fit && "bestDays" in fit ? fit.bestDays?.[0] : undefined;
+        return best
+          ? `${e.name} (${districtOf(postcode)}) would fit ${dayAndDistance(best)}`
+          : null;
+      }),
+    );
+    const fits = placed.filter((p): p is string => !!p);
     parts.push(
-      `${newEnquiries.length} new website enquir${newEnquiries.length === 1 ? "y" : "ies"}`,
+      `${newEnquiries.length} new website enquir${newEnquiries.length === 1 ? "y" : "ies"}` +
+        (fits.length ? ` (${fits.join("; ")})` : ""),
     );
     for (const e of newEnquiries.slice(0, 4)) {
       actions.push({
@@ -380,7 +445,8 @@ async function basil(ctx: Ctx, out: TeamRow[]): Promise<void> {
 async function sage(ctx: Ctx, out: TeamRow[]): Promise<void> {
   const hour = londonHour();
   const today = londonDate();
-  const which = hour >= 16 ? "tomorrow" : hour < 11 ? "today" : null;
+  // Mornings are Ivy's briefing, which covers today; Sage plans tomorrow.
+  const which = hour >= 16 ? "tomorrow" : null;
   if (!which) return;
   const key = `sage-${which}-${today}`;
   if (await posted(ctx.userId, key)) return;
@@ -389,11 +455,36 @@ async function sage(ctx: Ctx, out: TeamRow[]): Promise<void> {
     jobs: { time: string; client: string }[];
   };
   const jobs = result?.jobs ?? [];
+  let extra = "";
+  if (jobs.length) {
+    // Weather and driving for the round, when the postcodes and forecast allow.
+    const day = addDays(today, 1);
+    const plan = (await roundPlan(ctx.supabase, day).catch(() => null)) as Record<
+      string,
+      unknown
+    > | null;
+    const weather = plan?.weather as Record<string, unknown> | undefined;
+    const driving = plan?.driving as Record<string, unknown> | undefined;
+    if (typeof weather?.forecast === "string") extra += ` Weather: ${weather.forecast}.`;
+    const sensitive = (weather?.rainSensitiveJobs as string[] | undefined) ?? [];
+    const drier = (weather?.drierDaysThisWeek as string[] | undefined) ?? [];
+    if (weather?.wet && sensitive.length) {
+      extra +=
+        ` ${sensitive.length === 1 ? "One job" : `${sensitive.length} jobs`} rain would spoil` +
+        (drier.length
+          ? `; ${new Date(`${drier[0]}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" })} looks drier if you want to move ${sensitive.length === 1 ? "it" : "them"}.`
+          : ".");
+    }
+    if (typeof driving?.saving === "string" && typeof driving?.shorterOrder === "string") {
+      extra += ` Going ${driving.shorterOrder.split(":")[0]} would save ${driving.saving} of driving.`;
+    }
+  }
   const content = jobs.length
-    ? `${which === "today" ? "Today" : "Tomorrow"}: ${jobs.length} job${jobs.length === 1 ? "" : "s"}. ` +
+    ? `Tomorrow: ${jobs.length} job${jobs.length === 1 ? "" : "s"}. ` +
       jobs.map((j) => `${j.time} ${j.client}`).join(", ") +
-      "."
-    : `Nothing on the rota ${which === "today" ? "today" : "tomorrow"}.`;
+      "." +
+      extra
+    : "Nothing on the rota tomorrow.";
   const row = await postUpdate(ctx.userId, "sage", content, {
     actions: [{ type: "open", screen: "schedule", label: "Open the rota" }],
     dedupeKey: key,
@@ -424,49 +515,67 @@ async function fern(ctx: Ctx, out: TeamRow[]): Promise<void> {
   if (row) out.push(row);
 }
 
+async function ivyBriefing(ctx: Ctx, out: TeamRow[]): Promise<void> {
+  const hour = londonHour();
+  if (hour < 6 || hour >= 11) return;
+  const today = londonDate();
+  const key = `ivy-brief-${today}`;
+  if (await posted(ctx.userId, key)) return;
+  const parts = await briefingParts(ctx.supabase, ctx.userId, today);
+  const row = await postUpdate(ctx.userId, "ivy", morningBriefing(parts), {
+    actions: [{ type: "open", screen: "schedule", label: "Open the rota" }],
+    dedupeKey: key,
+  });
+  if (row) out.push(row);
+}
+
+async function basilMonth(ctx: Ctx, out: TeamRow[]): Promise<void> {
+  const today = londonDate();
+  if (Number(today.slice(8, 10)) > 7) return;
+  const key = `basil-month-${today.slice(0, 7)}`;
+  if (await posted(ctx.userId, key)) return;
+  const report = await monthReport(ctx.supabase, today);
+  if (!report) return;
+  const row = await postUpdate(ctx.userId, "basil", monthlySummary(report), {
+    actions: [{ type: "open", screen: "invoices", label: "Open invoices" }],
+    dedupeKey: key,
+  });
+  if (row) out.push(row);
+}
+
+async function rowanRebooking(ctx: Ctx, out: TeamRow[]): Promise<void> {
+  if (londonWeekday() !== 1) return;
+  const today = londonDate();
+  const key = `rowan-rebook-${isoWeek(today)}`;
+  if (await posted(ctx.userId, key)) return;
+  const result = await rebooking(ctx.supabase, today);
+  const name = (line: string) => line.split(":")[0];
+  const lapsed = result.lapsed.slice(0, 3).map(name);
+  const occasional = result.couldGoRegular.slice(0, 3).map(name);
+  if (!lapsed.length && !occasional.length) return;
+  const parts: string[] = [];
+  if (lapsed.length) parts.push(`Not seen for a while, with nothing booked: ${list(lapsed)}.`);
+  if (occasional.length)
+    parts.push(`Booked now and then and could go regular: ${list(occasional)}.`);
+  parts.push("Ask me and I'll draft a message for any of them.");
+  const row = await postUpdate(ctx.userId, "rowan", parts.join(" "), { dedupeKey: key });
+  if (row) out.push(row);
+}
+
 /**
- * A few lines in the Team room about what just came in, so the team sounds
- * like a team: who's got what, and who it goes to next. Read already, so it
- * never doubles the notifications.
+ * A line per helper in the Team room about what just came in, so the room
+ * shows the whole team's news in one place. Read already, so it never doubles
+ * the notifications.
  */
 async function roomChatter(ctx: Ctx, posted: TeamRow[]): Promise<void> {
-  const worth = posted.filter((row) => row.helper !== "room" && row.helper !== "assistant");
-  if (!worth.length) return;
-  const news = worth
-    .map(
-      (row) =>
-        `${HELPERS[row.helper].name} just posted in their own thread: ${row.content.slice(0, 300)}`,
-    )
-    .join("\n");
-  let lines: { speaker: HelperId; text: string }[] = [];
-  try {
-    const raw = await completeJson(
-      ctx.apiKey,
-      `You write two or three short lines of a group chat between the helpers of a small UK garden business: ${TEAM.map(
-        (id) => `${HELPERS[id].name} (${HELPERS[id].role}; ${HELPERS[id].manner})`,
-      ).join(
-        ", ",
-      )}. They've just posted news in their own threads. In the Team room they mention it in a line or two, point the owner to their thread, and talk to each other by first name where it hands over ("Rowan, the allotment one wants a quote, so it's yours once David replies"). Only use facts from the news. Plain text, no markdown, no emoji. Respond with JSON only: {"lines":[{"speaker":"ivy","text":"..."}]}`,
-      news,
-      { label: "Team chatter", temperature: 0.7, maxTokens: 300 },
-    );
-    const list = Array.isArray(raw.lines) ? (raw.lines as Record<string, unknown>[]) : [];
-    lines = list
-      .map((l) => ({
-        speaker: String(l.speaker ?? "").toLowerCase() as HelperId,
-        text: String(l.text ?? "").trim(),
-      }))
-      .filter((l) => TEAM.includes(l.speaker) && l.text)
-      .slice(0, 3);
-  } catch (error) {
-    console.error("Team chatter failed:", error);
-  }
-  if (!lines.length) {
-    lines = worth.slice(0, 3).map((row) => ({
-      speaker: row.helper,
-      text: `${row.content.split("\n")[0]} It's in my thread.`,
-    }));
-  }
+  // One plain line per helper, from what they actually posted. Written by
+  // code, not a model, so the room never claims a hand-over or a promise that
+  // didn't happen, and it costs nothing from the AI allowance.
+  const lines = roomDigest(posted).map((line) => ({
+    speaker: line.helper as HelperId,
+    text: line.text,
+  }));
+  if (!lines.length) return;
   const now = Date.now();
   await adminClient()
     .from("team_messages")
@@ -493,6 +602,9 @@ export async function runUpdates(ctx: Ctx): Promise<TeamRow[]> {
     ["basil", basil],
     ["sage", sage],
     ["fern", fern],
+    ["ivy's briefing", ivyBriefing],
+    ["basil's month", basilMonth],
+    ["rowan's rebooking", rowanRebooking],
   ] as const) {
     try {
       await job(ctx, out);

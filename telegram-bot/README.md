@@ -1,0 +1,77 @@
+# JWGS Secretary (Telegram)
+
+A Telegram front door to the CRM. It signs in as the owner, so everything it
+does lands in the same Supabase project the app uses, under the same row-level
+security. It runs on the VPS as a systemd service; nothing here is deployed by
+the GitHub workflows.
+
+## What it does
+
+| Say or send | What happens |
+| --- | --- |
+| `log 3 hours at Hazel's - hedge` | Adds a visit priced from the client's rate and closes that day's booked job. Undo button. |
+| `£42 bark for Hazel`, or a receipt photo with that caption | Adds materials to today's unbilled visit, or a materials-only visit, as the voice assistant does. Undo button. |
+| `note for Hazel: wants the laurel cut back` | Adds a garden note. |
+| A photo (client name in the caption, or pick from today's jobs) | Saved to the client's job photos. |
+| `invoice Hazel` / `invoice Hazel for last month` | Previews, then builds a draft through `create-invoice`. Sending stays in the app. |
+| `Tom paid £120` | Previews, then records it through `invoice-payments`. |
+| `book Hazel Tuesday 9am for 3 hours` | Checks for clashes and weather, then adds the job. Undo button. |
+| `move Hazel to Friday at 10`, `Hazel cancelled` | Moves or cancels her next job (just that visit), after a preview. Undo button. |
+| `remind me at 8 tomorrow to call Hazel` | Local reminder. |
+| Voice note | Transcribed with Gemini's light models (or Groq), then handled as text. |
+| Anything else | Sent to the Team room through the `team` function, so the Secretary replies with the app's tools; its cards become messages and buttons. |
+
+On its own it also:
+
+- forwards new unread Team messages
+- sends a morning briefing: jobs, weather warnings, unbilled and overdue totals
+- sends an evening check: booked jobs with no hours get a Log button, then
+  tomorrow with weather, and any wet job gets buttons for the next dry, free days
+- sends a Friday summary with an Invoice button per unbilled client
+- drafts a polite reminder for invoices a week overdue, with a button that opens
+  the client's WhatsApp chat with it filled in (weekly until paid)
+- warns if it can no longer sign in to the CRM
+
+Loose phrasings (`Hazel 3 hours`, `put Hazel down for 2`, `£120 from Tom`,
+`bill Hazel`) only act when they clearly name a client; anything else goes to
+the team.
+
+Commands: `/today` `/tomorrow` `/week` `/unbilled` `/owed` `/invoice` `/reminders` `/update` `/whoami`.
+
+Only Telegram accounts in `ALLOWED_USER_IDS` are answered, and only in a
+private chat.
+
+## Install on the VPS
+
+The bot runs from a checkout of this repo (only this folder), so it can update
+itself. Settings and state stay in `/opt/sitelog`.
+
+```sh
+git clone --depth 1 --filter=blob:none --sparse https://github.com/joshworley21-rgb/formandfoliage /opt/formandfoliage
+git -C /opt/formandfoliage sparse-checkout set telegram-bot
+python3 -m venv /opt/sitelog/venv
+/opt/sitelog/venv/bin/pip install -r /opt/formandfoliage/telegram-bot/requirements.txt
+cp /opt/formandfoliage/telegram-bot/secretary.env.example /opt/sitelog/secretary.env
+chmod 600 /opt/sitelog/secretary.env        # then fill it in
+cp /opt/formandfoliage/telegram-bot/sitelog.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now sitelog
+journalctl -u sitelog -n 20 --no-pager
+```
+
+Sign-in uses `CRM_PASSWORD` if the account has one. Otherwise set
+`SUPABASE_SERVICE_ROLE_KEY`: it is used only to mint a session for
+`CRM_EMAIL`; every read and write after that is made as that user.
+
+## Updating
+
+Send `/update` to the bot, or run `bash /opt/formandfoliage/telegram-bot/update.sh`.
+Either way it fetches `main`, runs the tests on the new version on its own, and
+only switches and restarts if they pass. A failing version is never put in place.
+
+## Tests
+
+`python test_secretary.py` runs every feature against a stand-in Supabase,
+Telegram and weather service. It makes no network calls.
+
+Weather comes from postcodes.io and Open-Meteo (free, no keys), using the
+postcode in the client's address, or `HOME_POSTCODE`.

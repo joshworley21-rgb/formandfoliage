@@ -168,6 +168,7 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
+                    label = { Text("Find a client") },
                     placeholder = { Text("Name, address or postcode") },
                     leadingIcon = {
                         Icon(Icons.Outlined.Search, contentDescription = null)
@@ -203,7 +204,8 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
                     EmptyState(
                         icon = Icons.Outlined.People,
                         title = "No clients yet",
-                        body = "Add the first one to start booking jobs and logging visits.",
+                        body = if (isStaff) "Clients will appear here once they have been added."
+                        else "Add the first one to start booking jobs and logging visits.",
                     )
                 }
                 return@LazyColumn

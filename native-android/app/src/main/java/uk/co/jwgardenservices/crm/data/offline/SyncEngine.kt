@@ -84,7 +84,25 @@ class SyncEngine(
             val entry = outbox.next() ?: break
             try {
                 val ops = OfflineJson.decodeFromString<List<QueuedOpDto>>(entry.opsJson)
-                ops.forEach { execute(it) }
+                try {
+                    ops.forEach { execute(it) }
+                } catch (conflict: EditConflict) {
+                    // Someone changed this record on another device since this phone
+                    // last saw it. Nothing is overwritten: the change waits as failed,
+                    // without its version check, so Retry keeps this phone's version
+                    // and Discard keeps theirs.
+                    outbox.replaceOps(
+                        entry.id,
+                        OfflineJson.encodeToString(
+                            kotlinx.serialization.builtins.ListSerializer(QueuedOpDto.serializer()),
+                            ops.map { it.copy(ifUpdatedAt = null) },
+                        ),
+                    )
+                    outbox.markFailed(entry.id, conflict.message ?: EditConflict.MESSAGE)
+                    lastErrors.value = lastErrors.value + (entry.id to (conflict.message ?: EditConflict.MESSAGE))
+                    lastError = "${entry.label}: ${conflict.message}"
+                    continue
+                }
                 outbox.delete(entry.id)
                 lastErrors.value = lastErrors.value - entry.id
                 synced += 1
@@ -133,17 +151,56 @@ class SyncEngine(
 
     private suspend fun execute(op: QueuedOpDto) {
         when (op.kind) {
-            QueuedOpDto.INSERT -> try {
-                client.from(op.requireTable()).insert(op.requirePayload())
-            } catch (failure: Exception) {
-                // A change made of several steps is sent again whole after a
-                // dropped connection, so a row the server already has comes
-                // back as a duplicate of its own id. That step is done: carry on
-                // with the rest instead of parking the whole change as failed.
-                if (!SyncErrors.isDuplicateRow(failure)) throw failure
+            QueuedOpDto.INSERT -> {
+                val payload = op.requirePayload()
+                if (payload["id"] != null) {
+                    // Replay-safe: rows are made on the phone with their own id, so a
+                    // retry after a half-finished sync (the insert reached the server,
+                    // the next step didn't) skips the row that's already there and
+                    // carries on, instead of failing on the duplicate and leaving the
+                    // rest of the change (marking the booking done) unapplied.
+                    client.from(op.requireTable()).upsert(payload) {
+                        onConflict = "id"
+                        ignoreDuplicates = true
+                    }
+                } else try {
+                    client.from(op.requireTable()).insert(payload)
+                } catch (failure: Exception) {
+                    // A change made of several steps is sent again whole after a
+                    // dropped connection, so a row the server already has comes
+                    // back as a duplicate of its own id. That step is done: carry on
+                    // with the rest instead of parking the whole change as failed.
+                    if (!SyncErrors.isDuplicateRow(failure)) throw failure
+                }
             }
-            QueuedOpDto.UPDATE -> client.from(op.requireTable()).update(op.requirePayload()) {
-                filter { applyMatch(op.match) }
+            QueuedOpDto.UPDATE -> {
+                val expected = op.ifUpdatedAt
+                if (expected == null) {
+                    client.from(op.requireTable()).update(op.requirePayload()) {
+                        filter { applyMatch(op.match) }
+                    }
+                } else {
+                    // Only if the row is as this phone last saw it.
+                    val changed = client.from(op.requireTable()).update(op.requirePayload()) {
+                        select()
+                        filter {
+                            applyMatch(op.match)
+                            eq("updated_at", expected)
+                        }
+                    }.decodeList<JsonObject>()
+                    if (changed.isEmpty()) {
+                        val stillThere = client.from(op.requireTable()).select {
+                            filter { applyMatch(op.match) }
+                        }.decodeList<JsonObject>()
+                        throw EditConflict(
+                            if (stillThere.isEmpty()) {
+                                "This was deleted on another device. Discard to accept that, or Retry to save yours anyway."
+                            } else {
+                                EditConflict.MESSAGE
+                            },
+                        )
+                    }
+                }
             }
             QueuedOpDto.UPSERT -> client.from(op.requireTable()).upsert(op.requirePayload()) {
                 op.onConflict?.let { onConflict = it }
@@ -156,6 +213,14 @@ class SyncEngine(
                 op.args ?: JsonObject(emptyMap()),
             )
             else -> error("Unknown queue operation: ${op.kind}")
+        }
+    }
+
+    /** A queued update met a row that changed on another device. */
+    class EditConflict(message: String = MESSAGE) : Exception(message) {
+        companion object {
+            const val MESSAGE =
+                "Changed on another device since you edited it here. Retry to keep your version, or Discard to keep theirs."
         }
     }
 

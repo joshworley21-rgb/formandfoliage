@@ -8,6 +8,7 @@
 //   check     { device } run the team's own updates; returns what is new
 //   done      { id, index } mark a card used
 //   voice     { voice? } the owner's voice and rules for posts (read, or save)
+//   learn     { original, edited, kind } a lasting preference in an edited draft, or ""
 //
 // Messages are stored per owner (service role, filtered by the caller's id).
 // Nothing here sends email, texts or posts.
@@ -15,7 +16,14 @@
 import { aiKeyMissingMessage, aiKeyOrNull } from "../_shared/ai.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { adminClient, requireUser } from "../_shared/supabase.ts";
-import { clean, loadVoiceInfo, VOICE_MAX } from "../_shared/secretary.ts";
+import { clean, completeJson, loadVoiceInfo, VOICE_MAX } from "../_shared/secretary.ts";
+import {
+  cleanRule,
+  customerNames,
+  editWorthLearning,
+  LEARN_SYSTEM,
+  redactCustomer,
+} from "../_shared/learn.ts";
 import {
   type Action,
   type ChatTurn,
@@ -37,6 +45,10 @@ type Input = {
   // Team notes: "save" (add, or change when id is given) or "delete".
   op?: string;
   content?: string;
+  // Learning from an edited draft: what was drafted and what was sent.
+  original?: string;
+  edited?: string;
+  kind?: string;
 };
 
 const IDS = Object.keys(HELPERS) as HelperId[];
@@ -285,6 +297,34 @@ Deno.serve(
           .order("created_at", { ascending: true });
         if (error) throw error;
         return json({ notes: data ?? [] });
+      }
+
+      case "learn": {
+        // The owner changed a drafted reply before sending it: is there a lasting
+        // preference in the change? Returns a rule to offer, or "" for none.
+        // Nothing is saved here; the app saves it as a team note if they tap.
+        const original = clean(input.original, 4000);
+        const edited = clean(input.edited, 4000);
+        if (!editWorthLearning(original, edited)) return json({ rule: "" });
+        const apiKey = aiKeyOrNull();
+        if (!apiKey) return json({ rule: "" });
+        const kind = clean(input.kind, 40) || "reply";
+        // Only asked for when the owner taps "Learn from my changes", and with
+        // customers' names and contact details taken out first.
+        const { data: people } = await caller.supabase.from("clients").select("name").limit(2000);
+        const names = customerNames((people ?? []).map((p) => String(p.name ?? "")));
+        try {
+          const result = await completeJson(
+            apiKey,
+            LEARN_SYSTEM,
+            `Kind of message: ${kind}\n\nDraft:\n${redactCustomer(original, names)}\n\nWhat the owner sent:\n${redactCustomer(edited, names)}`,
+            { temperature: 0.2, maxTokens: 200, label: "Learn" },
+          );
+          return json({ rule: cleanRule(result.rule) });
+        } catch (error) {
+          console.error("Learn failed:", (error as Error).message);
+          return json({ rule: "" });
+        }
       }
 
       case "done": {

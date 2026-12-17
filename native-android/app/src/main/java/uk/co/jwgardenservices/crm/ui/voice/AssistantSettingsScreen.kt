@@ -1009,6 +1009,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
         LocalModelsCard()
         WebAnswersCard()
 
+        AiUsageCard()
+
         SectionCard(
             title = "Conversation & memory",
             subtitle = "What Secretary remembers.",
@@ -1788,6 +1790,42 @@ private fun SettingsNote(text: String) {
 
 /** The two on-device models, each with one fixed job, and the switch for using them at all. */
 /** Optional: a large free model on OpenRouter writes web answers from what the phone found. */
+/** Today's AI requests against the free allowances. */
+@Composable
+private fun AiUsageCard() {
+    var lines by remember { mutableStateOf<List<String>?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        lines = uk.co.jwgardenservices.crm.data.ai.AiUsage.describe(uk.co.jwgardenservices.crm.data.ai.AiUsage.today())
+    }
+    SectionCard(
+        title = "AI used today",
+        subtitle = "Counts reset at midnight.",
+        leadingIcon = Icons.Outlined.Chat,
+    ) {
+        Column(
+            modifier = Modifier.padding(JwTokens.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            (lines ?: listOf("Checking…")).forEach {
+                Text(text = it, style = MaterialTheme.typography.bodySmall)
+            }
+            Text(
+                text = "Free allowances are set by Google and OpenRouter and change from time to time. " +
+                    "When one runs out, the app falls back to a smaller model or the phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = {
+                scope.launch {
+                    lines = null
+                    lines = uk.co.jwgardenservices.crm.data.ai.AiUsage.describe(uk.co.jwgardenservices.crm.data.ai.AiUsage.today())
+                }
+            }) { Text("Refresh") }
+        }
+    }
+}
+
 @Composable
 private fun WebAnswersCard() {
     val context = LocalContext.current
@@ -1896,10 +1934,17 @@ private fun LocalModelsCard() {
                     "Loads when needed and closes after a few idle minutes.",
             )
             LocalModelRow(
+                model = LlmModel.Best,
+                blurb = "Main model for typed chat. Google's Gemma 4 E2B: the best answers this " +
+                    "phone can run, and it writes quickly. Reads a summary of your diary, " +
+                    "money and clients to answer. Never used on a call. A 2.5 GB download, " +
+                    "best on Wi-Fi. Needs about 1.8 GB of free memory.",
+            )
+            LocalModelRow(
                 model = LlmModel.Large,
-                blurb = "Clever. Used in typed chat, where it reads a summary of your diary, " +
-                    "money and clients to answer. Never used on a call. " +
-                    "Needs about 1.3 GB of free memory; without it the fast model answers.",
+                blurb = "Backup for typed chat. Liquid AI's LFM3 1.7B answers when Gemma is not " +
+                    "installed or memory is short; it needs about 1.4 GB. A 1.4 GB download. " +
+                    "Replaces LFM2.5, whose file is deleted to free space.",
             )
         }
     }
@@ -1942,6 +1987,14 @@ private fun LocalModelRow(model: LlmModel, blurb: String) {
             )
             TextButton(onClick = { LocalLlm.cancel(model) }) { Text("Cancel") }
         } else if (installed) {
+            if (LocalLlm.crashedLoading(context, model)) {
+                Text(
+                    text = "Not used: the phone shut the app down while loading it, usually for lack " +
+                        "of memory. Remove it to free the space, or download it again to retry.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "Installed",

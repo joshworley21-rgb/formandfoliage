@@ -264,6 +264,10 @@ class CrmViewModel(
         }
     }
 
+    /** A note from this visit onto the client's next booking; the day it went on, or null. */
+    suspend fun noteForNextVisit(clientId: String, note: String): java.time.LocalDate? =
+        repository.noteForNextVisit(clientId, note)
+
     suspend fun completeJobWithVisit(jobId: String, visitId: String) {
         withSaving { repository.completeJobWithVisit(jobId, visitId) }
     }

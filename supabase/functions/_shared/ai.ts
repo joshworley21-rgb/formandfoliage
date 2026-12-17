@@ -129,6 +129,27 @@ function friendlyFailure(status: number, provider: Provider, detail: string): st
 }
 
 /**
+ * Adds one to today's count of AI requests (see the ai_usage table), so the
+ * owner can see how near the day is to the free allowance. Never waits on or
+ * fails the answer: a lost count is better than a lost reply.
+ */
+function recordUsage(provider: Provider, model: string, limited: boolean): void {
+  if (!Deno.env.get("SUPABASE_URL") || !Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")) return;
+  import("./supabase.ts")
+    .then(({ adminClient }) =>
+      adminClient().rpc("bump_ai_usage", {
+        p_provider: provider,
+        p_model: model,
+        p_limited: limited,
+      }),
+    )
+    .then((result) => {
+      if (result?.error) console.error("AI usage count", result.error.message);
+    })
+    .catch((error) => console.error("AI usage count", error));
+}
+
+/**
  * One chat-completions request. `body` is the usual OpenAI-shaped body without
  * a model; the model is filled in here. Returns the parsed JSON response.
  */
@@ -164,6 +185,7 @@ export async function aiChat(
       console.error(`${label}: could not reach ${provider}`, error);
       throw new AiError("Couldn't reach the AI service. Try again shortly.", 502);
     }
+    recordUsage(provider, model, response.status === 429);
     if (response.ok) {
       if (index > 0)
         console.log(`${label}: answered by ${model} after ${models[0]} was unavailable`);

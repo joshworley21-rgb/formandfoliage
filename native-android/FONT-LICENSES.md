@@ -2,7 +2,7 @@
 
 The native app bundles these Google Fonts under the SIL Open Font License 1.1:
 
-- Plus Jakarta Sans — display and body family. Copyright 2020 The Plus Jakarta Sans Project Authors.
+- DM Sans — display and body family. Copyright 2014 The DM Sans Project Authors.
 - Bricolage Grotesque — the earlier display family, still bundled. Copyright Atelier Triay.
 - IBM Plex Sans — the earlier body family, still bundled. Copyright IBM.
 - IBM Plex Mono — code-like values. Copyright IBM.

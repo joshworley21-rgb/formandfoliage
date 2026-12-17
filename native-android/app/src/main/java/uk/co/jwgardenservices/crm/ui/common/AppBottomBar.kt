@@ -7,7 +7,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -28,6 +31,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,7 +65,9 @@ fun AppBottomBar(entries: List<BottomBarEntry>, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(JwTokens.bottomBarHeight)
+                .selectableGroup()
+                .heightIn(min = JwTokens.bottomBarHeight)
+                .height(IntrinsicSize.Min)
                 .padding(horizontal = 4.dp, vertical = 6.dp),
         ) {
             entries.forEach { entry ->
@@ -70,7 +76,7 @@ fun AppBottomBar(entries: List<BottomBarEntry>, modifier: Modifier = Modifier) {
                     onClick = entry.onClick,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxSize()
+                        .fillMaxHeight()
                         .semantics {
                             role = Role.Tab
                             selected = entry.selected
@@ -119,8 +125,7 @@ fun AppBottomBar(entries: List<BottomBarEntry>, modifier: Modifier = Modifier) {
                                 lineHeight = 13.sp,
                             ),
                             fontWeight = if (entry.selected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }

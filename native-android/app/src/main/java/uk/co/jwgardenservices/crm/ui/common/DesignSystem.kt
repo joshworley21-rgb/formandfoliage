@@ -2,6 +2,8 @@ package uk.co.jwgardenservices.crm.ui.common
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,7 +48,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -339,7 +346,6 @@ fun <T> SegmentedPillTabs(
     label: (T) -> String,
     modifier: Modifier = Modifier,
 ) {
-    val palette = JwTheme.colors
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(JwTokens.chipRadius),
@@ -347,7 +353,7 @@ fun <T> SegmentedPillTabs(
         border = BorderStroke(JwTokens.hairline, glassEdge()),
     ) {
         Row(
-            modifier = Modifier.padding(4.dp),
+            modifier = Modifier.selectableGroup().padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             options.forEach { option ->
@@ -363,15 +369,21 @@ fun <T> SegmentedPillTabs(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp),
+                        .heightIn(min = 48.dp)
+                        // TalkBack says which one is chosen, not just "button".
+                        .semantics {
+                            role = Role.Tab
+                            this.selected = active
+                        },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = label(option),
                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                            maxLines = 1,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -813,6 +825,13 @@ fun SettingSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .heightIn(min = 48.dp)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -827,7 +846,7 @@ fun SettingSwitchRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

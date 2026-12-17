@@ -5,34 +5,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LlmModelTest {
-    private val both = setOf(LlmModel.Small, LlmModel.Large)
+    private val all = LlmModel.entries.toSet()
 
     @Test
-    fun `the wanted model comes first, with the small one behind it`() {
+    fun `three models for calls, main chat and its backup`() {
+        assertEquals(listOf(LlmModel.Small, LlmModel.Large, LlmModel.Best), LlmModel.entries)
+        assertEquals(listOf(LlmModel.Best, LlmModel.Large), LlmModel.clever)
+    }
+
+    @Test
+    fun `chat uses Gemma, then LFM3, then the small model`() {
+        assertEquals(LlmModel.Best, LlmModel.cleverest(all))
+        assertEquals(LlmModel.Large, LlmModel.cleverest(setOf(LlmModel.Small, LlmModel.Large)))
         assertEquals(
-            listOf(LlmModel.Large, LlmModel.Small),
-            LlmModel.candidates(LlmModel.Large, both, availableMb = 4_000),
+            listOf(LlmModel.Best, LlmModel.Large, LlmModel.Small),
+            LlmModel.candidates(LlmModel.Best, all, availableMb = 4_000),
         )
+    }
+
+    @Test
+    fun `calls keep the small model first`() {
         assertEquals(
-            listOf(LlmModel.Small, LlmModel.Large),
-            LlmModel.candidates(LlmModel.Small, both, availableMb = 4_000),
+            listOf(LlmModel.Small, LlmModel.Large, LlmModel.Best),
+            LlmModel.candidates(LlmModel.Small, all, availableMb = 4_000),
         )
     }
 
     @Test
     fun `a model that does not fit the free memory is skipped`() {
         assertEquals(
-            listOf(LlmModel.Small),
-            LlmModel.candidates(LlmModel.Large, both, availableMb = LlmModel.Large.minFreeMb - 1),
+            listOf(LlmModel.Large, LlmModel.Small),
+            LlmModel.candidates(LlmModel.Best, all, availableMb = LlmModel.Best.minFreeMb - 1),
         )
-        assertTrue(LlmModel.candidates(LlmModel.Large, both, availableMb = 300).isEmpty())
+        assertEquals(
+            listOf(LlmModel.Small),
+            LlmModel.candidates(LlmModel.Best, all, availableMb = LlmModel.Large.minFreeMb - 1),
+        )
+        assertTrue(LlmModel.candidates(LlmModel.Best, all, availableMb = 300).isEmpty())
     }
 
     @Test
-    fun `a missing model is skipped and the other one stands in`() {
+    fun `a missing model is skipped and another stands in`() {
         assertEquals(
             listOf(LlmModel.Small),
-            LlmModel.candidates(LlmModel.Large, setOf(LlmModel.Small), availableMb = 6_000),
+            LlmModel.candidates(LlmModel.Best, setOf(LlmModel.Small), availableMb = 6_000),
         )
         assertEquals(
             listOf(LlmModel.Large),
@@ -42,22 +58,38 @@ class LlmModelTest {
     }
 
     @Test
-    fun `an unknown id means the small model`() {
+    fun `old ids map to today's models`() {
         assertEquals(LlmModel.Small, LlmModel.fromId(null))
         assertEquals(LlmModel.Small, LlmModel.fromId("gemma3-1b"))
         assertEquals(LlmModel.Large, LlmModel.fromId("qwen3-1.7b"))
         assertEquals(LlmModel.Large, LlmModel.fromId("lfm2.5-1.2b"))
+        assertEquals(LlmModel.Large, LlmModel.fromId("lfm3-1.7b"))
+        assertEquals(LlmModel.Best, LlmModel.fromId("gemma4-e2b"))
+        assertEquals(LlmModel.Best, LlmModel.fromId("gemma4-e4b"))
     }
 
     @Test
-    fun `only the clever model takes the short prompt and reasons by default`() {
+    fun `LFM2_5 and Gemma 4 E4B files are deleted to free space`() {
+        val retired = LlmModel.entries.flatMap { it.retiredFiles }
+        assertTrue("lfm2.5-1.2b-instruct-int4-v0200.litertlm" in retired)
+        assertTrue("gemma-4-E4B-it.litertlm" in retired)
+        // Never a file a current model uses.
+        assertTrue(LlmModel.entries.none { it.fileName in retired })
+    }
+
+    @Test
+    fun `model settings`() {
         assertEquals(false, LlmModel.Small.leanPrompts)
         assertEquals(true, LlmModel.Large.leanPrompts)
-        assertEquals(false, LlmModel.Large.reasonsByDefault)
-        assertEquals(false, LlmModel.Large.freshEngineEachReply)
-        assertEquals(false, LlmModel.Small.freshEngineEachReply)
-        assertEquals(listOf("qwen3-1.7b-wi4b32.litertlm", "lfm2.5-1.2b-instruct-int4-gpu.litertlm"), LlmModel.Large.retiredFiles)
+        assertEquals(false, LlmModel.Best.leanPrompts)
+        assertTrue(LlmModel.Large.reasonsByDefault)
+        assertTrue(LlmModel.Best.reasonsByDefault)
+        assertEquals(false, LlmModel.Small.prefersGpu)
+        assertTrue(LlmModel.Large.prefersGpu && LlmModel.Best.prefersGpu)
+        assertEquals(setOf(LlmModel.Best), LlmModel.entries.filter { it.multiTokenPrediction }.toSet())
+        assertTrue(LlmModel.Best.cpuMinFreeMb > LlmModel.Best.minFreeMb)
         assertEquals(347_251_840L, LlmModel.Small.bytes)
-        assertEquals(737_427_456L, LlmModel.Large.bytes)
+        assertEquals(1_441_693_696L, LlmModel.Large.bytes)
+        assertEquals(2_481_831_936L, LlmModel.Best.bytes)
     }
 }

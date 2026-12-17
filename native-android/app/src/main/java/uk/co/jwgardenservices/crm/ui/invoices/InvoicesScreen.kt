@@ -39,6 +39,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -147,7 +149,7 @@ fun InvoicesScreen(
     var historyId by remember { mutableStateOf<String?>(null) }
     var busyId by remember { mutableStateOf<String?>(null) }
     // Tapping a status tile in the summary card filters the list beneath it.
-    var statusFilter by remember { mutableStateOf<String?>(null) }
+    var statusFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val overdueCount = invoices.count { daysOverdue(it) > 0 }
     val visibleInvoices = when (statusFilter) {
         "overdue" -> invoices.filter { daysOverdue(it) > 0 }
@@ -601,11 +603,13 @@ fun InvoicesScreen(
 
         if (visibleInvoices.isEmpty()) {
             item {
-                Text(
-                    text = "No ${statusFilter?.let { if (it == "sent") "open" else it }} invoices. Tap All to show every invoice.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "No ${if (statusFilter == "sent") "open" else statusFilter} invoices",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    TextButton(onClick = { statusFilter = null }) { Text("Show all invoices") }
+                }
             }
         }
 
@@ -863,36 +867,19 @@ private fun OwedBand(
 /** All · Open · Drafts · Paid, as one white pill track with the chosen tab in green. */
 @Composable
 private fun BillingTabs(counts: Map<String, Int>, filter: String?, onFilter: (String?) -> Unit) {
-    val palette = JwTheme.colors
-    val options = listOf<Pair<String?, String>>(
-        null to "All",
-        "sent" to "Open (${counts["sent"] ?: 0})",
-        "draft" to "Drafts (${counts["draft"] ?: 0})",
-        "paid" to "Paid",
-    )
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(JwTokens.chipRadius),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(JwTokens.hairline, palette.cardBorder),
-    ) {
-        Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            options.forEach { (key, label) ->
-                val on = filter == key || (key == "sent" && filter == "overdue")
-                Surface(
-                    onClick = { onFilter(key) },
-                    modifier = Modifier.weight(1f).heightIn(min = 40.dp),
-                    shape = RoundedCornerShape(JwTokens.chipRadius),
-                    color = if (on) palette.forest else androidx.compose.ui.graphics.Color.Transparent,
-                    contentColor = if (on) palette.onForestMuted else MaterialTheme.colorScheme.onSurfaceVariant,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
-                    }
-                }
+    SegmentedPillTabs(
+        options = listOf(null, "sent", "draft", "paid"),
+        selected = if (filter == "overdue") "sent" else filter,
+        onSelect = onFilter,
+        label = { key ->
+            when (key) {
+                "sent" -> "Open (${counts["sent"] ?: 0})"
+                "draft" -> "Drafts (${counts["draft"] ?: 0})"
+                "paid" -> "Paid"
+                else -> "All"
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable

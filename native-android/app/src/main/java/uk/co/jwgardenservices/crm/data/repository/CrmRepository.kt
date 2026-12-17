@@ -438,6 +438,7 @@ class CrmRepository(
                         table = "clients",
                         payload = payload,
                         match = idMatch(row.id),
+                        ifUpdatedAt = existing.updatedAt,
                     ),
                 ),
             )
@@ -512,6 +513,43 @@ class CrmRepository(
                 ),
             )
         }
+    }
+
+    /**
+     * A note from this visit for the client's next booking ("check the ties"),
+     * added to that job's notes so it shows on the next-visit card. Only the
+     * notes column is sent, so nothing else about the booking is touched.
+     * Returns the day of that booking, or null when nothing is booked.
+     */
+    suspend fun noteForNextVisit(clientId: String, note: String, after: java.time.Instant = java.time.Instant.now()): java.time.LocalDate? {
+        val text = note.trim().takeIf { it.isNotEmpty() } ?: return null
+        val next = jobs.scheduledForClient(clientId)
+            .mapNotNull { job -> uk.co.jwgardenservices.crm.domain.parseTimestamp(job.startsAt)?.let { job to it } }
+            .filter { (_, starts) -> starts.isAfter(after) }
+            .minByOrNull { (_, starts) -> starts }
+            ?: return null
+        val (job, starts) = next
+        val stamp = java.time.LocalDate.now(java.time.ZoneId.of("Europe/London"))
+            .format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.UK))
+        val line = "From $stamp: $text"
+        val notes = listOfNotNull(job.notes?.trim()?.ifBlank { null }, line).joinToString("\n")
+        val updated = job.copy(notes = notes, updatedAt = null)
+        database.withTransaction {
+            jobs.upsert(updated)
+            enqueue(
+                label = "Note for next visit",
+                ops = listOf(
+                    QueuedOpDto(
+                        kind = QueuedOpDto.UPDATE,
+                        table = "scheduled_jobs",
+                        payload = buildJsonObject { put("notes", notes) },
+                        match = idMatch(job.id),
+                    ),
+                ),
+            )
+        }
+        onQueued()
+        return starts.atZone(java.time.ZoneId.of("Europe/London")).toLocalDate()
     }
 
     /**
@@ -797,6 +835,7 @@ class CrmRepository(
                     table = "visits",
                     payload = payload,
                     match = idMatch(id),
+                    ifUpdatedAt = existing.updatedAt,
                 )
             }
 
@@ -892,6 +931,7 @@ class CrmRepository(
                             table = "scheduled_jobs",
                             payload = payload,
                             match = idMatch(row.id),
+                            ifUpdatedAt = existing.updatedAt,
                         )
                     },
                 ),
