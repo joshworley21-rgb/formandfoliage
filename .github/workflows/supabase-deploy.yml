@@ -119,9 +119,12 @@ jobs:
       # connection, which is IPv6-only and unreachable from a GitHub runner.
       # --yes: the CLI asks for confirmation before applying migrations, and a
       # runner has no terminal to answer with.
+      # --include-all: a migration added later can carry an earlier timestamp
+      # than one already on the database. Without this flag the CLI stops and
+      # refuses to apply it, so the deploy fails until someone fixes it by hand.
       - name: Apply database migrations
         if: ${{ env.DO_MIGRATIONS == 'true' }}
-        run: supabase db push --db-url "$DB_URL_READY" --yes
+        run: supabase db push --db-url "$DB_URL_READY" --yes --include-all
 
       # Reports what is actually in the database afterwards. "db push" saying it
       # applied everything only proves it reached *a* database; this shows which
