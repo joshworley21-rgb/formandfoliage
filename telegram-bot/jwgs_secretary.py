@@ -1159,34 +1159,19 @@ class State:
 # ======================================================================
 
 HELP = (
-    "I'm your secretary, linked to the CRM.\n\n"
-    "Just talk to me, or:\n"
-    "• log 3 hours at Hazel's - cut the hedge\n"
-    "• note for Hazel: wants the laurel cut back\n"
-    "• remind me at 8 tomorrow to call Hazel\n"
-    "• invoice Hazel (or: invoice Hazel for last month)\n"
-    "• Tom paid £120\n"
-    "• £42 bark for Hazel (or a receipt photo with that caption)\n"
+    "I'm your secretary, linked to the CRM. Just talk to me, or send a voice note or photo.\n\n"
+    "Things you can say:\n"
+    "• log 3 hours at Hazel's\n"
     "• book Hazel Tuesday 9am for 3 hours\n"
     "• move Hazel to Friday / Hazel cancelled\n"
-    "• remember I don't work Wednesdays / Hazel likes mornings\n"
-    "• goal: fill January / get 5 new hedge clients\n"
-    "• what did you do today?\n"
-    "• call yourself Mia\n"
-    "• send a photo (add the client's name as a caption)\n"
-    "• send a voice note\n\n"
-    "/today  /tomorrow  today's and tomorrow's jobs\n"
-    "/week  this week's hours and takings (/week last)\n"
-    "/unbilled  work not invoiced yet\n"
-    "/owed  invoices waiting to be paid\n"
-    "/reminders  upcoming reminders\n"
-    "/memory  what I'm remembering\n"
-    "/goals  your goals and progress\n"
-    "/done  what I did today (with Undo)\n"
-    "/disk  how full the server is\n"
-    "/update  get the latest version from GitHub\n\n"
-    "Start with a name to talk to one teammate: Ivy, Rowan, Sage, Basil or Fern.\n"
-    "Anything else goes to your Secretary team, the same as the app's Team room."
+    "• invoice Hazel\n"
+    "• Tom paid £120\n"
+    "• remind me at 8 tomorrow to call Hazel\n"
+    "• what did you do today?\n\n"
+    "Menu: /today  /tomorrow  /owed  /done\n\n"
+    "Anything else goes to the team. Start with a name (Ivy, Rowan, Fern, Basil, Sage) to ask one of them.\n"
+    "Team updates arrive with the morning and evening messages; urgent ones, new enquiries and missed calls straight away.\n\n"
+    "Also: /week  /unbilled  /reminders  /memory  /goals  /disk  /update"
 )
 
 # Light models, so voice notes don't use the app's main chat allowance. Override with GEMINI_VOICE_MODELS.
@@ -1207,7 +1192,23 @@ def bold_html(text):
     return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out)
 
 
+def needs_you_now(row):
+    """Urgent posts, new enquiries and missed calls go straight to Telegram."""
+    if row.get("urgent"):
+        return True
+    return any((a or {}).get("type") in ("enquiry", "enquiry_reply", "text_back")
+               and not (a or {}).get("done") for a in row.get("actions") or [])
+
+
 class Secretary:
+    @property
+    def updates_mode(self):
+        mode = env("TEAM_UPDATES", "bundle").strip().lower()
+        off = lambda v: not v or v == "off"
+        if mode != "instant" and off(getattr(self, "briefing", None)) and off(getattr(self, "eod", None)):
+            return "instant"
+        return "instant" if mode == "instant" else "bundle"
+
     def __init__(self):
         self.allowed = {int(x) for x in env("ALLOWED_USER_IDS", "").split(",") if x.strip()}
         data_dir = Path(env("DATA_DIR", "secretary_data"))
@@ -2251,9 +2252,33 @@ class Secretary:
         self.state.kv("updates_started", "1")
         if first_run:
             return  # don't replay the backlog the first time
+        send = lambda text, **kw: context.bot.send_message(chat, text, **kw)
+        held = []
         for r in sorted(fresh, key=lambda r: r.get("created_at", "")):
-            send = lambda text, reply_markup=None: context.bot.send_message(chat, text, reply_markup=reply_markup)
-            await self.show_row(send, r, prefix="❗ " if r.get("urgent") else "")
+            # Only what can't wait pings straight away: urgent posts, new enquiries
+            # and missed calls. The rest waits for the morning or evening message.
+            if self.updates_mode == "instant" or needs_you_now(r):
+                await self.show_row(send, r, prefix="❗ " if r.get("urgent") else "")
+            else:
+                held.append(r)
+        if held:
+            self.hold_updates(held)
+
+    def hold_updates(self, rows):
+        kept = json.loads(self.state.kv("held_updates") or "[]")
+        kept += rows
+        self.state.kv("held_updates", json.dumps(kept[-40:]))
+
+    async def flush_updates(self, context, chat):
+        """The team's non-urgent posts since last time, after the briefing or evening check."""
+        kept = json.loads(self.state.kv("held_updates") or "[]")
+        if not kept:
+            return
+        self.state.kv("held_updates", "[]")
+        send = lambda text, **kw: context.bot.send_message(chat, text, **kw)
+        await context.bot.send_message(chat, f"📬 From the team ({len(kept)})")
+        for r in kept:
+            await self.show_row(send, r)
 
     async def tick_briefing(self, context):
         if not self.briefing or self.briefing == "off":
@@ -2286,6 +2311,7 @@ class Secretary:
             if name:
                 parts[0] = f"☀️ Good morning from {name}"
             await context.bot.send_message(chat, "\n\n".join(parts))
+            await self.flush_updates(context, chat)
             await self.suggestions(context, chat, monday=now.weekday() == 0)
         except Exception:
             log.exception("Briefing failed")
@@ -2324,6 +2350,7 @@ async def _tick_end_of_day(self, context):
         tomorrow = await self.crm.day_text(tomorrow_date, "Tomorrow", self.weather)
         intro = "All of today's work is logged. ✓\n\n" if not open_jobs else ""
         await context.bot.send_message(chat, intro + tomorrow)
+        await self.flush_updates(context, chat)
         for j in await self.crm.jobs_on(tomorrow_date):
             if j["status"] != "scheduled":
                 continue
@@ -2526,7 +2553,17 @@ async def _cmd_update(self, update, context):
         await update.message.reply_text("The update didn't work:\n" + text[-1500:])
 
 
+MENU = [("today", "Today's jobs"), ("tomorrow", "Tomorrow's jobs"), ("owed", "Who owes you"),
+        ("done", "What I changed today, with Undo"), ("help", "What I can do")]
+
+
 async def _post_init(self, app):
+    # Only the everyday commands in Telegram's menu; the rest still work typed.
+    try:
+        from telegram import BotCommand
+        await app.bot.set_my_commands([BotCommand(c, d) for c, d in MENU])
+    except Exception:
+        log.warning("Couldn't set the command menu", exc_info=True)
     note = self.state.kv("restart_note")
     chat = self.owner_chat()
     if note and chat:
