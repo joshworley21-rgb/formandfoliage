@@ -38,8 +38,8 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.CircularProgressIndicator
@@ -111,6 +111,7 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
     var openKey by rememberSaveable { mutableStateOf<String?>(null) }
     var replyOnOpen by rememberSaveable { mutableStateOf(false) }
     var notesOpen by rememberSaveable { mutableStateOf(false) }
+    var activityOpen by rememberSaveable { mutableStateOf(false) }
     val requested by TeamNav.requested.collectAsStateWithLifecycle()
 
     LaunchedEffect(requested) {
@@ -121,17 +122,33 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
             openKey = target.openKey
             replyOnOpen = target.reply
             notesOpen = false
+            activityOpen = false
             TeamNav.requested.value = null
         }
     }
 
     val helper = helperId?.let { Helper.of(it) }
     when {
+        helper == null && activityOpen -> {
+            BackHandler { activityOpen = false }
+            AssistantActivityScreen(onBack = { activityOpen = false })
+        }
         helper == null && notesOpen -> {
             BackHandler { notesOpen = false }
             TeamNotesScreen(onBack = { notesOpen = false })
         }
-        helper == null -> ThreadList(onOpen = { helperId = it.id }, onNotes = { notesOpen = true })
+        // One place to ask: the team chat, where whoever fits answers. Each
+        // helper's own thread and desk is a chip above it.
+        helper == null || helper == Helper.Room -> ThreadScreen(
+            helper = Helper.Room,
+            viewModel = viewModel,
+            onBack = null,
+            onDesk = {},
+            onCall = {},
+            onNotes = { notesOpen = true },
+            onActivity = { activityOpen = true },
+            strip = { HelperStrip(onOpen = { helperId = it.id }) },
+        )
         calling -> {
             BackHandler { calling = false }
             Column(Modifier.fillMaxSize()) {
@@ -237,98 +254,52 @@ private fun Avatar(helper: Helper, size: Int = 44) {
     }
 }
 
+/**
+ * The helpers as chips over the team chat: tap one for its own thread (and its
+ * inbox, chase list or posts). Opening the tab also asks them for news, as the
+ * old thread list did.
+ */
 @Composable
-private fun ThreadList(onOpen: (Helper) -> Unit, onNotes: () -> Unit) {
+private fun HelperStrip(onOpen: (Helper) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val threads by TeamStore.threads.collectAsStateWithLifecycle()
-    var checking by remember { mutableStateOf(false) }
-
-    fun refresh() {
-        checking = true
-        scope.launch {
-            TeamStore.loadThreads()
-            TeamStore.check(context)
-            TeamStore.loadThreads()
-            TeamStore.loadWaiting()
-            checking = false
-        }
+    LaunchedEffect(Unit) {
+        TeamStore.loadThreads()
+        TeamStore.check(context)
+        TeamStore.loadThreads()
+        TeamStore.loadWaiting()
     }
-    LaunchedEffect(Unit) { refresh() }
-
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = JwTokens.screenPadding, end = 8.dp, top = 12.dp, bottom = 4.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Team", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "They message you when something needs you. Nothing is sent without your tap.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(onClick = onNotes) {
-                Icon(Icons.Outlined.EditNote, contentDescription = "Team notes")
-            }
-            if (checking) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-            } else {
-                IconButton(onClick = { refresh() }) { Icon(Icons.Outlined.Refresh, contentDescription = "Check for news") }
-            }
-        }
-        LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(Helper.team, key = { it.id }) { helper ->
-                val summary = threads.firstOrNull { it.helper == helper.id }
-                ThreadRow(helper = helper, last = summary?.last, unread = summary?.unread ?: 0, onClick = { onOpen(helper) })
-                HorizontalDivider(modifier = Modifier.padding(start = 76.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ThreadRow(helper: Helper, last: TeamMessage?, unread: Int, onClick: () -> Unit) {
     Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = JwTokens.screenPadding, vertical = 12.dp),
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = JwTokens.screenPadding, vertical = 8.dp),
     ) {
-        Avatar(helper)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (helper == Helper.Room) helper.title else "${helper.title} · ${helper.role}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                last?.let {
+        Helper.team.filter { it != Helper.Room }.forEach { helper ->
+            val unread = threads.firstOrNull { it.helper == helper.id }?.unread ?: 0
+            Surface(
+                onClick = { onOpen(helper) },
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                ) {
+                    Avatar(helper, size = 24)
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        shortTime(it.createdAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "${helper.title} · ${helper.role}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
                     )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    last?.let { (if (it.fromOwner) "You: " else "") + it.content.replace('\n', ' ') } ?: helper.about,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (unread > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    Badge { Text(if (unread > 9) "9+" else unread.toString()) }
+                    if (unread > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        Badge { Text(if (unread > 9) "9+" else unread.toString()) }
+                    }
                 }
             }
         }
@@ -339,9 +310,12 @@ private fun ThreadRow(helper: Helper, last: TeamMessage?, unread: Int, onClick: 
 private fun ThreadScreen(
     helper: Helper,
     viewModel: CrmViewModel,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onDesk: () -> Unit,
     onCall: () -> Unit,
+    onNotes: (() -> Unit)? = null,
+    onActivity: (() -> Unit)? = null,
+    strip: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -394,7 +368,11 @@ private fun ThreadScreen(
                 .fillMaxWidth()
                 .padding(end = 8.dp, top = 4.dp, bottom = 4.dp),
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "All threads") }
+            if (onBack != null) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to the team") }
+            } else {
+                Spacer(Modifier.width(JwTokens.screenPadding))
+            }
             Avatar(helper, size = 36)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -415,7 +393,14 @@ private fun ThreadScreen(
                 Helper.Sage -> IconButton(onClick = onCall) { Icon(Icons.Outlined.Call, contentDescription = "Call Sage") }
                 Helper.Room, Helper.Assistant -> Unit
             }
+            onActivity?.let {
+                IconButton(onClick = it) {
+                    Icon(Icons.Outlined.History, contentDescription = "What the Telegram assistant did")
+                }
+            }
+            onNotes?.let { IconButton(onClick = it) { Icon(Icons.Outlined.EditNote, contentDescription = "Team notes") } }
         }
+        strip?.invoke()
         HorizontalDivider()
 
         LazyColumn(

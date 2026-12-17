@@ -348,7 +348,8 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                     }
                 }
             }
-            if (!isStaff && !assistantOpen && currentRoute != AppDestination.Secretary.route) {
+            // Only on Home: elsewhere it covered the bottom of lists, and the Team tab is one tap away.
+            if (!isStaff && !assistantOpen && currentRoute == AppDestination.Dashboard.route) {
                 AssistantBubble(
                     onClick = { assistantOpen = true },
                     modifier = Modifier

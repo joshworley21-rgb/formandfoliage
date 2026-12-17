@@ -30,7 +30,7 @@ DB = {
     ],
     "visits": [{"id": "v0", "client_id": "c3", "visit_date": str(today), "hours": 2, "amount": 60, "billed": False, "missed": False, "invoice_id": None}],
     "garden_notes": [], "job_photos": [],
-    "team_notes": [],
+    "team_notes": [], "assistant_activity": [],
     "settings": [{"user_id": UID, "vat_registered": True, "vat_rate": 20, "business_name": "JW Garden Services"}],
     "invoices": [{"id": "i7", "client_id": "c2", "number": "INV-7", "total": 120, "received": 0, "due_date": str(today - timedelta(days=3)), "issue_date": str(today - timedelta(days=20)), "status": "sent"},
                  {"id": "i5", "client_id": "c2", "number": "INV-5", "total": 80, "received": 30, "due_date": str(today - timedelta(days=30)), "issue_date": str(today - timedelta(days=40)), "status": "sent"}],
@@ -478,6 +478,10 @@ async def main():
     logged = [t for t, mk in out]; undo_btns = [b.callback_data for t, mk in out if mk for row in mk.inline_keyboard for b in row]
     show("what did you do today")
     assert any("Logged" in t for t in logged) and undo_btns
+    await asyncio.sleep(0)
+    shared = [r["content"] for r in DB["assistant_activity"]]
+    assert any(c.startswith("Logged") for c in shared), shared
+    assert all(r.get("source") == "telegram" for r in DB["assistant_activity"]); show("activity copied to the CRM")
     v_before = len(DB["visits"])
     first_logged = next(i for i, (t, mk) in enumerate([(x, None) for x in logged]) if "Logged" in t)
 
