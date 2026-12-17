@@ -54,6 +54,7 @@ Environment (put these in /opt/sitelog/secretary.env, chmod 600):
 
 import asyncio
 import base64
+import html
 import difflib
 import json
 import logging
@@ -279,6 +280,31 @@ def hours_label(h):
 def poss(name):
     """Hazel Brooks -> Hazel Brooks' ; Tom Hale -> Tom Hale's"""
     return f"{name}'" if name.endswith("s") else f"{name}'s"
+
+
+def esc(text):
+    """Escape text for Telegram's HTML formatting."""
+    return html.escape(str(text or ""), quote=False)
+
+
+PLATFORMS = {"instagram": "Instagram", "facebook": "Facebook", "google": "Google Business",
+             "google_business": "Google Business", "nextdoor": "Nextdoor", "tiktok": "TikTok", "x": "X"}
+
+
+def social_post_html(platform, p, n=1, total=1):
+    """One post idea, tidy: what it is, the photo to take, the caption, then the hashtags folded away."""
+    count = f" {n} of {total}" if total > 1 else ""
+    title = f" · {esc(p.get('title'))}" if p.get("title") else ""
+    lines = [f"📣 <b>{esc(platform)} post{count}</b>{title}"]
+    if p.get("photoIdea"):
+        lines.append(f"📷 <i>{esc(p['photoIdea'])}</i>")
+    lines.append("")
+    lines.append(esc((p.get("caption") or "").strip()))
+    tags = [t if str(t).startswith("#") else f"#{t}" for t in (p.get("hashtags") or []) if str(t).strip()]
+    if tags:
+        lines.append("")
+        lines.append(f"<blockquote expandable>{esc(' '.join(tags))}</blockquote>")
+    return "\n".join(lines)
 
 
 def whatsapp_number(phone):
@@ -1172,9 +1198,12 @@ class Secretary:
                 and update.effective_chat and update.effective_chat.type == ChatType.PRIVATE)
 
     @staticmethod
-    async def send(target, text, buttons=None):
-        """Reply in chunks Telegram accepts."""
+    async def send(target, text, buttons=None, html=False):
+        """Reply in chunks Telegram accepts. html: text is already escaped Telegram HTML (kept whole)."""
         markup = InlineKeyboardMarkup(buttons) if buttons else None
+        if html:
+            await target(text, reply_markup=markup, parse_mode="HTML")
+            return
         chunks = [text[i:i + 3900] for i in range(0, len(text), 3900)] or [""]
         for i, chunk in enumerate(chunks):
             await target(chunk, reply_markup=markup if i == len(chunks) - 1 else None)
@@ -1696,19 +1725,19 @@ class Secretary:
             title = {"enquiry_reply": "✉️ Reply to", "email_reply": "✉️ Reply to",
                      "quote_nudge": f"💷 Quote {a.get('number', '')} nudge for", "text_back": "📱 Text back"}[t]
             to = " · ".join(x for x in (email, phone) if x)
-            head = f"{title} {name}" + (f"\n{to}" if to else "") + (f"\nSubject: {subject}" if subject and t != "text_back" else "")
-            await self.send(send, head)
+            head = f"<b>{esc(title)} {esc(name)}</b>" + (f"\n{esc(to)}" if to else "") + (
+                f"\n<i>Subject: {esc(subject)}</i>" if subject and t != "text_back" else "")
+            await self.send(send, head + "\n\nThe message is below, ready to copy:", html=True)
             buttons = [done_key("Sent it")]
             wa = whatsapp_button(phone, body) if body and t in ("text_back", "quote_nudge", "enquiry_reply") else None
             if wa:
                 buttons.insert(0, [wa])
             await self.send(send, body or "(no text)", buttons)
         elif t == "social_posts":
-            for p in a.get("posts") or []:
-                tags = " ".join(p.get("hashtags") or [])
-                idea = f"\n\n📷 {p['photoIdea']}" if p.get("photoIdea") else ""
-                await self.send(send, f"📣 {a.get('platform', 'Post')}: {p.get('title', '')}\n\n{p.get('caption', '')}"
-                                      f"{(chr(10) * 2 + tags) if tags else ''}{idea}")
+            posts = a.get("posts") or []
+            platform = PLATFORMS.get(str(a.get("platform", "")).lower(), str(a.get("platform") or "Social").title())
+            for n, p in enumerate(posts, 1):
+                await self.send(send, social_post_html(platform, p, n, len(posts)), html=True)
         elif t in ("email", "enquiry"):
             what = a.get("subject") or a.get("preview") or ""
             urgent = " ❗" if a.get("urgency") in ("urgent", "high") else ""

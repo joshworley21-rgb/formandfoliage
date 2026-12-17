@@ -143,7 +143,7 @@ out = []
 class Msg:
     def __init__(self, text=None, photo=None, caption=None):
         self.text, self.photo, self.caption, self.document, self.voice, self.audio = text, photo, caption, None, None, None
-    async def reply_text(self, t, reply_markup=None):
+    async def reply_text(self, t, reply_markup=None, parse_mode=None):
         out.append((t, reply_markup))
         m = Msg(t); return m
     async def edit_text(self, t, reply_markup=None):
@@ -154,7 +154,7 @@ class Msg:
 
 class Bot:
     async def send_chat_action(self, *a): pass
-    async def send_message(self, chat, t, reply_markup=None): out.append((f"PUSH {chat}: {t}", reply_markup))
+    async def send_message(self, chat, t, reply_markup=None, parse_mode=None): out.append((f"PUSH {chat}: {t}", reply_markup))
     async def get_file(self, fid):
         async def dl(): return bytearray(b"jpegdata")
         return NS(download_as_bytearray=dl)
@@ -411,6 +411,13 @@ async def main():
     show("chaser")
     assert wa and wa[0].startswith("https://wa.me/447700900123?text=Hi%20Tommy")
     s.state.kv("chased", ""); await s.tick_chasers(ctx); assert not out  # not again within a week
+
+    # ---- tidy post ideas ----
+    post = J.social_post_html("Instagram", {"title": "Garden tidy up", "caption": "Cleared a garden in Bierton.\n\nThanks Josh",
+                                            "hashtags": ["#bierton", "gardener"], "photoIdea": "Bags of leaves <ready>"}, 2, 3)
+    print(post)
+    assert post.startswith("📣 <b>Instagram post 2 of 3</b> · Garden tidy up\n📷 <i>Bags of leaves &lt;ready&gt;</i>")
+    assert "<blockquote expandable>#bierton #gardener</blockquote>" in post
 
     print("\nALL CHECKS PASSED")
 
