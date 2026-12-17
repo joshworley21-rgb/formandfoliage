@@ -257,6 +257,15 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     var movingJob by remember { mutableStateOf<ScheduledJob?>(null) }
     var pendingSeriesMove by remember { mutableStateOf<Pair<ScheduledJob, LocalDate>?>(null) }
     var sheetJob by remember { mutableStateOf<ScheduledJob?>(null) }
+    // Home's "Job sheet" button: open that job's sheet as soon as it is known.
+    val askedJobId by uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openJobSheet.collectAsStateWithLifecycle()
+    LaunchedEffect(askedJobId, state.jobs) {
+        val id = askedJobId ?: return@LaunchedEffect
+        state.jobs.firstOrNull { it.id == id }?.let { job ->
+            sheetJob = job
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openJobSheet.value = null
+        }
+    }
     // A run's earlier visits to mark done together.
     var markingRun by remember { mutableStateOf<ScheduledJob?>(null) }
     fun pastUnmarked(job: ScheduledJob): List<ScheduledJob> {
@@ -672,6 +681,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
 
     if (booking) {
         JobEditorDialog(
+            settings = state.settings,
             existing = null,
             defaultDate = bookingDate,
             clients = state.clients,
@@ -708,6 +718,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
 
     editing?.let { job ->
         JobEditorDialog(
+            settings = state.settings,
             existing = job,
             clients = state.clients,
             saving = state.saving,
@@ -947,6 +958,8 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
         MoveJobDialog(
             job = job,
             clientName = clientNames[job.clientId] ?: "Client",
+            settings = state.settings,
+            client = state.clients.find { it.id == job.clientId },
             saving = state.saving,
             errorMessage = saveError,
             onMoveRun = job.seriesId?.let { seriesId ->

@@ -252,7 +252,10 @@ private fun NextVisitHero(
                     HeroIcon(Icons.Outlined.Call, if (phone != null) "Call ${client?.name ?: "client"}" else "No phone number saved", enabled = phone != null) {
                         phone?.let { dialNumber(context, it) }
                     }
-                    HeroIcon(Icons.AutoMirrored.Outlined.Assignment, "Job sheet", onClick = onOpenSchedule)
+                    HeroIcon(Icons.AutoMirrored.Outlined.Assignment, "Job sheet for ${client?.name ?: "this job"}") {
+                        uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openJobSheet.value = job.id
+                        onOpenSchedule()
+                    }
                 }
                 // On site: finish the visit from here, hours, materials and notes together.
                 if (started && onFinish != null) {

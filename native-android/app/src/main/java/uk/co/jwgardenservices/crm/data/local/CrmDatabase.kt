@@ -43,7 +43,7 @@ import uk.co.jwgardenservices.crm.data.model.Visit
         VoiceAlias::class,
         ClientVisitNote::class,
     ],
-    version = 21,
+    version = 22,
     exportSchema = true,
 )
 abstract class CrmDatabase : RoomDatabase() {
@@ -205,6 +205,15 @@ private val MIGRATION_20_21 = object : Migration(20, 21) {
     }
 }
 
+/** Additive: the working week, and a client's preferred start time. */
+private val MIGRATION_21_22 = object : Migration(21, 22) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `clients` ADD COLUMN `preferredStart` TEXT")
+        db.execSQL("ALTER TABLE `settings` ADD COLUMN `workingDays` TEXT NOT NULL DEFAULT '1,2,3,4,5,6'")
+        db.execSQL("ALTER TABLE `settings` ADD COLUMN `dayStart` TEXT NOT NULL DEFAULT '09:00'")
+    }
+}
+
 object DatabaseProvider {
     @Volatile
     private var instance: CrmDatabase? = null
@@ -228,6 +237,7 @@ object DatabaseProvider {
                     MIGRATION_18_19,
                     MIGRATION_19_20,
                     MIGRATION_20_21,
+                    MIGRATION_21_22,
                 )
                 // Only reached for versions older than 10, which never held
                 // unsynced work from a shipped build. From 11 onward every

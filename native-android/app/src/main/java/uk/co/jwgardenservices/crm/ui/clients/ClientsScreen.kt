@@ -249,6 +249,7 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     editingJob?.let { job ->
         val context = androidx.compose.ui.platform.LocalContext.current
         uk.co.jwgardenservices.crm.ui.schedule.JobEditorDialog(
+            settings = state.settings,
             existing = job,
             clients = state.clients,
             saving = state.saving,
@@ -309,6 +310,7 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
         val context = androidx.compose.ui.platform.LocalContext.current
         val booked = { android.widget.Toast.makeText(context, "${client.name} added to the rota", android.widget.Toast.LENGTH_SHORT).show() }
         uk.co.jwgardenservices.crm.ui.schedule.JobEditorDialog(
+            settings = state.settings,
             existing = null,
             clients = state.clients,
             jobs = state.jobs,
@@ -577,9 +579,15 @@ private fun ClientEditorDialog(
         mutableStateOf(existing?.greetingName?.takeIf { it.isNotBlank() } ?: InvoiceMessage.suggestedGreeting(existing?.name.orEmpty()))
     }
     var greetingEdited by remember(existing?.id) { mutableStateOf(!existing?.greetingName.isNullOrBlank()) }
+    // When they like the visit to start; blank for no preference. Shared with the team and the bot.
+    var preferredStart by remember(existing?.id) {
+        mutableStateOf(uk.co.jwgardenservices.crm.domain.WorkingWeek.preferredStart(existing).orEmpty())
+    }
+    val preferredValid = preferredStart.isBlank() ||
+        uk.co.jwgardenservices.crm.domain.WorkingWeek.cleanTime(preferredStart) != null
     var confirmDelete by remember { mutableStateOf(false) }
 
-    val valid = name.isNotBlank()
+    val valid = name.isNotBlank() && preferredValid
 
     JwDialog(onDismissRequest = onDismiss, maxHeight = 720.dp) {
                 DialogTitle(if (existing == null) "Add client" else "Edit client")
@@ -611,6 +619,21 @@ private fun ClientEditorDialog(
                     label = { Text("Address") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
+                )
+                OutlinedTextField(
+                    value = preferredStart,
+                    onValueChange = { preferredStart = it },
+                    label = { Text("Preferred start time (optional)") },
+                    placeholder = { Text("e.g. 13:00") },
+                    isError = !preferredValid,
+                    supportingText = {
+                        Text(
+                            if (preferredValid) "New bookings start then, and the team plans around it."
+                            else "Use a time like 09:30, or leave it blank.",
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = phone,
@@ -735,6 +758,7 @@ private fun ClientEditorDialog(
                                     greetingName = greeting.trim().takeIf {
                                         it.isNotEmpty() && it != InvoiceMessage.suggestedGreeting(name)
                                     },
+                                    preferredStart = preferredStart.trim(),
                                 ),
                                 aliases,
                                 visitNote,

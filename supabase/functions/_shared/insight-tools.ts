@@ -2,6 +2,7 @@
 // the sums in insights.ts. Each function is one chat tool; what it returns is
 // what the helper quotes, already worked out.
 
+import { isWorkingDay, weekFrom } from "./working-week.ts";
 import { type BriefingParts, type MonthReport, monthName, plural } from "./team-words.ts";
 import { quotesToChase } from "./secretary.ts";
 import { adminClient, type SupabaseClient } from "./supabase.ts";
@@ -645,8 +646,11 @@ export async function fitsRound(
     }
     byDay.set(job.day, entry);
   }
+  // Only days the owner works.
+  const { data: settings } = await supabase.from("settings").select("*").maybeSingle();
+  const week = weekFrom(settings as Record<string, unknown> | null);
   const best = [...byDay.entries()]
-    .filter(([, e]) => Number.isFinite(e.minutes))
+    .filter(([day, e]) => Number.isFinite(e.minutes) && isWorkingDay(day, week))
     .sort((a, b) => a[1].minutes - b[1].minutes)
     .slice(0, 3)
     .map(([day, e]) => `${day}: about ${e.minutes} min from ${e.near} (${e.jobs} job(s) that day)`);

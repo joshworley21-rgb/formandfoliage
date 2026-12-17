@@ -4,6 +4,7 @@ import { checkSelection, paymentDays } from "../_shared/invoice-policy.ts";
 //
 import { requireUser, adminClient } from "../_shared/supabase.ts";
 import { json, serveJson } from "../_shared/http.ts";
+import { addDays, ukDate } from "../_shared/uk-date.ts";
 import {
   groupLines,
   linesForVisit,
@@ -125,14 +126,13 @@ Deno.serve(
       ...visits.map((v) => v.visit_date),
       ...data.lines.map((l) => l.date).filter((d): d is string => Boolean(d)),
     ].sort();
-    const issueDate = new Date();
-    const dueDate =
-      data.dueDate ??
-      new Date(issueDate.getTime() + data.dueInDays * 86400000).toISOString().slice(0, 10);
+    // Dated by the UK calendar, not UTC: just after midnight in summer is today here.
+    const issueDay = ukDate();
+    const dueDate = data.dueDate ?? addDays(issueDay, data.dueInDays);
 
     const header = {
       client_id: data.clientId,
-      issue_date: issueDate.toISOString().slice(0, 10),
+      issue_date: issueDay,
       due_date: dueDate,
       period_start: dates[0] ?? null,
       period_end: dates[dates.length - 1] ?? null,
@@ -160,7 +160,7 @@ Deno.serve(
         user_id: userId,
         invoice_id: invoiceId,
         visit_id: null,
-        item_date: issueDate.toISOString().slice(0, 10),
+        item_date: issueDay,
         description: data.retainerDescription || "Maintenance retainer",
         quantity: 1,
         unit_price: data.retainerAmount,
@@ -175,7 +175,7 @@ Deno.serve(
         user_id: userId,
         invoice_id: invoiceId,
         visit_id: null,
-        item_date: line.date ?? issueDate.toISOString().slice(0, 10),
+        item_date: line.date ?? issueDay,
         description: line.description,
         quantity: line.quantity,
         unit_price: line.unitPrice,

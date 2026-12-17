@@ -34,6 +34,8 @@ data class Client(
     @SerialName("payment_reminders") val paymentReminders: Boolean = false,
     /** How messages greet them ("Louisa and George"); null = worked out from [name]. */
     @SerialName("greeting_name") val greetingName: String? = null,
+    /** When they like the visit to start, "HH:MM"; empty or null for no preference. */
+    @SerialName("preferred_start") val preferredStart: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
 )
@@ -199,6 +201,12 @@ data class Settings(
         "Invoice {{invoice_number}} from {{business_name}}",
     @SerialName("email_body_template") val emailBodyTemplate: String =
         "Hi {{client_name}},\n\nPlease find attached invoice {{invoice_number}} for recent garden work.\n\nTotal due: {{total}}{{due_clause}}.\n\nMany thanks,\n{{business_name}}",
+    /** ISO weekdays worked, "1,2,3,4,5,6" (Monday to Saturday). Shared with the team and the bot. */
+    @ColumnInfo(defaultValue = "1,2,3,4,5,6")
+    @SerialName("working_days") val workingDays: String = "1,2,3,4,5,6",
+    /** When the first job usually starts, "HH:MM". */
+    @ColumnInfo(defaultValue = "09:00")
+    @SerialName("day_start") val dayStart: String = "09:00",
 )
 
 /** The writable part of a client, as the editor collects it. */
@@ -213,6 +221,8 @@ data class ClientDraft(
     val fixedPrice: Double = 0.0,
     val paymentReminders: Boolean = false,
     val greetingName: String? = null,
+    /** "HH:MM", or blank for no preference. */
+    val preferredStart: String? = null,
 )
 
 /** The writable part of a visit, as the visit editor collects it. */
@@ -403,6 +413,8 @@ data class SettingsDraft(
     val emailSubjectTemplate: String = "Invoice {{invoice_number}} from {{business_name}}",
     val emailBodyTemplate: String =
         "Hi {{client_name}},\n\nPlease find attached invoice {{invoice_number}} for recent garden work.\n\nTotal due: {{total}}{{due_clause}}.\n\nMany thanks,\n{{business_name}}",
+    val workingDays: String = "1,2,3,4,5,6",
+    val dayStart: String = "09:00",
 )
 
 /** What came back from the server-side website scan. */

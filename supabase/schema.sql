@@ -1489,6 +1489,42 @@ grant execute on function public.apply_receipt(uuid,uuid,uuid,numeric,numeric) t
 grant all on public.invoice_receipts to service_role;
 
 -- ─────────────────────────────────────────────────────────────────────
+-- 20261215110000_staff_complete_job_once.sql
+-- ─────────────────────────────────────────────────────────────────────
+
+-- staff_complete_job is called from the phone's offline queue, which sends a
+-- change again after a dropped connection. When the server had already done
+-- the work and only the reply was lost, the second call logged a second visit
+-- for the same job, and that visit would have been billed twice.
+--
+-- Now the job row is locked and a job that is already done hands back the
+-- visit it made, so calling this twice is the same as calling it once.
+-- The visit is also dated by the UK calendar day the job starts on, not the
+-- UTC one (a job before 1am in summer was dated the day before).
+CREATE OR REPLACE FUNCTION public.staff_complete_job(_job_id uuid, _hours numeric, _description text DEFAULT NULL)
+RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+DECLARE _job public.scheduled_jobs; _client public.clients; _amount numeric; _visit uuid; _owner uuid;
+BEGIN
+  _owner := public.owner_for(auth.uid());
+  SELECT * INTO _job FROM public.scheduled_jobs WHERE id = _job_id AND user_id = _owner FOR UPDATE;
+  IF _job.id IS NULL THEN RAISE EXCEPTION 'Job not found'; END IF;
+  IF _job.visit_id IS NOT NULL THEN RETURN _job.visit_id; END IF;
+  SELECT * INTO _client FROM public.clients WHERE id = _job.client_id;
+  _amount := CASE WHEN _client.billing_mode = 'fixed'
+                  THEN coalesce(_client.fixed_price, 0)
+                  ELSE coalesce(_client.hourly_rate, 0) * coalesce(_hours, 0) END;
+  INSERT INTO public.visits (user_id, client_id, visit_date, hours, description, amount)
+  VALUES (_owner, _job.client_id, (_job.starts_at AT TIME ZONE 'Europe/London')::date, coalesce(_hours, 0),
+          coalesce(_description, _job.notes), round(_amount, 2))
+  RETURNING id INTO _visit;
+  UPDATE public.scheduled_jobs SET status = 'done', visit_id = _visit WHERE id = _job_id;
+  RETURN _visit;
+END; $$;
+
+REVOKE ALL ON FUNCTION public.staff_complete_job(uuid, numeric, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.staff_complete_job(uuid, numeric, text) TO authenticated;
+
+-- ─────────────────────────────────────────────────────────────────────
 -- 20261216100000_garden_notes.sql
 -- ─────────────────────────────────────────────────────────────────────
 
@@ -1586,6 +1622,38 @@ GRANT EXECUTE ON FUNCTION public.ai_usage_today() TO authenticated;
 ALTER TYPE public.job_status ADD VALUE IF NOT EXISTS 'on_hold';
 
 -- ─────────────────────────────────────────────────────────────────────
+-- 20261217170000_working_week.sql
+-- ─────────────────────────────────────────────────────────────────────
+
+-- The owner's working week and a client's preferred start time, shared by the
+-- app, the team and the Telegram assistant.
+--
+-- working_days: ISO weekdays worked, comma-separated (1 = Monday ... 7 = Sunday).
+-- day_start:    when the first job usually starts, "HH:MM".
+-- preferred_start on a client: when they like the visit to start, "HH:MM",
+--               or empty / null for no preference. Empty is how the app
+--               clears it, since its sync leaves nulls out.
+
+ALTER TABLE public.settings
+  ADD COLUMN IF NOT EXISTS working_days text NOT NULL DEFAULT '1,2,3,4,5,6',
+  ADD COLUMN IF NOT EXISTS day_start text NOT NULL DEFAULT '09:00';
+
+ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS settings_working_days_check;
+ALTER TABLE public.settings ADD CONSTRAINT settings_working_days_check
+  CHECK (working_days ~ '^([1-7](,[1-7])*)?$');
+
+ALTER TABLE public.settings DROP CONSTRAINT IF EXISTS settings_day_start_check;
+ALTER TABLE public.settings ADD CONSTRAINT settings_day_start_check
+  CHECK (day_start ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
+
+ALTER TABLE public.clients
+  ADD COLUMN IF NOT EXISTS preferred_start text;
+
+ALTER TABLE public.clients DROP CONSTRAINT IF EXISTS clients_preferred_start_check;
+ALTER TABLE public.clients ADD CONSTRAINT clients_preferred_start_check
+  CHECK (preferred_start IS NULL OR preferred_start = '' OR preferred_start ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
+
+-- ─────────────────────────────────────────────────────────────────────
 -- Mark these migrations as applied, so the CLI agrees with reality if it
 -- is ever used against this project.
 -- ─────────────────────────────────────────────────────────────────────
@@ -1674,10 +1742,14 @@ INSERT INTO supabase_migrations.schema_migrations (version, name)
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261214200000', 'payment_history') ON CONFLICT (version) DO NOTHING;
 INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261215110000', 'staff_complete_job_once') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261216100000', 'garden_notes') ON CONFLICT (version) DO NOTHING;
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261216110000', 'ai_usage') ON CONFLICT (version) DO NOTHING;
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261216220000', 'job_on_hold') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261217170000', 'working_week') ON CONFLICT (version) DO NOTHING;
 
 COMMIT;
