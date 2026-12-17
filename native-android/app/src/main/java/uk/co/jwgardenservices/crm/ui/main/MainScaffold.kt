@@ -581,4 +581,7 @@ object PendingNavigation {
     data class SendInvoice(val invoiceId: String, val message: String?)
 
     val sendInvoice = kotlinx.coroutines.flow.MutableStateFlow<SendInvoice?>(null)
+
+    /** A job whose sheet the Rota should open, e.g. from Home's Next visit card. */
+    val openJobSheet = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 }

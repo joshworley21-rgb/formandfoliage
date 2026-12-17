@@ -29,4 +29,16 @@ class SyncErrorsTest {
         assertFalse(SyncErrors.isRetryable(IllegalStateException("Unknown queue operation")))
         assertFalse(SyncErrors.isRetryable(IllegalArgumentException("a message mentioning network")))
     }
+
+    @Test
+    fun `a resent row the server already has counts as done`() {
+        assertTrue(SyncErrors.isDuplicateRowResponse(409, "duplicate key value violates unique constraint \"visits_pkey\""))
+    }
+
+    @Test
+    fun `other clashes are still reported`() {
+        assertFalse(SyncErrors.isDuplicateRowResponse(409, "duplicate key value violates unique constraint \"invoices_number_key\""))
+        assertFalse(SyncErrors.isDuplicateRowResponse(400, "visits_pkey"))
+        assertFalse(SyncErrors.isDuplicateRow(IllegalStateException("visits_pkey")))
+    }
 }

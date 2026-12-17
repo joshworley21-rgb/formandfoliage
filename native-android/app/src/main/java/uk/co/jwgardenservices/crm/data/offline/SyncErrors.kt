@@ -22,4 +22,25 @@ object SyncErrors {
 
     fun isRetryableStatus(status: Int): Boolean =
         status == 401 || status == 408 || status == 425 || status == 429 || status >= 500
+
+    /**
+     * The server already has this row: a duplicate of its primary key. Only
+     * the primary key ("…_pkey") counts, so a clash on any other unique rule
+     * (a reused invoice number, say) is still reported.
+     */
+    fun isDuplicateRow(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is RestException) {
+                val text = listOfNotNull(current.message, current.error, current.description).joinToString(" ")
+                if (isDuplicateRowResponse(current.statusCode, text)) return true
+            }
+            current = current.cause
+        }
+        return false
+    }
+
+    /** A 409 naming a primary key: the server already holds this exact row. */
+    fun isDuplicateRowResponse(status: Int, text: String): Boolean =
+        status == 409 && text.contains("_pkey")
 }
