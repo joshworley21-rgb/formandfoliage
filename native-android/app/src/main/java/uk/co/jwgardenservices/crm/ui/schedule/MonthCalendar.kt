@@ -39,6 +39,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -62,6 +66,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import uk.co.jwgardenservices.crm.ui.common.JwCard
 
 private val monthLabelFormat = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.UK)
+
+private val dayLabelFormat = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.UK)
 
 private data class DragState(val job: ScheduledJob, val position: Offset)
 
@@ -152,7 +158,7 @@ fun MonthCalendar(
                 }
 
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    listOf("M", "T", "W", "T", "F", "S", "S").forEach { label ->
+                    listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").forEach { label ->
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall,
@@ -185,16 +191,20 @@ fun MonthCalendar(
                                         },
                                     )
                                     .clickable { onSelectDay(day) }
+                                    .semantics { selected = day == selectedDay }
                                     .padding(2.dp),
                             ) {
                                 Text(
                                     text = day.dayOfMonth.toString(),
+                                    modifier = Modifier.clearAndSetSemantics {
+                                        contentDescription = day.format(dayLabelFormat) + if (isToday) ", today" else ""
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
                                     color = when {
                                         isToday -> MaterialTheme.colorScheme.primary
                                         inMonth -> MaterialTheme.colorScheme.onSurface
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                 )
                                 val eventCount = calendarEventDays[day] ?: 0
