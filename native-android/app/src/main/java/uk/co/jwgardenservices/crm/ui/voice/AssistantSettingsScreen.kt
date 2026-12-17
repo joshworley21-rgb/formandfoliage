@@ -618,7 +618,9 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
         }
 
 
-        if (phononInstalled) Phonon40Card()
+        }
+        if (section == SettingsSection.Advanced && phononInstalled) Phonon40Card()
+        if (section == SettingsSection.Voice) {
 
 
         SectionCard(
@@ -714,8 +716,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
                 )
                 Text(
                     text = "Takes effect on the next call. Nemotron streams live words. Offline " +
-                        "waits until you stop and then uses the Parakeet or Whisper you choose " +
-                        "below. If Nemotron fails, the call carries on with that choice.",
+                        "waits until you stop and then uses the Parakeet or Whisper chosen " +
+                        "under Advanced. If Nemotron fails, the call carries on with that choice.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -723,6 +725,10 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
         }
 
 
+        }
+        // Extra recognisers: most people never need these, so they live in Advanced.
+        if (section == SettingsSection.Advanced) {
+        SettingsGroupHeader("Advanced", "Extra speech models, diagnostics and tuning. Not needed day to day.")
         SectionCard(
             title = "Nemotron ASR (streaming)",
             subtitle = "Optional streaming recogniser.",
@@ -819,6 +825,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
 
         WhisperCppCard()
 
+        }
+        if (section == SettingsSection.Listening) {
         SectionCard(
             title = "Microphone",
             subtitle = "Audio source for recognition.",
@@ -937,6 +945,8 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
         }
 
 
+        }
+        if (section == SettingsSection.Advanced) {
         SectionCard(
             title = "Punctuation",
             subtitle = "How spoken sentences are written.",
@@ -1006,7 +1016,9 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
         }
         if (section == SettingsSection.Brain) {
         SettingsGroupHeader("Assistant brain", "How it thinks and what it remembers.")
-        LocalModelsCard()
+        }
+        if (section == SettingsSection.Advanced) LocalModelsCard()
+        if (section == SettingsSection.Brain) {
         WebAnswersCard()
 
         AiUsageCard()
@@ -1200,8 +1212,7 @@ fun AssistantSettingsScreen(onBack: () -> Unit) {
 
 
         }
-        if (section == SettingsSection.Testing) {
-        SettingsGroupHeader("Testing and tuning", "Diagnostics, and audio for tuning.")
+        if (section == SettingsSection.Advanced) {
         PhoneCheckCard()
         AudioCaptureCard()
         MisreadsCard()
@@ -1759,7 +1770,7 @@ private enum class SettingsSection(val label: String) {
     Voice("Voice"),
     Listening("Listening"),
     Brain("Brain"),
-    Testing("Testing"),
+    Advanced("Advanced"),
 }
 
 @Composable
