@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=/opt/sitelog
 EnvironmentFile=/opt/sitelog/secretary.env
-ExecStart=/opt/sitelog/venv/bin/python /opt/sitelog/jwgs_secretary.py
+ExecStart=/opt/sitelog/venv/bin/python /opt/formandfoliage/telegram-bot/jwgs_secretary.py
 Restart=always
 
 [Install]

@@ -21,7 +21,7 @@ DB = {
     "clients": [
         {"id": "c1", "user_id": UID, "name": "Hazel Brooks", "address": "4 Oakwood Rd\nLeeds LS6 2AB", "billing_mode": "hourly", "hourly_rate": 25, "fixed_price": 0, "active": True, "phone": None, "email": None},
         {"id": "c2", "user_id": UID, "name": "Tom Fisher", "address": "9 Mill Lane", "billing_mode": "fixed", "hourly_rate": 0, "fixed_price": 60, "active": True, "phone": None, "email": None},
-        {"id": "c3", "user_id": UID, "name": "Tom Hale", "address": "1 High St", "billing_mode": "hourly", "hourly_rate": 30, "fixed_price": 0, "active": True, "phone": None, "email": None},
+        {"id": "c3", "user_id": UID, "name": "Tom Hale", "greeting_name": "Tommy", "address": "1 High St", "phone": "07700 900123", "billing_mode": "hourly", "hourly_rate": 30, "fixed_price": 0, "active": True, "email": None},
     ],
     "scheduled_jobs": [
         {"id": "j1", "client_id": "c1", "starts_at": J.utc(now.replace(hour=9, minute=0)), "duration_minutes": 120, "status": "scheduled", "notes": "Hedge", "visit_id": None},
@@ -30,7 +30,7 @@ DB = {
     ],
     "visits": [{"id": "v0", "client_id": "c3", "visit_date": str(today), "hours": 2, "amount": 60, "billed": False, "missed": False, "invoice_id": None}],
     "garden_notes": [], "job_photos": [],
-    "settings": [{"user_id": UID, "vat_registered": True, "vat_rate": 20}],
+    "settings": [{"user_id": UID, "vat_registered": True, "vat_rate": 20, "business_name": "JW Garden Services"}],
     "invoices": [{"id": "i7", "client_id": "c2", "number": "INV-7", "total": 120, "received": 0, "due_date": str(today - timedelta(days=3)), "issue_date": str(today - timedelta(days=20)), "status": "sent"},
                  {"id": "i5", "client_id": "c2", "number": "INV-5", "total": 80, "received": 30, "due_date": str(today - timedelta(days=30)), "issue_date": str(today - timedelta(days=40)), "status": "sent"}],
 }
@@ -56,6 +56,8 @@ def match(row, k, v):
         return str(cell) >= val
     if op == "lt":
         return str(cell) < val
+    if op == "lte":
+        return str(cell) <= val
     raise ValueError(op)
 
 
@@ -68,13 +70,14 @@ def handler(req: httpx.Request):
         return httpx.Response(200, json={"result": {"latitude": 53.8, "longitude": -1.55}})
     if u.hostname == "api.open-meteo.com":
         base = datetime(today.year, today.month, today.day)
-        times = [(base + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(72)]
+        N = 168
+        times = [(base + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(N)]
         rainy = lambda i: 24 + 8 <= i < 24 + 12   # tomorrow 08:00-12:00
         return httpx.Response(200, json={"hourly": {"time": times,
-            "precipitation_probability": [90 if rainy(i) else 10 for i in range(72)],
-            "precipitation": [1.5 if rainy(i) else 0 for i in range(72)],
-            "temperature_2m": [-2 if i < 10 else 6 for i in range(72)],
-            "wind_gusts_10m": [20] * 72}})
+            "precipitation_probability": [90 if rainy(i) else 10 for i in range(N)],
+            "precipitation": [1.5 if rainy(i) else 0 for i in range(N)],
+            "temperature_2m": [-2 if i < 10 else 6 for i in range(N)],
+            "wind_gusts_10m": [20] * N}})
     if u.path == "/auth/v1/admin/generate_link":
         assert req.headers["authorization"] == "Bearer svc"
         return httpx.Response(200, json={"hashed_token": "h", "id": UID})
@@ -344,6 +347,70 @@ async def main():
     await s.tick_health(ctx); await s.tick_health(ctx)
     s.sb.select = real
     await s.tick_health(ctx); show("health warning once, then recovery")
+
+    # ---- loose phrasings ----
+    n_before = len(DB["visits"])
+    await s.on_text(upd(Msg("put Hazel down for 2")), ctx); assert len(DB["visits"]) == n_before + 1; show("put Hazel down for 2")
+    await s.on_text(upd(Msg("Tom Hale 1.5h yesterday")), ctx); assert DB["visits"][-1]["visit_date"] == str(today - timedelta(days=1)); show("Tom Hale 1.5h yesterday")
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m11", "speaker": "sage", "content": "(team answered)", "actions": []}]})
+    n_before = len(DB["visits"])
+    await s.on_text(upd(Msg("can you check the last 3 hours")), ctx); assert len(DB["visits"]) == n_before; show("chat that looks like hours -> team")
+    await s.on_text(upd(Msg("Hazel note: lawn needs scarifying in spring")), ctx); assert "scarifying" in DB["garden_notes"][-1]["note"]; show("Hazel note:")
+    await s.on_text(upd(Msg("bill Tom Fisher")), ctx); show("bill = invoice")
+
+    # ---- move / cancel ----
+    tomorrow9 = (now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    DB["scheduled_jobs"].append({"id": "jt", "client_id": "c1", "starts_at": J.utc(tomorrow9), "duration_minutes": 120,
+                                 "status": "scheduled", "notes": None, "visit_id": None, "series_id": "s1"})
+    await s.on_text(upd(Msg("move Hazel to the day after tomorrow")), ctx); show("move: unclear target")
+    target = (now + timedelta(days=3))
+    await s.on_text(upd(Msg(f"move Hazel to {J.WEEKDAYS[target.weekday()]} at 10")), ctx)
+    mvk = dict(buttons()).get("Move it") or dict(buttons()).get("Move anyway"); show("move preview")
+    await press(mvk, Msg("📅")); jt = next(j for j in DB["scheduled_jobs"] if j["id"] == "jt")
+    assert J.job_start(jt).hour == 10 and J.job_start(jt).date() == target.date()
+    und = dict(buttons())["Undo"]; show("moved")
+    await press(und, Msg("📅")); assert J.job_start(jt) == tomorrow9; show("moved back")
+    await s.on_text(upd(Msg("Hazel cancelled tomorrow")), ctx)
+    cxk = dict(buttons())["Cancel the job"]; show("cancel preview")
+    await press(cxk, Msg("❌")); assert jt["status"] == "cancelled"
+    und = dict(buttons())["Undo"]; show("cancelled")
+    await press(und, Msg("❌")); assert jt["status"] == "scheduled"; show("uncancelled")
+    await s.on_text(upd(Msg("cancel Zebedee")), ctx); show("cancel non-client -> team")
+
+    # ---- evening: tomorrow's wet job gets dry-day buttons ----
+    s.eod = f"{now.hour:02d}:00"; s.state.kv("eod", "")
+    await s.tick_end_of_day(ctx)
+    slot = [(b.text, b.callback_data) for t, mk in out if mk and "dry and free" in t for row in mk.inline_keyboard for b in row]
+    show("evening with move buttons")
+    assert slot, "expected dry-day buttons"
+    await press(slot[0][1], Msg("🌧"))
+    mv = dict(buttons()); show("picked a dry day")
+    await press(mv.get("Move it") or mv.get("Move anyway"), Msg("📅")); assert J.job_start(jt).date() != tomorrow9.date(); show("moved to dry day")
+
+    # ---- Friday summary ----
+    s.weekly = f"{now.hour:02d}:00"; s.state.kv("weekly", "")
+    real_now = J.datetime
+    class FakeDT(J.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            d = real_now.now(tz)
+            return d + timedelta(days=(4 - d.weekday()) % 7)
+    J.datetime = FakeDT
+    try:
+        await s.tick_weekly(ctx)
+    finally:
+        J.datetime = real_now
+    show("friday summary")
+
+    # ---- chasers ----
+    DB["invoices"].append({"id": "i9", "client_id": "c3", "number": "INV-9", "total": 90, "received": 0,
+                           "due_date": str(today - timedelta(days=10)), "issue_date": str(today - timedelta(days=24)), "status": "sent"})
+    s.briefing = "00:00"; s.state.kv("chased", "")
+    await s.tick_chasers(ctx)
+    wa = [b.url for t, mk in out if mk for row in mk.inline_keyboard for b in row if b.url]
+    show("chaser")
+    assert wa and wa[0].startswith("https://wa.me/447700900123?text=Hi%20Tommy")
+    s.state.kv("chased", ""); await s.tick_chasers(ctx); assert not out  # not again within a week
 
     print("\nALL CHECKS PASSED")
 

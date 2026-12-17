@@ -1,0 +1,28 @@
+# Runs the Telegram bot's offline tests when the bot changes. The bot itself
+# runs on the VPS and is not deployed from here; its /update command runs the
+# same tests again before switching to a new version.
+name: Telegram bot
+
+on:
+  pull_request:
+    paths: ["telegram-bot/**", ".github/workflows/telegram-bot.yml"]
+  push:
+    branches: [main]
+    paths: ["telegram-bot/**", ".github/workflows/telegram-bot.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r telegram-bot/requirements.txt pyflakes
+      - run: python -m pyflakes telegram-bot/jwgs_secretary.py
+      - name: Tests (offline, against stand-ins)
+        working-directory: telegram-bot
+        run: python test_secretary.py

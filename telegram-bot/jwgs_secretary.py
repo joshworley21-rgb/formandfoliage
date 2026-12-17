@@ -20,7 +20,12 @@ the same clients, visits, notes, photos and Team messages.
   - Money    "Tom paid £120" records a payment on his invoice, after you confirm.
            "£42 bark for Hazel" (typed, or as a receipt photo's caption) adds
            materials to her visit today.
-  - Diary    "book Hazel Tuesday 9am for 3 hours" checks for clashes and books it.
+  - Diary    "book Hazel Tuesday 9am for 3 hours" checks for clashes and books it;
+           "move Hazel to Friday" and "Hazel cancelled" change it, with Undo.
+  - Friday   a summary of the week, with an Invoice button per unbilled client.
+  - Chasers  invoices a week overdue get a polite reminder drafted, with a
+           WhatsApp button that opens the client's chat with it filled in.
+  - /update  pulls the latest version from GitHub, tests it, then restarts.
   - Evening  at 6pm, jobs with no hours logged get a Log it button, and
            tomorrow's jobs come with rain, frost and wind warnings.
   - Health   if the CRM can't be reached you get told, rather than silence.
@@ -41,6 +46,8 @@ Environment (put these in /opt/sitelog/secretary.env, chmod 600):
   GROQ_API_KEY            optional: use Groq for voice notes instead
   BRIEFING_TIME           optional: morning briefing time, default 07:00 ("off" to disable)
   END_OF_DAY_TIME         optional: evening check time, default 18:00 ("off" to disable)
+  WEEKLY_SUMMARY_TIME     optional: Friday summary time, default 17:00 ("off" to disable)
+  CHASE_AFTER_DAYS        optional: draft a reminder once an invoice is this late, default 7 ("off")
   HOME_POSTCODE           optional: weather for clients with no postcode in their address
   DATA_DIR                optional: where the bot keeps its small state, default ./secretary_data
 """
@@ -55,10 +62,12 @@ import os
 import re
 import secrets
 import sqlite3
+import subprocess
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -232,6 +241,21 @@ def nice_day(value):
     return "today" if d == t else "yesterday" if d == t - timedelta(days=1) else f"{d:%a %d %b}"
 
 
+def _jsonable(d):
+    return {k: (v.isoformat() if isinstance(v, (date, datetime)) else v) for k, v in d.items()}
+
+
+def _unjson(d, dates=(), datetimes=()):
+    d = dict(d)
+    for k in dates:
+        if d.get(k):
+            d[k] = date.fromisoformat(d[k])
+    for k in datetimes:
+        if d.get(k):
+            d[k] = datetime.fromisoformat(d[k])
+    return d
+
+
 def round_js(x):
     """JavaScript's Math.round(x * 100) / 100, which the app's server uses."""
     return math.floor(x * 100 + 0.5) / 100
@@ -257,6 +281,34 @@ def poss(name):
     return f"{name}'" if name.endswith("s") else f"{name}'s"
 
 
+def whatsapp_number(phone):
+    """Same as the app: digits, with a UK leading 0 turned into 44."""
+    cleaned = "".join(ch for ch in (phone or "") if ch.isdigit() or ch == "+")
+    digits = "".join(ch for ch in cleaned if ch.isdigit())
+    if len(digits) < 6:
+        return None
+    if digits.startswith("44"):
+        return digits
+    if digits.startswith("0") and len(digits) >= 10:
+        return "44" + digits[1:]
+    return digits
+
+
+def whatsapp_button(phone, text, label="Open in WhatsApp"):
+    num = whatsapp_number(phone)
+    if not num:
+        return None
+    return InlineKeyboardButton(label, url=f"https://wa.me/{num}?text={quote(text)}")
+
+
+def job_start(job):
+    return datetime.fromisoformat(job["starts_at"].replace("Z", "+00:00")).astimezone(TZ)
+
+
+def first_name(client):
+    return (client.get("greeting_name") or client["name"]).split()[0]
+
+
 def norm(s):
     s = (s or "").lower().replace("’", "'")
     s = re.sub(r"'s\b", "", s)
@@ -272,7 +324,7 @@ class Crm:
     async def clients(self, fresh=False):
         if fresh or time.time() - self._clients_at > 300:
             self._clients = await self.sb.select("clients", {
-                "select": "id,name,address,phone,email,billing_mode,hourly_rate,fixed_price,active",
+                "select": "id,name,greeting_name,address,phone,email,billing_mode,hourly_rate,fixed_price,active",
                 "order": "name",
             })
             self._clients_at = time.time()
@@ -287,8 +339,9 @@ class Crm:
                 return c
         return None
 
-    async def find_clients(self, text):
-        """Best matches for what was typed: 'Hazel's', 'hazel smith', 'Oakwood Rd'."""
+    async def find_clients(self, text, strict=False):
+        """Best matches for what was typed: 'Hazel's', 'hazel smith', 'Oakwood Rd'.
+        strict: only clear name matches, for loose phrasings where a near-miss is more likely chat."""
         want = norm(text)
         if not want:
             return []
@@ -312,6 +365,8 @@ class Crm:
                     score = int(close * 60)
             if score:
                 scored.append((score + (5 if c.get("active", True) else 0), c))
+        if strict:
+            scored = [(sc, c) for sc, c in scored if sc >= 70]
         scored.sort(key=lambda x: -x[0])
         if not scored:
             return []
@@ -460,11 +515,11 @@ class Crm:
 
     # -- bookings --
 
-    async def clashes(self, start, minutes):
+    async def clashes(self, start, minutes, ignore=None):
         end = start + timedelta(minutes=minutes)
         out = []
         for j in await self.jobs_on(start.date()):
-            if j["status"] == "cancelled":
+            if j["status"] == "cancelled" or j["id"] == ignore:
                 continue
             js = datetime.fromisoformat(j["starts_at"].replace("Z", "+00:00")).astimezone(TZ)
             je = js + timedelta(minutes=j["duration_minutes"])
@@ -489,6 +544,36 @@ class Crm:
             return "Work has been logged against that job, so change it in the app."
         await self.sb.rest("DELETE", "scheduled_jobs", params={"id": f"eq.{job_id}"}, prefer="return=minimal")
         return "Booking removed."
+
+    async def next_job(self, client_id, day=None):
+        """The client's job on [day], or their next scheduled one from today."""
+        if day:
+            a, b = day_bounds(day)
+            rng = f"(starts_at.gte.{a},starts_at.lt.{b})"
+        else:
+            rng = f"(starts_at.gte.{day_bounds(datetime.now(TZ).date())[0]})"
+        rows = await self.sb.select("scheduled_jobs", {
+            "select": "id,client_id,starts_at,duration_minutes,status,notes,visit_id,series_id",
+            "client_id": f"eq.{client_id}", "status": "eq.scheduled", "and": rng,
+            "order": "starts_at", "limit": "1",
+        })
+        return rows[0] if rows else None
+
+    async def patch_job(self, job_id, body):
+        await self.sb.rest("PATCH", "scheduled_jobs", params={"id": f"eq.{job_id}"}, body=body,
+                           prefer="return=minimal")
+
+    async def business_name(self):
+        rows = await self.sb.select("settings", {"select": "business_name", "user_id": f"eq.{self.sb.user_id}"})
+        return (rows[0].get("business_name") if rows else None) or "JW Garden Services"
+
+    async def overdue_invoices(self, days_late=7):
+        cutoff = (datetime.now(TZ).date() - timedelta(days=days_late)).isoformat()
+        rows = await self.sb.select("invoices", {
+            "select": "id,client_id,number,total,received,due_date",
+            "status": "eq.sent", "due_date": f"lte.{cutoff}", "order": "due_date",
+        })
+        return [r for r in rows if round_js(float(r["total"]) - float(r.get("received") or 0)) > 0]
 
     async def usual_minutes(self, client_id):
         rows = await self.sb.select("scheduled_jobs", {
@@ -639,7 +724,7 @@ class Weather:
         if hit and time.time() - hit[0] < 3600:
             return hit[1]
         r = await self.http.get("https://api.open-meteo.com/v1/forecast", params={
-            "latitude": where[0], "longitude": where[1], "timezone": "Europe/London", "forecast_days": 3,
+            "latitude": where[0], "longitude": where[1], "timezone": "Europe/London", "forecast_days": 7,
             "hourly": "precipitation_probability,precipitation,temperature_2m,wind_gusts_10m",
             "wind_speed_unit": "mph",
         })
@@ -679,6 +764,10 @@ class Weather:
 # Plain-English parsing (no AI, so it costs nothing and never guesses)
 # ======================================================================
 
+_HNUM = (r"(?P<num>\d+(?:[.,]\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|half an?)"
+         r"(?P<and_half>\s+and\s+a\s+half)?")
+_HTAIL = r"(?:\s+(?P<day>today|yesterday))?(?:\s*[-,:–]\s*(?P<note>.+))?\s*[.!]?\s*$"
+
 _NUM_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
               "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 HOURS_RE = re.compile(
@@ -694,9 +783,38 @@ HOURS_RE = re.compile(
 )
 
 
+HOURS_LOOSE_RE = [
+    # "put Hazel down for 3 (hours)", "put 3 hours down for Hazel"
+    re.compile(r"^\s*put\s+(?P<who>.+?)\s+down\s+for\s+" + _HNUM + r"(?:\s*(?P<unit>hours?|hrs?|h)\b)?" + _HTAIL, re.IGNORECASE),
+    # "Hazel 3 hours", "Hazel's 2.5h yesterday", "did Hazel's, 3 hours"
+    re.compile(r"^\s*(?:did|done|spent|worked)?\s*(?:at\s+)?(?P<who>[^\d,:\-–]+?)(?:'s)?\s*,?\s+" + _HNUM
+               + r"\s*(?P<unit>hours?|hrs?|h)\b" + _HTAIL, re.IGNORECASE),
+    # "3 hours Hazel", "3h hazels"
+    re.compile(r"^\s*(?:log|did|done|spent|worked)?\s*" + _HNUM + r"\s*(?P<unit>hours?|hrs?|h)\s+(?P<who>[^\d,:\-–]+?)" + _HTAIL,
+               re.IGNORECASE),
+]
+
+
+def _hours_from(m):
+    raw = m.group("num").lower()
+    n = 0.5 if raw.startswith("half") else _NUM_WORDS[raw] if raw in _NUM_WORDS else float(raw.replace(",", "."))
+    if m.groupdict().get("and_half"):
+        n += 0.5
+    unit = (m.groupdict().get("unit") or "h").lower()
+    h = n / 60 if unit.startswith("m") else n
+    d = datetime.now(TZ).date() - timedelta(days=1 if (m.group("day") or "").lower() == "yesterday" else 0)
+    who = re.sub(r"^(?:at|for|on)\s+", "", (m.group("who") or "").strip(), flags=re.IGNORECASE)
+    who = re.sub(r"\s+(?:today|yesterday)$", "", who, flags=re.IGNORECASE).strip()
+    return {"hours": round(h, 2), "who": who or None, "day": d, "note": (m.group("note") or "").strip() or None}
+
+
 def parse_hours(text):
     m = HOURS_RE.match(text or "")
     if not m:
+        for rx in HOURS_LOOSE_RE:
+            lm = rx.match(text or "")
+            if lm:
+                return {**_hours_from(lm), "loose": True}
         return None
     if m.group("half_only"):
         h = 0.5
@@ -711,6 +829,7 @@ def parse_hours(text):
             "note": (m.group("note") or "").strip() or None}
 
 
+NOTE_ALT_RE = re.compile(r"^\s*(?P<who>[^:\-–]+?)(?:'s)?\s+(?:garden\s+)?note\s*[:\-–]\s*(?P<note>.+)$", re.IGNORECASE | re.DOTALL)
 NOTE_RE = re.compile(
     r"^\s*(?:add\s+(?:a\s+)?)?(?:garden\s+)?note\s+(?:for|on|about|to)?\s*(?P<who>[^:\-–]+?)\s*[:\-–]\s*(?P<note>.+)$",
     re.IGNORECASE | re.DOTALL,
@@ -718,7 +837,7 @@ NOTE_RE = re.compile(
 
 INVOICE_RE = re.compile(
     r"^\s*(?:please\s+)?(?:(?:can you\s+)?(?:make|create|draft|do|raise|send|prepare)\s+)?(?:an?\s+|the\s+)?"
-    r"invoice\s+(?:for\s+|to\s+)?(?P<who>.+?)"
+    r"(?:invoice|bill)\s+(?:for\s+|to\s+)?(?P<who>.+?)"
     r"(?:\s+(?:for\s+)?(?P<period>this month|last month|everything|all))?\s*[.!?]?\s*$",
     re.IGNORECASE,
 )
@@ -759,7 +878,9 @@ def extract_when(text, now, default_hm=(8, 0)):
             timedelta(hours=n) if unit.startswith("h") else timedelta(days=n))
         return now + delta, re.sub(r"\s+", " ", rest).strip(), True, True
 
-    if cut(r"\stomorrow\b"):
+    if cut(r"\s(?:the\s+)?day\s+after\s+tomorrow\b"):
+        day = now.date() + timedelta(days=2)
+    elif cut(r"\stomorrow\b"):
         day = now.date() + timedelta(days=1)
     elif cut(r"\stoday\b"):
         day = now.date()
@@ -813,6 +934,52 @@ def extract_when(text, now, default_hm=(8, 0)):
     return when, left, day is not None, hm is not None
 
 
+MOVE_RE = re.compile(r"^\s*(?:please\s+)?(?:move|reschedule|shift|push|put back|bring forward)\s+(?P<rest>.+)$", re.IGNORECASE | re.DOTALL)
+CANCEL_RE = [
+    re.compile(r"^\s*(?:please\s+)?(?:cancel|scrap|call off)\s+(?P<rest>.+)$", re.IGNORECASE | re.DOTALL),
+    re.compile(r"^\s*(?P<rest>.+?)\s+(?:has\s+|have\s+)?(?:cancelled|canceled|called off)(?P<tail>.*)$", re.IGNORECASE | re.DOTALL),
+]
+
+
+def _strip_job_words(who):
+    who = re.sub(r"(?:'s)?\s+(?:job|visit|booking|appointment)\b", "", who.strip(), flags=re.IGNORECASE)
+    who = re.sub(r"^(?:the\s+)?", "", who, flags=re.IGNORECASE)
+    return re.sub(r"(?:'s)$", "", who.strip()).strip(" ,.")
+
+
+def parse_move(text, now):
+    """'move Hazel to Friday at 10', 'move Hazel from Tuesday to Friday'."""
+    m = MOVE_RE.match(text or "")
+    if not m:
+        return None
+    parts = re.split(r"\s+(?:to|till|until|until|for)\s+", m.group("rest"), maxsplit=1)
+    if len(parts) != 2:
+        return {"who": _strip_job_words(m.group("rest")), "from_day": None, "when": None, "had_time": False}
+    head, target = parts
+    from_day = None
+    fm = re.search(r"\s+(?:from|on)\s+(.+)$", head, re.IGNORECASE)
+    if fm:
+        fw, _, had_day, _ = extract_when(fm.group(1), now)
+        if had_day:
+            from_day = fw.date()
+            head = head[:fm.start()]
+    when, _, had_day, had_time = extract_when(target, now, default_hm=(0, 0))
+    return {"who": _strip_job_words(head), "from_day": from_day, "when": when if (had_day or had_time) else None,
+            "had_day": had_day, "had_time": had_time}
+
+
+def parse_cancel(text, now):
+    for rx in CANCEL_RE:
+        m = rx.match(text or "")
+        if not m:
+            continue
+        rest = m.group("rest") + " " + (m.groupdict().get("tail") or "")
+        when, left, had_day, _ = extract_when(rest, now)
+        who = _strip_job_words(re.sub(r"\s+(?:on|for)$", "", left.strip(), flags=re.IGNORECASE))
+        return {"who": who, "day": when.date() if had_day else None}
+    return None
+
+
 def parse_reminder(text, now):
     """'remind me at 8 tomorrow to call Hazel' -> (when, 'call Hazel'), or (None, task) if no time found."""
     m = re.match(r"^\s*(?:please\s+)?remind\s+me\s+(?P<rest>.+)$", text or "", re.IGNORECASE | re.DOTALL)
@@ -823,7 +990,8 @@ def parse_reminder(text, now):
     return when, task or "your reminder"
 
 
-BOOK_RE = re.compile(r"^\s*(?:please\s+)?(?:book|schedule|pencil)\s+(?:in\s+)?(?P<rest>.+)$", re.IGNORECASE | re.DOTALL)
+BOOK_RE = re.compile(r"^\s*(?:please\s+)?(?:(?:book|schedule|pencil)\s+(?:in\s+)?(?P<rest>.+)|put\s+(?P<rest2>.+?)\s+in(?:\s+(?:for|on))?\s+(?P<when2>.+))$",
+                     re.IGNORECASE | re.DOTALL)
 
 
 def parse_booking(text, now):
@@ -831,7 +999,7 @@ def parse_booking(text, now):
     m = BOOK_RE.match(text or "")
     if not m:
         return None
-    rest = m.group("rest")
+    rest = m.group("rest") or f"{m.group('rest2')} {m.group('when2')}"
     note = None
     split = re.split(r"\s+[-–:]\s+", rest, maxsplit=1)
     if len(split) == 2:
@@ -854,6 +1022,11 @@ PAID_RE = [
                r"(?:\s+(?:in full|today|cash|in cash|by card|by bank transfer|by transfer|bank transfer|by bacs))*\s*[.!]?\s*$",
                re.IGNORECASE),
     re.compile(r"^\s*(?:got|received|had)\s+" + _AMOUNT + r"\s+(?:from|off)\s+(?P<who>.+?)\s*[.!]?\s*$", re.IGNORECASE),
+    re.compile(r"^\s*(?P<who>.+?)'s\s+paid(?:\s+" + _AMOUNT + r")?\s*[.!]?\s*$", re.IGNORECASE),
+    re.compile(r"^\s*(?P<who>.+?)\s+(?:has\s+)?(?:transferred|sent|bacs'?d|settled up|settled)(?:\s+(?:me|us))?(?:\s+" + _AMOUNT
+               + r")?\s*[.!]?\s*$", re.IGNORECASE),
+    re.compile(r"^\s*" + _AMOUNT + r"\s+(?:in\s+)?(?:from|off)\s+(?P<who>.+?)\s*[.!]?\s*$", re.IGNORECASE),
+    re.compile(r"^\s*money\s+(?:in\s+)?from\s+(?P<who>.+?)(?:\s*[,:-]?\s*" + _AMOUNT + r")?\s*[.!]?\s*$", re.IGNORECASE),
 ]
 
 
@@ -949,13 +1122,15 @@ HELP = (
     "• Tom paid £120\n"
     "• £42 bark for Hazel (or a receipt photo with that caption)\n"
     "• book Hazel Tuesday 9am for 3 hours\n"
+    "• move Hazel to Friday / Hazel cancelled\n"
     "• send a photo (add the client's name as a caption)\n"
     "• send a voice note\n\n"
     "/today  /tomorrow  today's and tomorrow's jobs\n"
     "/week  this week's hours and takings (/week last)\n"
     "/unbilled  work not invoiced yet\n"
     "/owed  invoices waiting to be paid\n"
-    "/reminders  upcoming reminders\n\n"
+    "/reminders  upcoming reminders\n"
+    "/update  get the latest version from GitHub\n\n"
     "Anything else goes to your Secretary team, the same as the app's Team room."
 )
 
@@ -984,6 +1159,8 @@ class Secretary:
         self.gemini = env("GEMINI_API_KEY")
         self.briefing = env("BRIEFING_TIME", "07:00")
         self.eod = env("END_OF_DAY_TIME", "18:00")
+        self.weekly = env("WEEKLY_SUMMARY_TIME", "17:00")
+        self.chase_after = env("CHASE_AFTER_DAYS", "7")
         self.weather = Weather(self.sb.http, self.state, env("HOME_POSTCODE"))
         self.crm_failures = 0
 
@@ -1096,9 +1273,27 @@ class Secretary:
                 if await self.photo_for_name(msg, waiting, text):
                     return
 
+            now = datetime.now(TZ)
             h = parse_hours(text)
             if h and h["who"]:
-                await self.log_hours(msg, h)
+                if not h.get("loose"):
+                    await self.log_hours(msg, h)
+                    return
+                # A loose phrasing only counts when it clearly names a client.
+                found = await self.crm.find_clients(h["who"], strict=True)
+                if len(found) == 1:
+                    await self.log_hours(msg, h, client=found[0])
+                    return
+                if len(found) > 1:
+                    await self.log_hours(msg, h)
+                    return
+
+            mv = parse_move(text, now)
+            if mv and mv["who"] and await self.start_move(msg, mv):
+                return
+
+            cx = parse_cancel(text, now)
+            if cx and cx["who"] and await self.start_cancel(msg, cx):
                 return
 
             p = parse_payment(text)
@@ -1121,8 +1316,8 @@ class Secretary:
             if b and b["who"] and await self.start_booking(msg, b):
                 return
 
-            n = NOTE_RE.match(text)
-            if n:
+            n = NOTE_RE.match(text) or NOTE_ALT_RE.match(text)
+            if n and (NOTE_RE.match(text) or await self.crm.find_clients(n.group("who"), strict=True)):
                 await self.add_note(msg, n.group("who"), n.group("note").strip())
                 return
 
@@ -1294,6 +1489,105 @@ class Secretary:
             InlineKeyboardButton("Cancel", callback_data=cancel)]]))
         return True
 
+    # ---- moving and cancelling jobs ----
+
+    async def _pick_client(self, msg, who, kind, extra):
+        """One clear client, or buttons to choose (returns None), or False if nobody matches."""
+        found = await self.crm.find_clients(who)
+        if not found:
+            return False
+        if len(found) > 1:
+            rows = [[InlineKeyboardButton(c["name"], callback_data=self.state.put(
+                {"t": kind, "client": c["id"], **extra}))] for c in found]
+            await msg.reply_text("Which client?", reply_markup=InlineKeyboardMarkup(rows))
+            return None
+        return found[0]
+
+    async def start_move(self, msg, mv, client=None):
+        if not client:
+            client = await self._pick_client(msg, mv["who"], "mv_pick", {"mv": _jsonable(mv)})
+            if client is False:
+                return False
+            if client is None:
+                return True
+        job = await self.crm.next_job(client["id"], mv.get("from_day"))
+        if not job:
+            when = f" on {mv['from_day']:%a %d %b}" if mv.get("from_day") else ""
+            await msg.reply_text(f"{client['name']} has no booked job{when} to move.")
+            return True
+        old = job_start(job)
+        if not mv.get("when"):
+            await msg.reply_text(f"{poss(client['name'])} next job is {old:%a %d %b at %H:%M}. "
+                                 f"Where to? e.g. move {first_name(client)} to Friday at 10")
+            return True
+        new = mv["when"]
+        if not mv.get("had_time"):
+            new = new.replace(hour=old.hour, minute=old.minute)
+        await self.offer_move(msg.reply_text, client, job, new)
+        return True
+
+    async def offer_move(self, send, client, job, new):
+        old = job_start(job)
+        if new == old:
+            await send(f"{poss(client['name'])} job is already {old:%a %d %b at %H:%M}.")
+            return
+        if new < datetime.now(TZ) - timedelta(minutes=5):
+            await send("That time has already gone. Pick one that's still to come.")
+            return
+        lines = [f"📅 Move {client['name']} from {old:%a %d %b %H:%M} to {new:%a %d %b at %H:%M}?"]
+        if job.get("series_id"):
+            lines.append("(Just this visit. The rest of their regular round stays put.)")
+        clashes = await self.crm.clashes(new, job["duration_minutes"], ignore=job["id"])
+        for j, js in clashes:
+            other = await self.crm.client(j["client_id"])
+            lines.append(f"⚠️ Clashes with {other['name'] if other else 'another job'} at {js:%H:%M}.")
+        warn = await self.weather.for_job(client.get("address"), new, job["duration_minutes"])
+        if warn:
+            lines.append(warn)
+        key = self.state.put({"t": "mv_do", "job": job["id"], "old": old.isoformat(), "new": new.isoformat()})
+        cancel = self.state.put({"t": "inv_cancel"})
+        await send("\n".join(lines), reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("Move it" if not clashes else "Move anyway", callback_data=key),
+            InlineKeyboardButton("Cancel", callback_data=cancel)]]))
+
+    async def start_cancel(self, msg, cx, client=None):
+        if not client:
+            client = await self._pick_client(msg, cx["who"], "cx_pick", {"cx": _jsonable(cx)})
+            if client is False:
+                return False
+            if client is None:
+                return True
+        job = await self.crm.next_job(client["id"], cx.get("day"))
+        if not job:
+            await msg.reply_text(f"{client['name']} has no booked job{' that day' if cx.get('day') else ''} to cancel.")
+            return True
+        start = job_start(job)
+        key = self.state.put({"t": "cx_do", "job": job["id"]})
+        keep = self.state.put({"t": "inv_cancel"})
+        extra = "\n(Just this visit. The rest of their regular round stays put.)" if job.get("series_id") else ""
+        await msg.reply_text(f"❌ Cancel {poss(client['name'])} job on {start:%a %d %b at %H:%M}?{extra}",
+                             reply_markup=InlineKeyboardMarkup([[
+                                 InlineKeyboardButton("Cancel the job", callback_data=key),
+                                 InlineKeyboardButton("Keep it", callback_data=keep)]]))
+        return True
+
+    async def dry_slots(self, client, job, count=3):
+        """The next few days (not Sunday) at the same time with no rain warning and no clash."""
+        start = job_start(job)
+        out = []
+        for ahead in range(1, 7):
+            cand = start + timedelta(days=ahead)
+            if cand.weekday() == 6:
+                continue
+            if await self.weather.for_job(client.get("address"), cand, job["duration_minutes"]):
+                continue
+            if await self.crm.clashes(cand, job["duration_minutes"], ignore=job["id"]):
+                continue
+            out.append(cand)
+            if len(out) == count:
+                break
+        return out
+
     # ---- draft invoices ----
 
     async def start_invoice(self, msg, who, period=""):
@@ -1404,7 +1698,11 @@ class Secretary:
             to = " · ".join(x for x in (email, phone) if x)
             head = f"{title} {name}" + (f"\n{to}" if to else "") + (f"\nSubject: {subject}" if subject and t != "text_back" else "")
             await self.send(send, head)
-            await self.send(send, body or "(no text)", [done_key("Sent it")])
+            buttons = [done_key("Sent it")]
+            wa = whatsapp_button(phone, body) if body and t in ("text_back", "quote_nudge", "enquiry_reply") else None
+            if wa:
+                buttons.insert(0, [wa])
+            await self.send(send, body or "(no text)", buttons)
         elif t == "social_posts":
             for p in a.get("posts") or []:
                 tags = " ".join(p.get("hashtags") or [])
@@ -1691,6 +1989,44 @@ class Secretary:
                 key = self.state.put({"t": "undo", "visit": visit_id, "job": job_id})
                 await msg.edit_text(f"{msg.text}\n✓ Logged {hours_label(data['hours'])} · {money(amount)}",
                                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]))
+            elif t == "mv_pick":
+                c = await self.crm.client(data["client"])
+                await msg.edit_text(f"{c['name']}:")
+                await self.start_move(msg, _unjson(data["mv"], dates=("from_day",), datetimes=("when",)), client=c)
+            elif t == "cx_pick":
+                c = await self.crm.client(data["client"])
+                await msg.edit_text(f"{c['name']}:")
+                await self.start_cancel(msg, _unjson(data["cx"], dates=("day",)), client=c)
+            elif t == "mv_do":
+                rows = await self.crm.sb.select("scheduled_jobs", {"select": "id,status,starts_at", "id": f"eq.{data['job']}"})
+                if not rows or rows[0].get("status") != "scheduled":
+                    await msg.edit_text(f"{msg.text}\n(That job has changed since, so I've left it.)")
+                    return
+                await self.crm.patch_job(data["job"], {"starts_at": utc(datetime.fromisoformat(data["new"]))})
+                key = self.state.put({"t": "mv_undo", "job": data["job"], "old": data["old"]})
+                new = datetime.fromisoformat(data["new"])
+                await msg.edit_text(f"{msg.text}\n\n✓ Moved to {new:%a %d %b at %H:%M}. Let the client know.",
+                                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]))
+            elif t == "mv_slot":
+                c = await self.crm.client(data["client"])
+                rows = await self.crm.sb.select("scheduled_jobs", {
+                    "select": "id,client_id,starts_at,duration_minutes,status,series_id", "id": f"eq.{data['job']}"})
+                if not rows or rows[0].get("status") != "scheduled":
+                    await msg.edit_text(f"{msg.text}\n(That job has changed since, so I've left it.)")
+                    return
+                await msg.edit_text(f"{msg.text}\n→ {datetime.fromisoformat(data['new']):%a %d %b}")
+                await self.offer_move(msg.reply_text, c, rows[0], datetime.fromisoformat(data["new"]))
+            elif t == "mv_undo":
+                await self.crm.patch_job(data["job"], {"starts_at": utc(datetime.fromisoformat(data["old"]))})
+                await msg.edit_text(f"{msg.text}\n↩️ Moved back.")
+            elif t == "cx_do":
+                await self.crm.patch_job(data["job"], {"status": "cancelled"})
+                key = self.state.put({"t": "cx_undo", "job": data["job"]})
+                await msg.edit_text(f"{msg.text}\n\n✓ Cancelled.",
+                                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]))
+            elif t == "cx_undo":
+                await self.crm.patch_job(data["job"], {"status": "scheduled"})
+                await msg.edit_text(f"{msg.text}\n↩️ Back in the diary.")
             elif t == "eod_skip":
                 await msg.edit_text(f"{msg.text}\n(left for now)")
             elif t == "rm_cancel":
@@ -1797,9 +2133,27 @@ async def _tick_end_of_day(self, context):
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton(f"Log {hours_label(hours)}", callback_data=log_key),
                     InlineKeyboardButton("Not now", callback_data=skip)]]))
-        tomorrow = await self.crm.day_text(now.date() + timedelta(days=1), "Tomorrow", self.weather)
+        tomorrow_date = now.date() + timedelta(days=1)
+        tomorrow = await self.crm.day_text(tomorrow_date, "Tomorrow", self.weather)
         intro = "All of today's work is logged. ✓\n\n" if not open_jobs else ""
         await context.bot.send_message(chat, intro + tomorrow)
+        for j in await self.crm.jobs_on(tomorrow_date):
+            if j["status"] != "scheduled":
+                continue
+            c = await self.crm.client(j["client_id"])
+            if not c:
+                continue
+            warn = await self.weather.for_job(c.get("address"), job_start(j), j["duration_minutes"])
+            if not warn:
+                continue
+            slots = await self.dry_slots(c, j)
+            if not slots:
+                continue
+            row = [InlineKeyboardButton(f"{d:%a %-d}", callback_data=self.state.put(
+                {"t": "mv_slot", "client": c["id"], "job": j["id"], "new": d.isoformat()})) for d in slots]
+            await context.bot.send_message(
+                chat, f"{warn} for {c['name']} tomorrow. Move it? These days look dry and free:",
+                reply_markup=InlineKeyboardMarkup([row]))
     except Exception:
         log.exception("End-of-day check failed")
 
@@ -1827,6 +2181,126 @@ async def _tick_health(self, context):
     self.crm_failures = 0
 
 
+async def _tick_weekly(self, context):
+    """Friday teatime: the week's work, unbilled clients with Invoice buttons, and money owed."""
+    if not self.weekly or self.weekly == "off":
+        return
+    now = datetime.now(TZ)
+    h, m = (int(x) for x in self.weekly.split(":"))
+    if now.weekday() != 4 or (now.hour, now.minute) < (h, m) or self.state.kv("weekly") == now.date().isoformat():
+        return
+    self.state.kv("weekly", now.date().isoformat())
+    chat = self.owner_chat()
+    if not chat or now.hour > h + 4:
+        return
+    try:
+        await context.bot.send_message(chat, "📊 " + await self.crm.week_text())
+        rows = await self.crm.sb.select("visits", {
+            "select": "client_id,amount", "billed": "eq.false", "missed": "eq.false", "invoice_id": "is.null"})
+        by = {}
+        for r in rows:
+            by[r["client_id"]] = by.get(r["client_id"], 0) + float(r["amount"])
+        buttons = []
+        for cid, a in sorted(by.items(), key=lambda x: -x[1]):
+            c = await self.crm.client(cid)
+            if c and a > 0:
+                buttons.append([InlineKeyboardButton(f"Invoice {c['name']} · {money(a)}", callback_data=self.state.put(
+                    {"t": "inv_pick", "client": cid, "period": ""}))])
+        if buttons:
+            await context.bot.send_message(chat, f"Not invoiced yet: {money(sum(by.values()))}. Tap to draft one:",
+                                           reply_markup=InlineKeyboardMarkup(buttons[:12]))
+        owed = await self.crm.owed_text()
+        await context.bot.send_message(chat, owed)
+    except Exception:
+        log.exception("Weekly summary failed")
+
+
+async def _tick_chasers(self, context):
+    """Once a day after the briefing: a polite reminder, ready to send, for invoices 7+ days overdue."""
+    now = datetime.now(TZ)
+    h, m = (int(x) for x in (self.briefing if self.briefing and self.briefing != "off" else "07:00").split(":"))
+    if (now.hour, now.minute) < (h, m + 5 if m < 55 else m) or self.state.kv("chased") == now.date().isoformat():
+        return
+    self.state.kv("chased", now.date().isoformat())
+    chat = self.owner_chat()
+    if not chat or self.chase_after == "off":
+        return
+    try:
+        late = await self.crm.overdue_invoices(int(self.chase_after))
+        business = await self.crm.business_name() if late else ""
+        for inv in late:
+            last = self.state.kv(f"chase:{inv['id']}")
+            if last and date.fromisoformat(last) > now.date() - timedelta(days=7):
+                continue
+            c = await self.crm.client(inv["client_id"])
+            if not c:
+                continue
+            balance = round_js(float(inv["total"]) - float(inv.get("received") or 0))
+            due = date.fromisoformat(inv["due_date"])
+            draft = (f"Hi {first_name(c)}, I hope you're well. Just a gentle reminder that invoice {inv['number']} "
+                     f"for {money(balance)} was due on {due:%-d %B}. If you've already paid, thank you, and please "
+                     f"ignore this. Many thanks, {business}")
+            days = (now.date() - due).days
+            head = f"⏳ {inv['number']} for {c['name']}: {money(balance)}, {days} days overdue. A reminder to send:"
+            buttons = []
+            wa = whatsapp_button(c.get("phone"), draft)
+            if wa:
+                buttons.append([wa])
+            await context.bot.send_message(chat, head)
+            extra = "" if wa else (f"\n\n(No mobile on file. Email: {c['email']})" if c.get("email") else
+                                   "\n\n(No phone or email on file.)")
+            await context.bot.send_message(chat, draft + extra,
+                                           reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
+            self.state.kv(f"chase:{inv['id']}", now.date().isoformat())
+    except Exception:
+        log.exception("Chasers failed")
+
+
+async def _cmd_update(self, update, context):
+    """Pull the latest bot from GitHub (tested first), then restart."""
+    if not self.ok(update):
+        return
+    script = Path(__file__).resolve().parent / "update.sh"
+    if not script.exists():
+        await update.message.reply_text("Updates from GitHub aren't set up on this server yet.")
+        return
+    await update.message.reply_text("Checking GitHub for a new version…")
+    proc = await asyncio.create_subprocess_exec(
+        "bash", str(script), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        env={**os.environ, "NO_RESTART": "1"})
+    out, _ = await proc.communicate()
+    text = out.decode(errors="replace").strip()
+    first = text.splitlines()[0] if text else ""
+    if first.startswith("UP_TO_DATE"):
+        await update.message.reply_text(f"Already on the latest version ({first.split()[1]}).")
+    elif first.startswith("UPDATED"):
+        _, old, new = first.split()[:3]
+        title = text.splitlines()[1] if len(text.splitlines()) > 1 else ""
+        self.state.kv("restart_note", f"✅ Updated {old} → {new}: {title}")
+        await update.message.reply_text(f"New version {new} passed its checks. Restarting, back in a few seconds…")
+        subprocess.Popen(["systemctl", "restart", env("SERVICE_NAME", "sitelog")], start_new_session=True)
+    elif first.startswith("TESTS_FAILED"):
+        await update.message.reply_text("The new version failed its checks, so I've stayed on this one.\n\n"
+                                        + "\n".join(text.splitlines()[1:])[-1500:])
+    else:
+        await update.message.reply_text("The update didn't work:\n" + text[-1500:])
+
+
+async def _post_init(self, app):
+    note = self.state.kv("restart_note")
+    chat = self.owner_chat()
+    if note and chat:
+        self.state.kv("restart_note", "")
+        try:
+            await app.bot.send_message(chat, note)
+        except Exception:
+            log.warning("Couldn't send the restart note", exc_info=True)
+
+
+Secretary.tick_weekly = _tick_weekly
+Secretary.tick_chasers = _tick_chasers
+Secretary.cmd_update = _cmd_update
+Secretary.post_init = _post_init
 Secretary.tick_end_of_day = _tick_end_of_day
 Secretary.tick_health = _tick_health
 
@@ -1837,7 +2311,7 @@ def main():
     s = Secretary()
     if not s.allowed:
         log.warning("ALLOWED_USER_IDS is empty: I'll only answer /whoami until you set it.")
-    app = Application.builder().token(env("TELEGRAM_BOT_TOKEN", required=True)).build()
+    app = Application.builder().token(env("TELEGRAM_BOT_TOKEN", required=True)).post_init(s.post_init).build()
     app.add_handler(CommandHandler(["start", "help"], s.cmd_start))
     app.add_handler(CommandHandler("whoami", s.cmd_whoami))
     app.add_handler(CommandHandler("today", s.cmd_today))
@@ -1847,6 +2321,7 @@ def main():
     app.add_handler(CommandHandler("owed", s.cmd_owed))
     app.add_handler(CommandHandler("reminders", s.cmd_reminders))
     app.add_handler(CommandHandler("invoice", s.cmd_invoice))
+    app.add_handler(CommandHandler("update", s.cmd_update))
     app.add_handler(CallbackQueryHandler(s.on_button))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, s.on_photo))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, s.on_voice))
@@ -1858,6 +2333,8 @@ def main():
     app.job_queue.run_repeating(s.tick_briefing, interval=60, first=10)
     app.job_queue.run_repeating(s.tick_end_of_day, interval=60, first=15)
     app.job_queue.run_repeating(s.tick_health, interval=300, first=30)
+    app.job_queue.run_repeating(s.tick_weekly, interval=60, first=25)
+    app.job_queue.run_repeating(s.tick_chasers, interval=60, first=35)
     log.info("JWGS Secretary running.")
     app.run_polling()
 
