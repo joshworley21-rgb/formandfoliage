@@ -2,9 +2,12 @@ package uk.co.jwgardenservices.crm.ui.common
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,7 +41,7 @@ fun <T> OptionPicker(
             shape = RoundedCornerShape(JwTokens.controlRadius),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
+                .heightIn(min = 52.dp),
         ) {
             Text(
                 text = label(selected),
@@ -49,8 +52,13 @@ fun <T> OptionPicker(
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { option ->
+                val active = option == selected
                 DropdownMenuItem(
                     text = { Text(label(option)) },
+                    modifier = Modifier.semantics { this.selected = active },
+                    trailingIcon = {
+                        if (active) Icon(Icons.Outlined.Check, contentDescription = null)
+                    },
                     onClick = {
                         open = false
                         onSelect(option)

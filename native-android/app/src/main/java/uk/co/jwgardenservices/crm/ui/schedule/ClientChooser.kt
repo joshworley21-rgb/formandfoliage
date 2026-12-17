@@ -6,12 +6,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -23,7 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +71,7 @@ internal fun ClientChooser(
     onNewClient: (NewClientFields?) -> Unit,
     canAddNew: Boolean,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val selected = clients.firstOrNull { it.id == selectedId }
 
     when {
@@ -136,9 +139,16 @@ internal fun ClientChooser(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                label = { Text("Who's it for?") },
+                label = { Text("Find a client") },
                 placeholder = { Text("Start typing a name") },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear client search")
+                        }
+                    }
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 modifier = Modifier.fillMaxWidth(),
@@ -152,16 +162,30 @@ internal fun ClientChooser(
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
+            if (query.isNotBlank() && suggestions.isEmpty()) {
+                Text(
+                    "No matching clients",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
             suggestions.forEachIndexed { index, suggestion ->
                 if (index > 0) HorizontalDivider()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelect(suggestion.client.id) }
+                        .heightIn(min = 48.dp)
                         .padding(vertical = 10.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(suggestion.client.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(suggestion.client.name, style = MaterialTheme.typography.bodyLarge)
+                        suggestion.client.address?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     // With nothing typed the heading already says "not on the rota yet".
                     if (query.isNotBlank()) Text(
                         if (suggestion.onRota) "On the rota" else "Not booked",

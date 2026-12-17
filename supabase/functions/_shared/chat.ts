@@ -7,6 +7,7 @@
 // tap; nothing here sends or changes anything by itself.
 
 import { askedForPosts } from "./post-request.ts";
+import { withoutEnquiryCopies } from "./enquiry-mail.ts";
 import {
   clean,
   draftEnquiryReply,
@@ -931,7 +932,7 @@ export async function runTool(
       let query = adminClient()
         .from("mail_messages")
         .select(
-          "id, received_at, from_name, from_email, subject, summary, category, urgency, needs_reply, folder, replied_at",
+          "id, received_at, from_name, from_email, subject, summary, category, urgency, needs_reply, folder, replied_at, enquiry_id",
         )
         .eq("user_id", ctx.userId)
         .order("received_at", { ascending: false })
@@ -942,8 +943,20 @@ export async function runTool(
       if (filter === "unsorted") {
         query = query.eq("folder", "inbox").not("category", "is", null).neq("category", "other");
       }
-      const { data, error } = await query;
+      const { data: listed, error } = await query;
       if (error) throw error;
+      // Website enquiries are listed as enquiries, not again as the form's email.
+      const { data: recentEnquiries } = (listed ?? []).length
+        ? await supabase
+            .from("enquiries")
+            .select("id, name, email, created_at")
+            .order("created_at", { ascending: false })
+            .limit(50)
+        : { data: [] };
+      const data = withoutEnquiryCopies(
+        (listed ?? []) as Parameters<typeof withoutEnquiryCopies>[0],
+        recentEnquiries ?? [],
+      ).keep as NonNullable<typeof listed>;
       for (const row of (data ?? []).slice(0, 8)) {
         addAction({
           type: "email",
