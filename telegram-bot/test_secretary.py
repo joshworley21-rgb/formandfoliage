@@ -508,6 +508,16 @@ async def main():
     await press(bk[1], Msg("🌱")); assert DB["garden_notes"][-1]["done"] is True; show("note done")
     assert "Rose Patel" in sug_text, "quiet regular not suggested"
 
+    # ---- disk ----
+    J.shutil.disk_usage = lambda path: (100 * 1024**3, 88 * 1024**3, 12 * 1024**3)
+    s.state.kv("disk_checked", ""); await s.tick_disk(ctx); show("disk warning at 88%")
+    s.state.kv("disk_checked", ""); await s.tick_disk(ctx); assert not out  # same level: no repeat
+    J.shutil.disk_usage = lambda path: (100 * 1024**3, 96 * 1024**3, 4 * 1024**3)
+    s.state.kv("disk_checked", ""); await s.tick_disk(ctx); assert "Nearly full" in out[-1][0]; out.clear()
+    J.shutil.disk_usage = lambda path: (100 * 1024**3, 50 * 1024**3, 50 * 1024**3)
+    s.state.kv("disk_checked", ""); await s.tick_disk(ctx); assert not out
+    await s.cmd_disk(upd(Msg("/disk")), ctx); show("/disk")
+
     print("\nALL CHECKS PASSED")
 
 asyncio.run(main())

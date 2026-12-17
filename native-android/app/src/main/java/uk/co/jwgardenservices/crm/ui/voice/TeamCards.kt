@@ -101,7 +101,7 @@ internal fun ActionCard(
             return
         }
         "social_posts" -> {
-            action.posts.forEach { post -> SocialCard(post = post, onOpenSocial = { onOpen("social") }) }
+            SocialPostsGroup(action = action, onDone = onDone, onOpenSocial = { onOpen("social") })
             return
         }
         "sort_emails" -> {
@@ -260,8 +260,65 @@ internal fun ActionCard(
     }
 }
 
+/**
+ * A batch of post ideas, folded to one line until asked for: how many, for
+ * where, and their titles, with View posts and Sign off. Sign off marks the
+ * card used, so the team knows they've been dealt with.
+ */
 @Composable
-private fun SocialCard(post: SocialPost, onOpenSocial: () -> Unit) {
+private fun SocialPostsGroup(action: ChatAction, onDone: () -> Unit, onOpenSocial: () -> Unit) {
+    if (action.posts.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    val platform = platformName(action.platform)
+    val count = action.posts.size
+    Surface(
+        shape = RoundedCornerShape(JwTokens.cardRadius),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "$count $platform post${if (count == 1) "" else "s"} ready",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                action.posts.joinToString(" · ") { it.title },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (action.done) {
+                    Text("✓ Signed off", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    TextButton(onClick = { open = !open }) { Text(if (open) "Hide" else "View posts") }
+                } else {
+                    Button(onClick = { open = !open }) { Text(if (open) "Hide posts" else "View posts") }
+                    TextButton(onClick = onDone) { Text("Sign off") }
+                }
+            }
+        }
+    }
+    if (open) {
+        action.posts.forEachIndexed { index, post ->
+            SocialCard(post = post, label = "$platform post ${index + 1} of $count", onOpenSocial = onOpenSocial)
+        }
+    }
+}
+
+private fun platformName(platform: String?): String =
+    when (platform?.lowercase()) {
+        null, "" -> "social"
+        "instagram" -> "Instagram"
+        "facebook" -> "Facebook"
+        "google", "google_business" -> "Google Business"
+        "tiktok" -> "TikTok"
+        "nextdoor" -> "Nextdoor"
+        else -> (platform ?: "social").replaceFirstChar { it.uppercase() }
+    }
+
+@Composable
+private fun SocialCard(post: SocialPost, label: String? = null, onOpenSocial: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -274,13 +331,26 @@ private fun SocialCard(post: SocialPost, onOpenSocial: () -> Unit) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(post.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(post.caption, style = MaterialTheme.typography.bodyMedium)
-            if (post.hashtags.isNotEmpty()) {
-                Text(post.hashtags.joinToString(" "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            if (label != null) {
+                Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            Text(post.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             if (post.photoIdea.isNotBlank()) {
                 Text("📷 ${post.photoIdea}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(post.caption, style = MaterialTheme.typography.bodyMedium)
+            if (post.hashtags.isNotEmpty()) {
+                var tagsOpen by remember { mutableStateOf(false) }
+                TextButton(
+                    onClick = { tagsOpen = !tagsOpen },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                ) {
+                    Text(
+                        if (tagsOpen) post.hashtags.joinToString(" ") else "${post.hashtags.size} hashtags (tap to show)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             Spacer(Modifier.height(2.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -31,6 +31,7 @@ On its own it also:
 - drafts a polite reminder for invoices a week overdue, with a button that opens
   the client's WhatsApp chat with it filled in (weekly until paid)
 - warns if it can no longer sign in to the CRM
+- warns once a day if the server's disk is over 85% full (`DISK_WARN_PERCENT`), with commands to free space; `/disk` shows it any time
 
 ### Assistant features
 
@@ -49,7 +50,7 @@ Loose phrasings (`Hazel 3 hours`, `put Hazel down for 2`, `£120 from Tom`,
 `bill Hazel`) only act when they clearly name a client; anything else goes to
 the team.
 
-Commands: `/today` `/tomorrow` `/week` `/unbilled` `/owed` `/invoice` `/reminders` `/memory` `/goals` `/done` `/update` `/whoami`.
+Commands: `/today` `/tomorrow` `/week` `/unbilled` `/owed` `/invoice` `/reminders` `/memory` `/goals` `/done` `/disk` `/update` `/whoami`.
 
 Only Telegram accounts in `ALLOWED_USER_IDS` are answered, and only in a
 private chat.

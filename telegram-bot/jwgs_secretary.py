@@ -62,6 +62,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -1178,6 +1179,7 @@ HELP = (
     "/memory  what I'm remembering\n"
     "/goals  your goals and progress\n"
     "/done  what I did today (with Undo)\n"
+    "/disk  how full the server is\n"
     "/update  get the latest version from GitHub\n\n"
     "Start with a name to talk to one teammate: Ivy, Rowan, Sage, Basil or Fern.\n"
     "Anything else goes to your Secretary team, the same as the app's Team room."
@@ -2320,6 +2322,56 @@ async def _tick_end_of_day(self, context):
         log.exception("End-of-day check failed")
 
 
+def disk_report(path="/"):
+    """(percent used, GB free) for the disk the bot lives on."""
+    total, used, free = shutil.disk_usage(path)
+    return round(100 * used / total), round(free / 1024 ** 3, 1)
+
+
+async def _tick_disk(self, context):
+    """Daily: warn when the server's disk is getting full (at most once a day, and again if it gets worse)."""
+    chat = self.owner_chat()
+    if not chat:
+        return
+    today = datetime.now(TZ).date().isoformat()
+    if self.state.kv("disk_checked") == today:
+        return
+    self.state.kv("disk_checked", today)
+    try:
+        pct, free = disk_report(env("DISK_PATH", "/"))
+    except Exception:
+        log.warning("Disk check failed", exc_info=True)
+        return
+    limit = int(env("DISK_WARN_PERCENT", "85"))
+    last = int(self.state.kv("disk_warned_pct") or 0)
+    if pct < limit:
+        self.state.kv("disk_warned_pct", "0")
+        return
+    # Daily when it's critical, otherwise only when it has grown since the last warning.
+    if pct < 95 and pct <= last:
+        return
+    self.state.kv("disk_warned_pct", str(pct))
+    await context.bot.send_message(
+        chat,
+        f"💽 The server's disk is {pct}% full ({free} GB left).\n"
+        "To free space, run these on the VPS:\n"
+        "apt clean && journalctl --vacuum-size=100M\n"
+        "Then see what's biggest with:\n"
+        "du -xh / 2>/dev/null | sort -h | tail -15"
+        + ("\n\n⚠️ Nearly full: the bot and the server can stop working when it runs out." if pct >= 95 else ""))
+
+
+async def _cmd_disk(self, update, context):
+    if not self.ok(update):
+        return
+    pct, free = disk_report(env("DISK_PATH", "/"))
+    await update.message.reply_text(f"💽 Disk {pct}% full, {free} GB free.")
+
+
+Secretary.tick_disk = _tick_disk
+Secretary.cmd_disk = _cmd_disk
+
+
 async def _tick_health(self, context):
     """Tell the owner when the CRM can't be reached, once, and again when it's back."""
     chat = self.owner_chat()
@@ -2973,6 +3025,7 @@ def main():
     app.add_handler(CommandHandler("memory", s.cmd_memory))
     app.add_handler(CommandHandler("done", s.cmd_done))
     app.add_handler(CommandHandler("goals", s.cmd_goals))
+    app.add_handler(CommandHandler("disk", s.cmd_disk))
     app.add_handler(CallbackQueryHandler(s.on_button))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, s.on_photo))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, s.on_voice))
@@ -2984,6 +3037,7 @@ def main():
     app.job_queue.run_repeating(s.tick_briefing, interval=60, first=10)
     app.job_queue.run_repeating(s.tick_end_of_day, interval=60, first=15)
     app.job_queue.run_repeating(s.tick_health, interval=300, first=30)
+    app.job_queue.run_repeating(s.tick_disk, interval=3600, first=60)
     app.job_queue.run_repeating(s.tick_weekly, interval=60, first=25)
     app.job_queue.run_repeating(s.tick_chasers, interval=60, first=35)
     log.info("JWGS Secretary running.")
