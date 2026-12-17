@@ -27,7 +27,7 @@ import androidx.compose.material.icons.outlined.Umbrella
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.WbCloudy
 import androidx.compose.material.icons.outlined.WbSunny
-import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +40,7 @@ import uk.co.jwgardenservices.crm.domain.annualRunningCosts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,7 +95,6 @@ import uk.co.jwgardenservices.crm.ui.common.CompactScreenHeader
 import uk.co.jwgardenservices.crm.ui.common.JwCard
 import uk.co.jwgardenservices.crm.ui.common.PillButton
 import uk.co.jwgardenservices.crm.ui.common.PillStyle
-import uk.co.jwgardenservices.crm.ui.common.RecessedCard
 import uk.co.jwgardenservices.crm.ui.common.SectionLabel
 import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
 
@@ -130,8 +130,8 @@ fun DashboardScreen(
     val taxOnFullInvoice by TaxReservePrefs.fullInvoice.collectAsStateWithLifecycle()
     val paymentsOnAccount by TaxReservePrefs.paymentsOnAccount.collectAsStateWithLifecycle()
     val labourRate = state.settings?.labourRate ?: 0.0
-    var tab by remember { mutableStateOf(HomeTab.Week) }
-    var projected by remember { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(HomeTab.Week) }
+    var projected by rememberSaveable { mutableStateOf(false) }
     var statDrag by remember { mutableStateOf(0f) }
     val forecast by uk.co.jwgardenservices.crm.data.weather.RainForecast.days.collectAsStateWithLifecycle()
     val weatherContext = androidx.compose.ui.platform.LocalContext.current
@@ -231,8 +231,8 @@ fun DashboardScreen(
             subtitleTrailing = { TodayWeather(forecast[today]) },
             actions = {
                 HeaderIconAction(
-                    icon = Icons.Outlined.NotificationsNone,
-                    contentDescription = "Reminders",
+                    icon = Icons.AutoMirrored.Outlined.ReceiptLong,
+                    contentDescription = "Open invoices",
                     onClick = onOpenInvoices,
                 )
 
@@ -311,47 +311,51 @@ fun DashboardScreen(
         // Week and month so far. "Logged" or "Logged + booked" by tap (and
         // TalkBack); the old swipe still works too.
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SegmentedPillTabs(
-                options = listOf(false, true),
-                selected = projected,
-                onSelect = { projected = it },
-                label = { if (it) "Logged + booked" else "Logged" },
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { statDrag = 0f },
-                            onDragEnd = {
-                                if (abs(statDrag) > 36f) projected = !projected
-                                statDrag = 0f
-                            },
-                            onHorizontalDrag = { _, amount -> statDrag += amount },
-                        )
-                    },
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(JwTokens.cardRadius),
+                color = JwTheme.colors.forest,
+                contentColor = JwTheme.colors.onForestMuted,
             ) {
-                HomeStat(
-                    label = "This week",
-                    value = moneyCompact(weekIncome),
-                    projectedValue = moneyCompact(weekProjected),
-                    projected = projected,
-                    detail = "${weekVisits.size} ${if (weekVisits.size == 1) "visit" else "visits"} · so far",
-                    hint = if (projected) "Done + booked, as on the Rota" else "Work logged so far",
-                    modifier = Modifier.weight(1f),
-                )
-                HomeStat(
-                    label = "This month",
-                    value = moneyCompact(monthIncome),
-                    projectedValue = moneyCompact(monthProjected),
-                    projected = projected,
-                    detail = "${monthVisits.size} ${if (monthVisits.size == 1) "visit" else "visits"} · so far",
-                    hint = if (projected) "Done + booked this month" else "Work logged so far",
-                    modifier = Modifier.weight(1f),
-                )
-            }
+                Column(modifier = Modifier.padding(16.dp)) {
+                    SectionLabel("Work value", onForest = true)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { statDrag = 0f },
+                                    onDragEnd = {
+                                        if (abs(statDrag) > 36f) projected = !projected
+                                        statDrag = 0f
+                                    },
+                                    onHorizontalDrag = { _, amount -> statDrag += amount },
+                                )
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        WorkValueFigure(
+                            label = "This week",
+                            amount = if (projected) weekProjected else weekIncome,
+                            detail = if (projected) "done + booked" else visitCount(weekVisits.size),
+                            modifier = Modifier.weight(1f),
+                        )
+                        WorkValueFigure(
+                            label = "This month",
+                            amount = if (projected) monthProjected else monthIncome,
+                            detail = if (projected) "done + booked" else visitCount(monthVisits.size),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    SegmentedPillTabs(
+                        options = listOf(false, true),
+                        selected = projected,
+                        onSelect = { projected = it },
+                        label = { if (it) "Logged + booked" else "Logged" },
+                    )
+                }
             }
         }
 
@@ -434,76 +438,31 @@ fun DashboardScreen(
             }
         }
 
-        item {
-            Text(
-                text = "Business holds your running costs, profit and the coach.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
         }
         }
     }
 }
 
-/**
- * One of the two KPI cards recessed into the header. The hint and the page
- * dots each get their own line, so neither can run into the other however
- * narrow the phone.
- */
+private fun visitCount(n: Int) = if (n == 1) "1 logged visit" else "$n logged visits"
+
+/** One figure on the green Work value card: what, how much, and from how many visits. */
 @Composable
-private fun HomeStat(
-    label: String,
-    value: String,
-    projectedValue: String,
-    projected: Boolean,
-    detail: String,
-    hint: String,
-    modifier: Modifier = Modifier,
-) {
+private fun WorkValueFigure(label: String, amount: Double, detail: String, modifier: Modifier = Modifier) {
     val palette = JwTheme.colors
-    RecessedCard(modifier = modifier, padding = PaddingValues(12.dp)) {
-        SectionLabel(label, onForest = true)
-        Spacer(Modifier.height(4.dp))
+    Column(modifier = modifier) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = palette.onForestMuted)
         Text(
-            text = if (projected) projectedValue else value,
+            text = moneyCompact(amount),
             style = MaterialTheme.typography.headlineMedium,
             color = palette.brass,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = if (projected) "done + booked" else detail,
+            text = detail,
             style = MaterialTheme.typography.bodySmall,
-            color = palette.onForestMuted.copy(alpha = 0.8f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            color = palette.onForestMuted,
         )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = hint,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-            ),
-            color = palette.onForestMuted.copy(alpha = 0.7f),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Clip,
-        )
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(!projected, projected).forEach { on ->
-                Box(
-                    modifier = Modifier
-                        .size(width = if (on) 12.dp else 5.dp, height = 5.dp)
-                        .background(
-                            if (on) palette.brass else palette.onForestMuted.copy(alpha = 0.3f),
-                            CircleShape,
-                        ),
-                )
-            }
-        }
     }
 }
 

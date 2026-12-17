@@ -15,6 +15,7 @@
 // already mentioned in team_announced, so nothing is posted twice.
 
 import { adminClient, type SupabaseClient } from "./supabase.ts";
+import { withoutEnquiryCopies } from "./enquiry-mail.ts";
 import {
   completeJson,
   loadProfile,
@@ -261,7 +262,7 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
     ? await adminClient()
         .from("mail_messages")
         .select(
-          "id, from_name, from_email, subject, summary, preview, urgency, category, received_at",
+          "id, from_name, from_email, subject, summary, preview, urgency, category, received_at, enquiry_id",
         )
         .eq("user_id", userId)
         .eq("needs_reply", true)
@@ -280,7 +281,38 @@ async function ivy(ctx: Ctx, out: TeamRow[]): Promise<void> {
   ];
   const seen = await announced(userId, refs);
   const newEnquiries = (enquiries ?? []).filter((e) => !seen.has(`enq:${e.id}`));
-  const newMail = (mail ?? []).filter((m) => !seen.has(`mail:${m.id}`));
+  // The form's notification email for an enquiry is the same thing twice:
+  // show the enquiry, link the email to it, and never announce the copy.
+  const { data: recentEnquiries } = (mail ?? []).length
+    ? await supabase
+        .from("enquiries")
+        .select("id, name, email, created_at")
+        .gte("created_at", new Date(Date.parse(since) - 6 * 3_600_000).toISOString())
+        .order("created_at", { ascending: false })
+        .limit(50)
+    : { data: [] as { id: string; name: string; email: string | null; created_at: string }[] };
+  const { keep: realMail, copies } = withoutEnquiryCopies(
+    (mail ?? []) as Parameters<typeof withoutEnquiryCopies>[0],
+    recentEnquiries ?? [],
+  );
+  if (copies.length) {
+    await markAnnounced(
+      userId,
+      copies.map((c) => `mail:${c.mail.id}`),
+    );
+    await Promise.all(
+      copies
+        .filter((c) => !c.mail.enquiry_id)
+        .map((c) =>
+          adminClient()
+            .from("mail_messages")
+            .update({ enquiry_id: c.enquiry.id })
+            .eq("id", c.mail.id)
+            .eq("user_id", userId),
+        ),
+    );
+  }
+  const newMail = (realMail as NonNullable<typeof mail>).filter((m) => !seen.has(`mail:${m.id}`));
   const newCalls = calls.filter((c) => !seen.has(`call:${c.key}`));
   if (!newEnquiries.length && !newMail.length && !newCalls.length) return;
 

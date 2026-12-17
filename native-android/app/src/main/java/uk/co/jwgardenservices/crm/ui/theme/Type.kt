@@ -9,15 +9,15 @@ import androidx.compose.ui.unit.sp
 import uk.co.jwgardenservices.crm.R
 
 /**
- * One modern geometric sans, Plus Jakarta Sans, for everything: bold and
- * tightly spaced for screen titles and big figures, regular for text read at
- * arm's length, with tabular figures so columns of money and times line up.
+ * One soft, friendly modern sans, DM Sans, for everything: bold and tightly
+ * spaced for screen titles and big figures, regular for text read at arm's
+ * length, with tabular figures so columns of money and times line up.
  * IBM Plex Mono is kept for the odd code-like value.
  */
 internal val DisplayFamily = FontFamily(
-    Font(R.font.plus_jakarta_sans_600, FontWeight.SemiBold),
-    Font(R.font.plus_jakarta_sans_700, FontWeight.Bold),
-    Font(R.font.plus_jakarta_sans_800, FontWeight.ExtraBold),
+    Font(R.font.dm_sans_600, FontWeight.SemiBold),
+    Font(R.font.dm_sans_700, FontWeight.Bold),
+    Font(R.font.dm_sans_800, FontWeight.ExtraBold),
 )
 
 internal val MonoFamily = FontFamily(
@@ -25,11 +25,11 @@ internal val MonoFamily = FontFamily(
 )
 
 private val BodyFamily = FontFamily(
-    Font(R.font.plus_jakarta_sans_400, FontWeight.Normal),
-    Font(R.font.plus_jakarta_sans_500, FontWeight.Medium),
-    Font(R.font.plus_jakarta_sans_600, FontWeight.SemiBold),
-    Font(R.font.plus_jakarta_sans_700, FontWeight.Bold),
-    Font(R.font.plus_jakarta_sans_800, FontWeight.ExtraBold),
+    Font(R.font.dm_sans_400, FontWeight.Normal),
+    Font(R.font.dm_sans_500, FontWeight.Medium),
+    Font(R.font.dm_sans_600, FontWeight.SemiBold),
+    Font(R.font.dm_sans_700, FontWeight.Bold),
+    Font(R.font.dm_sans_800, FontWeight.ExtraBold),
 )
 
 val JwTypography = Typography(
