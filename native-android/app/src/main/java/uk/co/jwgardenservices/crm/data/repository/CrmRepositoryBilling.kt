@@ -6,6 +6,7 @@ package uk.co.jwgardenservices.crm.data.repository
 // functions on the same class: same behaviour, same call sites.
 
 
+import uk.co.jwgardenservices.crm.domain.WorkingWeek
 import androidx.room.withTransaction
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
@@ -895,6 +896,8 @@ suspend fun CrmRepository.saveSettings(draft: SettingsDraft) {
             bankDetails = draft.bankDetails.clean(),
             quoteValidityDays = draft.quoteValidityDays.coerceIn(1, 365),
             quoteTerms = draft.quoteTerms.clean(),
+            workingDays = WorkingWeek.encodeDays(WorkingWeek.parseDays(draft.workingDays)),
+            dayStart = WorkingWeek.cleanTime(draft.dayStart) ?: WorkingWeek.DEFAULT_START,
             emailSubjectTemplate = draft.emailSubjectTemplate.trim().ifBlank {
                 "Invoice {{invoice_number}} from {{business_name}}"
             },

@@ -1,5 +1,6 @@
 package uk.co.jwgardenservices.crm.data.repository
 
+import uk.co.jwgardenservices.crm.domain.WorkingWeek
 import androidx.room.withTransaction
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
@@ -422,6 +423,13 @@ class CrmRepository(
             fixedPrice = draft.fixedPrice,
             paymentReminders = draft.paymentReminders,
             greetingName = draft.greetingName.clean(),
+            // Null means the caller didn't touch it (voice, quick edits): keep it.
+            // Blank clears it, sent as "" because sync leaves nulls out.
+            preferredStart = if (draft.preferredStart == null) {
+                existing.preferredStart
+            } else {
+                WorkingWeek.cleanTime(draft.preferredStart) ?: ""
+            },
             updatedAt = null,
         )
         database.withTransaction {
@@ -1219,6 +1227,7 @@ class CrmRepository(
         fixedPrice = fixedPrice,
         paymentReminders = paymentReminders,
         greetingName = greetingName.clean(),
+        preferredStart = WorkingWeek.cleanTime(preferredStart),
     )
 
     internal fun idMatch(id: String) = buildJsonObject { put("id", id) }

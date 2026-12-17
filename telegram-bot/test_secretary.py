@@ -518,6 +518,30 @@ async def main():
     s.state.kv("disk_checked", ""); await s.tick_disk(ctx); assert not out
     await s.cmd_disk(upd(Msg("/disk")), ctx); show("/disk")
 
+    # ---- preferences move into the CRM once it has the columns ----
+    await s.refresh_prefs(); assert s._crm_prefs is None  # before the migration: bot memory
+    DB["settings"][0].update(working_days="1,2,3,4,5,6", day_start="09:00")
+    for c in DB["clients"]: c.setdefault("preferred_start", None)
+    await s.refresh_prefs()
+    st = DB["settings"][0]
+    print("    moved:", st["working_days"], st["day_start"], DB["clients"][0]["preferred_start"])
+    off_iso = str((now + timedelta(days=2)).weekday() + 1)
+    assert off_iso not in st["working_days"].split(",") and st["day_start"] == "08:00" and DB["clients"][0]["preferred_start"] == "13:00"
+    await s.refresh_prefs(); assert s.state.kv("prefs_moved") == "1"
+    # the app changes a client's time: the bot follows
+    DB["clients"][2]["preferred_start"] = "10:30"; await s.refresh_prefs()
+    assert s.prefs()["client_time"]["c3"] == (10, 30)
+    # remembering now writes to the CRM
+    wd = J.WEEKDAYS[(now + timedelta(days=1)).weekday()]
+    await s.on_text(upd(Msg(f"remember I don't work {wd}s")), ctx)
+    assert str((now + timedelta(days=1)).weekday() + 1) not in DB["settings"][0]["working_days"].split(","); show("remember into the CRM")
+    await s.on_text(upd(Msg(f"forget I don't work {wd}s")), ctx)
+    assert str((now + timedelta(days=1)).weekday() + 1) in DB["settings"][0]["working_days"].split(","); show("forget restores the CRM")
+    await s.on_text(upd(Msg("remember Tom Fisher likes mornings")), ctx)
+    assert DB["clients"][1]["preferred_start"] == "09:00"; out.clear()
+    await s.on_text(upd(Msg("forget Tom Fisher likes mornings")), ctx)
+    assert DB["clients"][1]["preferred_start"] == ""; out.clear()
+
     print("\nALL CHECKS PASSED")
 
 asyncio.run(main())

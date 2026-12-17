@@ -358,7 +358,7 @@ class Crm:
     async def clients(self, fresh=False):
         if fresh or time.time() - self._clients_at > 300:
             self._clients = await self.sb.select("clients", {
-                "select": "id,name,greeting_name,address,phone,email,billing_mode,hourly_rate,fixed_price,active,created_at",
+                "select": "*",
                 "order": "name",
             })
             self._clients_at = time.time()
@@ -1217,6 +1217,7 @@ class Secretary:
         self.chase_after = env("CHASE_AFTER_DAYS", "7")
         self.weather = Weather(self.sb.http, self.state, env("HOME_POSTCODE"))
         self.crm_failures = 0
+        self._crm_prefs = None
 
     # ---- plumbing ----
 
@@ -2625,6 +2626,80 @@ def _month_bounds(year, month):
     return first, (first + timedelta(days=32)).replace(day=1)
 
 
+def _hm(text):
+    m = re.match(r"^\s*(\d{1,2})[:.](\d{2})\s*$", str(text or ""))
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+async def _refresh_prefs(self):
+    """Load the working week and client times from the CRM, which the app and team share.
+    Before the CRM has the columns, preferences stay in the bot's own memory."""
+    try:
+        rows = await self.sb.select("settings", {"select": "*", "user_id": f"eq.{self.sb.user_id}"})
+        clients = await self.crm.clients(fresh=True)
+    except Exception:
+        log.warning("Couldn't load preferences from the CRM", exc_info=True)
+        return
+    settings = rows[0] if rows else {}
+    if "working_days" not in settings:
+        self._crm_prefs = None
+        return
+    working = {int(d) for d in str(settings.get("working_days") or "").split(",") if d.strip().isdigit()} or {1, 2, 3, 4, 5, 6}
+    self._crm_prefs = {
+        "days_off": {i for i in range(7) if (i + 1) not in working},
+        "start": _hm(settings.get("day_start")) or (9, 0),
+        "client_time": {c["id"]: _hm(c.get("preferred_start")) for c in clients if _hm(c.get("preferred_start"))},
+    }
+    await self.move_local_prefs()
+
+
+async def _move_local_prefs(self):
+    """Once: preferences remembered before the CRM had them move into the CRM."""
+    if self.state.kv("prefs_moved") or self._crm_prefs is None:
+        return
+    local = self.local_prefs()
+    try:
+        if local["days_off"] or local["start"] != (9, 0):
+            off = self._crm_prefs["days_off"] | local["days_off"]
+            start = local["start"] if local["start"] != (9, 0) else self._crm_prefs["start"]
+            await self.save_week(off, start)
+        for cid, hm in local["client_time"].items():
+            await self.save_client_time(cid, hm)
+    except Exception:
+        log.warning("Couldn't move preferences into the CRM", exc_info=True)
+        return
+    self.state.kv("prefs_moved", "1")
+    await self.refresh_prefs()
+
+
+async def _save_week(self, days_off, start):
+    working = ",".join(str(i + 1) for i in range(7) if i not in days_off) or "1,2,3,4,5,6"
+    await self.sb.rest("PATCH", "settings", params={"user_id": f"eq.{self.sb.user_id}"},
+                       body={"working_days": working, "day_start": f"{start[0]:02d}:{start[1]:02d}"},
+                       prefer="return=minimal")
+    if self._crm_prefs is not None:
+        self._crm_prefs["days_off"] = set(days_off)
+        self._crm_prefs["start"] = tuple(start)
+
+
+async def _save_client_time(self, client_id, hm):
+    await self.sb.rest("PATCH", "clients", params={"id": f"eq.{client_id}"},
+                       body={"preferred_start": f"{hm[0]:02d}:{hm[1]:02d}" if hm else ""}, prefer="return=minimal")
+    if self._crm_prefs is not None:
+        if hm:
+            self._crm_prefs["client_time"][client_id] = tuple(hm)
+        else:
+            self._crm_prefs["client_time"].pop(client_id, None)
+
+
+def _prefs_crm_or_local(self):
+    """The CRM's working week and client times when it has them; the bot's memory until then."""
+    crm = getattr(self, "_crm_prefs", None)
+    return crm if crm is not None else self.local_prefs()
+
+
 def _prefs_sync(self):
     """Working days, start time and client times, from what the owner asked me to remember."""
     out = {"days_off": set(), "start": (9, 0), "client_time": {}}
@@ -2699,7 +2774,23 @@ async def _remember(self, msg, fact):
             data = {"client": found[0]["id"], "name": found[0]["name"], "h": pref["h"], "m": pref["m"]}
     elif pref["kind"] in ("days_off", "start"):
         data = {k: v for k, v in pref.items() if k != "kind"}
-    note_id = await self.team_note(f"Josh: {fact[0].upper()}{fact[1:]}")
+    in_crm = ""
+    if self._crm_prefs is not None and pref["kind"] in ("days_off", "start", "client_time"):
+        # Settings and clients in the CRM: the app and the team see the same thing.
+        current = self._crm_prefs
+        if pref["kind"] == "days_off":
+            data["before"] = sorted(current["days_off"])
+            await self.save_week(current["days_off"] | set(data["days"]), current["start"])
+        elif pref["kind"] == "start":
+            data["before"] = list(current["start"])
+            await self.save_week(current["days_off"], (data["h"], data["m"]))
+        else:
+            before = current["client_time"].get(data["client"])
+            data["before"] = list(before) if before else None
+            await self.save_client_time(data["client"], (data["h"], data["m"]))
+        data["crm"] = True
+        in_crm = " It's in the app's settings too."
+    note_id = None if data.get("crm") else await self.team_note(f"Josh: {fact[0].upper()}{fact[1:]}")
     with self.state.db() as c:
         c.execute("INSERT INTO memory(text, kind, data, note_id, created) VALUES(?,?,?,?,?)",
                   (fact, pref["kind"], json.dumps(data), note_id, datetime.now(TZ).date().isoformat()))
@@ -2709,7 +2800,7 @@ async def _remember(self, msg, fact):
         "client_time": f"I'll book {data.get('name', 'them')} at {data.get('h', 0):02d}:{data.get('m', 0):02d} unless you say otherwise.",
     }.get(pref["kind"], "The team will know it too.")
     self.did(f"Remembered: {fact}")
-    await msg.reply_text(f"🧠 Got it. {extra}")
+    await msg.reply_text(f"🧠 Got it. {extra}{in_crm}")
     return True
 
 
@@ -2736,6 +2827,18 @@ async def _forget_one(self, mem_id):
         if not r:
             return None
         c.execute("DELETE FROM memory WHERE id=?", (mem_id,))
+    d = json.loads(r["data"] or "{}")
+    if d.get("crm") and self._crm_prefs is not None:
+        try:
+            cur = self._crm_prefs
+            if r["kind"] == "days_off":
+                await self.save_week(cur["days_off"] - (set(d.get("days", [])) - set(d.get("before", []))), cur["start"])
+            elif r["kind"] == "start":
+                await self.save_week(cur["days_off"], tuple(d.get("before") or (9, 0)))
+            elif r["kind"] == "client_time":
+                await self.save_client_time(d["client"], tuple(d["before"]) if d.get("before") else None)
+        except Exception:
+            log.warning("Couldn't undo a preference in the CRM", exc_info=True)
     await self.drop_team_note(r["note_id"])
     self.did(f"Forgot: {r['text']}")
     return r["text"]
@@ -2995,7 +3098,9 @@ async def _set_persona(self, msg, name):
 
 
 for _name, _fn in {
-    "prefs": _prefs_sync, "pref_warnings": _pref_warnings, "team_note": _team_note,
+    "prefs": _prefs_crm_or_local, "local_prefs": _prefs_sync, "refresh_prefs": _refresh_prefs,
+    "move_local_prefs": _move_local_prefs, "save_week": _save_week, "save_client_time": _save_client_time,
+    "pref_warnings": _pref_warnings, "team_note": _team_note,
     "drop_team_note": _drop_team_note, "did": _did, "persona": _persona, "remember": _remember,
     "forget": _forget, "forget_one": _forget_one, "cmd_memory": _cmd_memory, "free_slots": _free_slots,
     "offer_slots": _offer_slots, "suggestions": _suggestions, "quiet_regulars": _quiet_regulars,
@@ -3038,6 +3143,7 @@ def main():
     app.job_queue.run_repeating(s.tick_end_of_day, interval=60, first=15)
     app.job_queue.run_repeating(s.tick_health, interval=300, first=30)
     app.job_queue.run_repeating(s.tick_disk, interval=3600, first=60)
+    app.job_queue.run_repeating(lambda ctx: s.refresh_prefs(), interval=300, first=3)
     app.job_queue.run_repeating(s.tick_weekly, interval=60, first=25)
     app.job_queue.run_repeating(s.tick_chasers, interval=60, first=35)
     log.info("JWGS Secretary running.")

@@ -88,6 +88,7 @@ fun DueAgainCard(state: CrmUiState, viewModel: CrmViewModel) {
 
     booking?.let { client ->
         JobEditorDialog(
+            settings = state.settings,
             existing = null,
             defaultDate = today.plusDays(1),
             clients = state.clients,
