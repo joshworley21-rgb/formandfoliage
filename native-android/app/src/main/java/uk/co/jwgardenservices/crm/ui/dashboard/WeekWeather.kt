@@ -148,7 +148,7 @@ internal fun WeekWeatherCard(forecast: Map<LocalDate, DayRain>, today: LocalDate
             }
         }
         Text(
-            "Wind in mph, gusts after the dash. The spraying guide is rough: always follow the product label.",
+            "Met Office forecast for your postcode. Rain and wind are for 8am to 5pm; wind in mph, gusts after the dash. The spraying guide is rough: always follow the product label.",
             style = MaterialTheme.typography.bodySmall,
             color = muted,
             modifier = Modifier.padding(top = 8.dp),
