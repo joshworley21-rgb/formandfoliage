@@ -16,7 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Thunderstorm
-import androidx.compose.material.icons.outlined.Umbrella
+import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.WbCloudy
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Icon
@@ -49,7 +49,7 @@ private fun skyIcon(sky: Sky?): Pair<ImageVector, String> = when (sky) {
     Sky.Clear -> Icons.Outlined.WbSunny to "Sunny"
     Sky.PartCloud -> Icons.Outlined.WbCloudy to "Partly cloudy"
     Sky.Fog -> Icons.Outlined.Cloud to "Foggy"
-    Sky.Rain -> Icons.Outlined.Umbrella to "Rain"
+    Sky.Rain -> Icons.Outlined.WaterDrop to "Rain"
     Sky.Snow -> Icons.Outlined.AcUnit to "Snow"
     Sky.Storm -> Icons.Outlined.Thunderstorm to "Thunderstorms"
     Sky.Cloud, null -> Icons.Outlined.Cloud to "Cloudy"

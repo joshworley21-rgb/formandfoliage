@@ -38,6 +38,9 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.AssistChip
@@ -147,6 +150,7 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
             onCall = {},
             onNotes = { notesOpen = true },
             onActivity = { activityOpen = true },
+            onOpenHelper = { helperId = it.id },
             strip = { HelperStrip(onOpen = { helperId = it.id }) },
         )
         calling -> {
@@ -277,6 +281,11 @@ private fun HelperStrip(onOpen: (Helper) -> Unit) {
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = JwTokens.screenPadding, vertical = 8.dp),
     ) {
+        Text(
+            "Chat with:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Helper.team.filter { it != Helper.Room }.forEach { helper ->
             val unread = threads.firstOrNull { it.helper == helper.id }?.unread ?: 0
             Surface(
@@ -287,18 +296,26 @@ private fun HelperStrip(onOpen: (Helper) -> Unit) {
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "${helper.title}, ${helper.role}" +
+                                if (unread > 0) ", $unread new" else ""
+                        },
                 ) {
-                    Avatar(helper, size = 24)
-                    Spacer(Modifier.width(6.dp))
                     Text(
-                        "${helper.title} · ${helper.role}",
+                        helper.title,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
                     )
                     if (unread > 0) {
                         Spacer(Modifier.width(6.dp))
-                        Badge { Text(if (unread > 9) "9+" else unread.toString()) }
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error),
+                        )
                     }
                 }
             }
@@ -315,6 +332,7 @@ private fun ThreadScreen(
     onCall: () -> Unit,
     onNotes: (() -> Unit)? = null,
     onActivity: (() -> Unit)? = null,
+    onOpenHelper: ((Helper) -> Unit)? = null,
     strip: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -376,7 +394,11 @@ private fun ThreadScreen(
             Avatar(helper, size = 36)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(helper.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (helper == Helper.Room) "Team" else helper.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Text(
                     helper.about,
                     style = MaterialTheme.typography.labelSmall,
@@ -393,12 +415,30 @@ private fun ThreadScreen(
                 Helper.Sage -> IconButton(onClick = onCall) { Icon(Icons.Outlined.Call, contentDescription = "Call Sage") }
                 Helper.Room, Helper.Assistant -> Unit
             }
-            onActivity?.let {
-                IconButton(onClick = it) {
-                    Icon(Icons.Outlined.History, contentDescription = "What the Telegram assistant did")
+            if (onNotes != null || onActivity != null) {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "More")
+                    }
+                    androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        onNotes?.let { open ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Team notes") },
+                                leadingIcon = { Icon(Icons.Outlined.EditNote, contentDescription = null) },
+                                onClick = { menu = false; open() },
+                            )
+                        }
+                        onActivity?.let { open ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("What Telegram did") },
+                                leadingIcon = { Icon(Icons.Outlined.History, contentDescription = null) },
+                                onClick = { menu = false; open() },
+                            )
+                        }
+                    }
                 }
             }
-            onNotes?.let { IconButton(onClick = it) { Icon(Icons.Outlined.EditNote, contentDescription = "Team notes") } }
         }
         strip?.invoke()
         HorizontalDivider()
@@ -437,6 +477,7 @@ private fun ThreadScreen(
                 MessageBlock(
                     message = message,
                     inRoom = helper == Helper.Room,
+                    onOpenHelper = onOpenHelper,
                     viewModel = viewModel,
                     onDone = { index -> scope.launch { TeamStore.markDone(message, index) } },
                     onOpen = { links.open(it) },
@@ -514,6 +555,7 @@ private fun ThreadScreen(
 private fun MessageBlock(
     message: TeamMessage,
     inRoom: Boolean,
+    onOpenHelper: ((Helper) -> Unit)? = null,
     viewModel: CrmViewModel,
     onDone: (Int) -> Unit,
     onOpen: (String) -> Unit,
@@ -524,7 +566,12 @@ private fun MessageBlock(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = if (message.fromOwner) Arrangement.End else Arrangement.Start,
             ) {
+                val speaker = message.speakerHelper
+                val opensChat = !message.fromOwner && inRoom && onOpenHelper != null &&
+                    speaker != Helper.Room && speaker != Helper.Assistant
                 Surface(
+                    onClick = { if (opensChat) onOpenHelper?.invoke(speaker) },
+                    enabled = opensChat,
                     shape = RoundedCornerShape(JwTokens.cardRadius),
                     color = when {
                         message.fromOwner -> MaterialTheme.colorScheme.primaryContainer
@@ -541,13 +588,25 @@ private fun MessageBlock(
                                 fontWeight = FontWeight.Bold,
                             )
                         }
-                        Text(withBold(message.content), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            shortTime(message.createdAt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.End),
-                        )
+                        // Older room posts end "It's in my thread."; the tap says that now.
+                        val body = if (inRoom) message.content.removeSuffix(" It's in my thread.") else message.content
+                        Text(withBold(body), style = MaterialTheme.typography.bodyMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            if (opensChat) {
+                                Text(
+                                    "Open ${speaker.title}'s chat ›",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                shortTime(message.createdAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

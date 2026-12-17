@@ -51,7 +51,7 @@ test("the room summary only says what was posted", () => {
       { helper: "room", content: "ignored" },
     ]),
   ).toEqual([
-    { helper: "ivy", text: "2 new enquiries: Sarah (HP22), Dave. (and 1 more) It's in my thread." },
-    { helper: "basil", text: "November 2026: £3,200.00 of work done. It's in my thread." },
+    { helper: "ivy", text: "2 new enquiries: Sarah (HP22), Dave. (and 1 more)" },
+    { helper: "basil", text: "November 2026: £3,200.00 of work done." },
   ]);
 });

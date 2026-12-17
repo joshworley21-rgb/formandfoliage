@@ -23,7 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Thunderstorm
 import androidx.compose.material.icons.outlined.AcUnit
-import androidx.compose.material.icons.outlined.Umbrella
+import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.WbCloudy
 import androidx.compose.material.icons.outlined.WbSunny
@@ -927,7 +927,7 @@ private fun TodayWeather(day: uk.co.jwgardenservices.crm.domain.DayRain?) {
         uk.co.jwgardenservices.crm.domain.Sky.PartCloud -> androidx.compose.material.icons.Icons.Outlined.WbCloudy to "Partly cloudy"
         uk.co.jwgardenservices.crm.domain.Sky.Cloud -> androidx.compose.material.icons.Icons.Outlined.Cloud to "Cloudy"
         uk.co.jwgardenservices.crm.domain.Sky.Fog -> androidx.compose.material.icons.Icons.Outlined.Cloud to "Foggy"
-        uk.co.jwgardenservices.crm.domain.Sky.Rain -> androidx.compose.material.icons.Icons.Outlined.Umbrella to "Rain"
+        uk.co.jwgardenservices.crm.domain.Sky.Rain -> androidx.compose.material.icons.Icons.Outlined.WaterDrop to "Rain"
         uk.co.jwgardenservices.crm.domain.Sky.Snow -> androidx.compose.material.icons.Icons.Outlined.AcUnit to "Snow"
         uk.co.jwgardenservices.crm.domain.Sky.Storm -> androidx.compose.material.icons.Icons.Outlined.Thunderstorm to "Thunderstorms"
     }
