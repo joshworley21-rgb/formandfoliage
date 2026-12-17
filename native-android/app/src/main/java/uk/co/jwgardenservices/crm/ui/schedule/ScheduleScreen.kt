@@ -672,6 +672,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
 
     if (booking) {
         JobEditorDialog(
+            settings = state.settings,
             existing = null,
             defaultDate = bookingDate,
             clients = state.clients,
@@ -708,6 +709,7 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
 
     editing?.let { job ->
         JobEditorDialog(
+            settings = state.settings,
             existing = job,
             clients = state.clients,
             saving = state.saving,
@@ -947,6 +949,8 @@ fun ScheduleScreen(viewModel: CrmViewModel, isStaff: Boolean) {
         MoveJobDialog(
             job = job,
             clientName = clientNames[job.clientId] ?: "Client",
+            settings = state.settings,
+            client = state.clients.find { it.id == job.clientId },
             saving = state.saving,
             errorMessage = saveError,
             onMoveRun = job.seriesId?.let { seriesId ->

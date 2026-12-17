@@ -6,6 +6,7 @@
 // send, post or change a record comes back as an action card for the owner to
 // tap; nothing here sends or changes anything by itself.
 
+import { askedForPosts } from "./post-request.ts";
 import { withoutEnquiryCopies } from "./enquiry-mail.ts";
 import {
   clean,
@@ -176,7 +177,7 @@ const TOOLS = [
   {
     name: "write_social_posts",
     description:
-      "Write social media posts from the last three weeks of jobs and the season. Shown as cards to share with a photo, and filed in Social.",
+      "Write social media posts from the last three weeks of jobs and the season. Shown as cards to share with a photo, and filed in Social. Only when the owner asks for posts: Fern already writes a batch every Thursday, so never offer or write them unasked.",
     parameters: {
       type: "object",
       properties: {
@@ -587,6 +588,8 @@ export async function runTool(
     /** Running as a teammate's hand-over: no further hand-overs. */
     nested?: boolean;
     handOvers?: number;
+    /** What the owner last said, so tools can tell what was actually asked for. */
+    lastOwnerText?: string;
   },
 ): Promise<unknown> {
   const { supabase } = ctx;
@@ -748,6 +751,14 @@ export async function runTool(
     }
 
     case "write_social_posts": {
+      // Fern's weekly batch covers the rest; here only when asked.
+      if (!ctx.nested && !askedForPosts(ctx.lastOwnerText)) {
+        return {
+          skipped: true,
+          reason:
+            "The owner didn't ask for posts. Fern writes a weekly batch on Thursdays; don't write or offer posts unless asked.",
+        };
+      }
       const result = await writeSocialPosts(
         supabase,
         ctx.apiKey,
@@ -1157,6 +1168,7 @@ export async function runChat(options: {
     speaker: undefined as HelperId | undefined,
     nested: options.nested ?? false,
     handOvers: 0,
+    lastOwnerText: [...options.history].reverse().find((m) => m.role === "user")?.content ?? "",
   };
   let speaker: HelperId = options.helper;
   const messages: unknown[] = [

@@ -1,6 +1,7 @@
 package uk.co.jwgardenservices.crm.ui.schedule
 
 
+import uk.co.jwgardenservices.crm.domain.WorkingWeek
 import uk.co.jwgardenservices.crm.ui.common.friendly
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -134,6 +135,8 @@ internal fun JobEditorDialog(
     jobs: List<ScheduledJob> = emptyList(),
     /** Adds a new client typed into the picker and returns their id; null hides "add new". */
     onCreateClient: (suspend (uk.co.jwgardenservices.crm.data.model.ClientDraft) -> String)? = null,
+    /** For the working week and start time; null keeps the old defaults. */
+    settings: uk.co.jwgardenservices.crm.data.model.Settings? = null,
 ) {
     val starts = parseTimestamp(existing?.startsAt)
     // No client picked for you: the first one on the list was a trap.
@@ -148,8 +151,13 @@ internal fun JobEditorDialog(
         mutableStateOf(starts?.localDate()?.toString() ?: defaultDate?.toString() ?: todayIso())
     }
     var time by remember(existing?.id) {
-        mutableStateOf(starts?.formatTime() ?: "09:00")
+        mutableStateOf(
+            starts?.formatTime()
+                ?: WorkingWeek.defaultTime(settings, clients.find { it.id == initialClientId }),
+        )
     }
+    // A new booking follows the client's preferred time until the time is picked by hand.
+    var timeEdited by remember(existing?.id) { mutableStateOf(existing != null) }
     var duration by remember(existing?.id) {
         mutableStateOf((existing?.durationMinutes ?: 60).toString())
     }
@@ -176,7 +184,10 @@ internal fun JobEditorDialog(
                         clients = clients,
                         jobs = jobs,
                         selectedId = clientId,
-                        onSelect = { clientId = it },
+                        onSelect = {
+                            clientId = it
+                            if (!timeEdited) time = WorkingWeek.defaultTime(settings, clients.find { c -> c.id == it })
+                        },
                         newClient = newClient,
                         onNewClient = { newClient = it },
                         canAddNew = onCreateClient != null,
@@ -219,7 +230,10 @@ internal fun JobEditorDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TimeDropdown(
                         value = time,
-                        onValueChange = { time = it },
+                        onValueChange = {
+                            time = it
+                            timeEdited = true
+                        },
                         label = "Starts at",
                         modifier = Modifier.weight(1f),
                     )
@@ -229,6 +243,9 @@ internal fun JobEditorDialog(
                         modifier = Modifier.weight(1f),
                         onPick = { duration = it.toString() },
                     )
+                }
+                WorkingWeek.warnings(settings, clients.find { it.id == clientId }, parseDate(date), time).forEach {
+                    Text("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
                 androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(listOf(1, 2, 3, 4, 5, 8).size) { i ->
@@ -777,6 +794,9 @@ internal fun MoveJobDialog(
      * remaining visit goes to the new day of the week and time.
      */
     onMoveRun: ((date: LocalDate, time: String) -> Unit)? = null,
+    /** For warnings about days off and the client's preferred time. */
+    settings: uk.co.jwgardenservices.crm.data.model.Settings? = null,
+    client: Client? = null,
 ) {
     val starts = parseTimestamp(job.startsAt)
     val fromTime = starts?.formatTime() ?: "09:00"
@@ -821,6 +841,11 @@ internal fun MoveJobDialog(
                 label = "Time",
                 modifier = Modifier.weight(1f),
             )
+        }
+        if (moved) {
+            WorkingWeek.warnings(settings, client, picked, time).forEach {
+                Text("⚠️ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
         }
 
         if (errorMessage != null) {

@@ -5,6 +5,7 @@
 //
 // Every part is optional: a query that fails is left out, never fatal.
 
+import { weekFrom, workingWeekLine } from "./working-week.ts";
 import { type SupabaseClient } from "./supabase.ts";
 import { money, quotesToChase } from "./secretary.ts";
 import { addDays, londonDate, londonTime } from "./chat.ts";
@@ -126,6 +127,20 @@ async function salesLines(supabase: SupabaseClient): Promise<string[]> {
 }
 
 /** The snapshot as it appears in a helper's instructions; empty if nothing could be read. */
+/** The working week and clients' preferred times, so the team plans around them. */
+async function workingLines(supabase: SupabaseClient): Promise<string[]> {
+  const [{ data: settings }, { data: clients }] = await Promise.all([
+    supabase.from("settings").select("*").maybeSingle(),
+    supabase.from("clients").select("*").eq("active", true),
+  ]);
+  return [
+    workingWeekLine(
+      weekFrom(settings as Record<string, unknown> | null),
+      (clients ?? []) as { name: string; preferred_start?: string | null }[],
+    ),
+  ];
+}
+
 export async function businessBriefing(
   supabase: SupabaseClient,
   today = londonDate(),
@@ -134,6 +149,7 @@ export async function businessBriefing(
     jobsLine(supabase, today),
     moneyLines(supabase, today),
     salesLines(supabase),
+    workingLines(supabase),
   ]);
   const lines = parts.flatMap((part) => {
     if (part.status === "fulfilled") return part.value;

@@ -1,5 +1,7 @@
 package uk.co.jwgardenservices.crm.ui.settings
 
+import androidx.compose.material.icons.outlined.CalendarMonth
+import uk.co.jwgardenservices.crm.domain.WorkingWeek
 import uk.co.jwgardenservices.crm.ui.common.friendly
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -118,6 +120,8 @@ internal data class SettingsForm(
     val emailSubjectTemplate: String = "Invoice {{invoice_number}} from {{business_name}}",
     val emailBodyTemplate: String =
         "Hi {{client_name}},\n\nPlease find attached invoice {{invoice_number}} for recent garden work.\n\nTotal due: {{total}}{{due_clause}}.\n\nMany thanks,\n{{business_name}}",
+    val workingDays: Set<java.time.DayOfWeek> = WorkingWeek.DEFAULT_DAYS,
+    val dayStart: String = WorkingWeek.DEFAULT_START,
 )
 
 internal fun SettingsForm.toDraft() = SettingsDraft(
@@ -138,6 +142,8 @@ internal fun SettingsForm.toDraft() = SettingsDraft(
     quoteTerms = quoteTerms,
     emailSubjectTemplate = emailSubjectTemplate,
     emailBodyTemplate = emailBodyTemplate,
+    workingDays = WorkingWeek.encodeDays(workingDays),
+    dayStart = dayStart,
 )
 
 internal fun formOf(settings: Settings?): SettingsForm = if (settings == null) {
@@ -161,6 +167,8 @@ internal fun formOf(settings: Settings?): SettingsForm = if (settings == null) {
         quoteTerms = settings.quoteTerms.orEmpty(),
         emailSubjectTemplate = settings.emailSubjectTemplate,
         emailBodyTemplate = settings.emailBodyTemplate,
+        workingDays = WorkingWeek.days(settings),
+        dayStart = WorkingWeek.start(settings),
     )
 }
 
@@ -561,6 +569,54 @@ fun SettingsScreen(
                             "weekly profit figure; leave it at 0 to exclude labour.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (group == SettingsGroup.BUSINESS) item {
+            SectionCard(
+                title = "Working week",
+                subtitle = "The days you work and when you start. The team, the rota and the Telegram assistant all use these.",
+                leadingIcon = Icons.Outlined.CalendarMonth,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        java.time.DayOfWeek.entries.forEach { day ->
+                            val on = day in form.workingDays
+                            Surface(
+                                onClick = {
+                                    val next = if (on) form.workingDays - day else form.workingDays + day
+                                    if (next.isNotEmpty()) form = form.copy(workingDays = next)
+                                },
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.weight(1f).height(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        day.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.UK).take(2),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val startValid = WorkingWeek.cleanTime(form.dayStart) != null
+                    OutlinedTextField(
+                        value = form.dayStart,
+                        onValueChange = { form = form.copy(dayStart = it) },
+                        label = { Text("First job usually starts") },
+                        isError = !startValid,
+                        supportingText = {
+                            Text(if (startValid) "New bookings start then unless the client prefers another time." else "Use a time like 08:30.")
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
