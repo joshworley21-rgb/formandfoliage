@@ -275,7 +275,8 @@ fun DashboardScreen(
                 start = JwTokens.screenPadding,
                 end = JwTokens.screenPadding,
                 top = JwTokens.sectionGap,
-                bottom = 32.dp,
+                // Room for the assistant button, so it never covers the last card.
+                bottom = 104.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
         ) {
