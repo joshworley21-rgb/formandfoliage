@@ -30,6 +30,7 @@ DB = {
     ],
     "visits": [{"id": "v0", "client_id": "c3", "visit_date": str(today), "hours": 2, "amount": 60, "billed": False, "missed": False, "invoice_id": None}],
     "garden_notes": [], "job_photos": [],
+    "team_notes": [],
     "settings": [{"user_id": UID, "vat_registered": True, "vat_rate": 20, "business_name": "JW Garden Services"}],
     "invoices": [{"id": "i7", "client_id": "c2", "number": "INV-7", "total": 120, "received": 0, "due_date": str(today - timedelta(days=3)), "issue_date": str(today - timedelta(days=20)), "status": "sent"},
                  {"id": "i5", "client_id": "c2", "number": "INV-5", "total": 80, "received": 30, "due_date": str(today - timedelta(days=30)), "issue_date": str(today - timedelta(days=40)), "status": "sent"}],
@@ -58,6 +59,8 @@ def match(row, k, v):
         return str(cell) < val
     if op == "lte":
         return str(cell) <= val
+    if op == "neq":
+        return str(cell) != val
     raise ValueError(op)
 
 
@@ -441,6 +444,69 @@ async def main():
     so = dict(buttons(-3)); show("posts opened")
     await press(so["Sign off"], m)
     assert any(c[3] and c[3].get("action") == "done" and c[3].get("id") == "m21" for c in CALLS); show("signed off")
+
+    # ================= assistant features =================
+    # ---- memory ----
+    off = J.WEEKDAYS[(now + timedelta(days=2)).weekday()]
+    await s.on_text(upd(Msg(f"remember I don't work {off}s")), ctx)
+    assert DB["team_notes"][-1]["content"].lower().startswith("josh: i don't work"); show("remember day off")
+    await s.on_text(upd(Msg("remember Hazel likes afternoons")), ctx); show("remember client time")
+    await s.on_text(upd(Msg("remember I start at 8")), ctx); out.clear()
+    await s.on_text(upd(Msg("remember the side gate at Mill Lane sticks")), ctx); show("remember a plain fact")
+    await s.on_text(upd(Msg(f"book Hazel {off}")), ctx)
+    assert "13:00" in out[-1][0] and "day off" in out[-1][0]; show("booking respects memory")
+    await s.on_text(upd(Msg(f"book Tom Fisher {J.WEEKDAYS[(now + timedelta(days=3)).weekday()]}")), ctx)
+    assert "08:00" in out[-1][0]; show("start time used")
+    await s.on_text(upd(Msg("remember to ring the skip firm at 3")), ctx)
+    assert "remind you" in out[-1][0]; show("remember to... is a reminder")
+    await s.cmd_memory(upd(Msg("/memory")), ctx); show("/memory")
+    notes_before = len(DB["team_notes"])
+    await s.on_text(upd(Msg("forget the side gate")), ctx)
+    assert len(DB["team_notes"]) == notes_before - 1; show("forget")
+    p = s.prefs(); assert (now + timedelta(days=2)).weekday() in p["days_off"] and p["start"] == (8, 0) and p["client_time"]["c1"] == (13, 0)
+
+    # ---- persona ----
+    await s.on_text(upd(Msg("call yourself Mia")), ctx); show("name")
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m30", "helper": "room", "speaker": "basil", "content": "You're owed £80.", "actions": []}]})
+    await s.on_text(upd(Msg("what am I owed?")), ctx); assert out[-1][0].startswith("Mia: "); show("room speaks as Mia")
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m31", "helper": "ivy", "speaker": None, "content": "Inbox is clear.", "actions": []}]})
+    await s.on_text(upd(Msg("Ivy, anything new?")), ctx); assert out[-1][0].startswith("Ivy: "); show("teammate keeps name")
+    await s.on_text(upd(Msg("use the team names")), ctx); out.clear()
+
+    # ---- activity log ----
+    await s.on_text(upd(Msg("what did you do today?")), ctx)
+    logged = [t for t, mk in out]; undo_btns = [b.callback_data for t, mk in out if mk for row in mk.inline_keyboard for b in row]
+    show("what did you do today")
+    assert any("Logged" in t for t in logged) and undo_btns
+    v_before = len(DB["visits"])
+    first_logged = next(i for i, (t, mk) in enumerate([(x, None) for x in logged]) if "Logged" in t)
+
+    # ---- goals ----
+    month = J.MONTH_NAMES[(now.month % 12)]
+    for g in [f"goal: fill {month}", "my goal is to get 3 new hedge clients by March", "goal: take £2k this month",
+              "goal: chase all the unpaid invoices by Friday", "goal: post on Instagram every week", "goalkeeper gloves"]:
+        out.clear(); await s.on_text(upd(Msg(g)), ctx); print("   ", g, "->", out[-1][0].replace("\n", " | ") if out else None)
+    await s.cmd_goals(upd(Msg("/goals")), ctx)
+    end = dict(buttons()); show("/goals")
+    await press(end["Done ✓"], Msg("🎯")); show("goal done")
+
+    # ---- suggestions ----
+    DB["garden_notes"].append({"id": "g1", "client_id": "c1", "note": "Prune the hydrangea", "due_on": str(today - timedelta(days=1)), "done": False})
+    DB["clients"].append({"id": "c4", "user_id": UID, "name": "Rose Patel", "address": "2 Elm Way", "billing_mode": "hourly",
+                          "hourly_rate": 25, "fixed_price": 0, "active": True, "email": None})
+    s.crm._clients_at = 0
+    DB["visits"] += [{"id": f"q{i}", "client_id": "c4", "visit_date": str(today - timedelta(days=60 + 14 * i)), "hours": 1, "amount": 25,
+                      "billed": True, "missed": False, "invoice_id": "x"} for i in range(4)]
+    await s.suggestions(ctx, 42, monday=True)
+    bk = [b.callback_data for t, mk in out if mk and "hydrangea" in t for row in mk.inline_keyboard for b in row]
+    sug_text = " ".join(t for t, mk in out)
+    show("suggestions")
+    await press(bk[0], Msg("🌱"))
+    slots = dict(buttons()); show("free days")
+    await press(list(slots.values())[0], Msg("Free days"))
+    assert "Book it" in dict(buttons()) or "Book anyway" in dict(buttons()); show("booking from suggestion")
+    await press(bk[1], Msg("🌱")); assert DB["garden_notes"][-1]["done"] is True; show("note done")
+    assert "Rose Patel" in sug_text, "quiet regular not suggested"
 
     print("\nALL CHECKS PASSED")
 

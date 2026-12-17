@@ -32,11 +32,24 @@ On its own it also:
   the client's WhatsApp chat with it filled in (weekly until paid)
 - warns if it can no longer sign in to the CRM
 
+### Assistant features
+
+| Say | What happens |
+| --- | --- |
+| `remember I don't work Wednesdays`, `Hazel likes mornings`, `I start at 8` | Kept in the bot's memory and saved as a Team note. Days off are skipped when suggesting days and warned about when booking or moving; a client's time and your start time are used when a booking gives none. Anything else is simply remembered and shared with the team. `/memory` lists it all with Forget buttons; `forget …` removes one. |
+| `goal: fill January`, `get 5 new hedge clients`, `take £2k this month`, `chase all unpaid` | Measured goals: days booked, new clients, takings, money overdue. Any other goal is kept as words. Progress comes in Monday's briefing and Friday's summary; `/goals` has Done and Drop. |
+| `what did you do today?` or `/done` | Everything the bot changed today, each with Undo where it can be undone. |
+| `call yourself Mia` | The Team room speaks as Mia in Telegram; teammates' own threads keep their names. `use the team names` turns it off. |
+
+Each morning it also raises garden notes coming due (Book…, Done, Later), and
+on Mondays regular clients who have gone quiet compared with their usual gap
+(Book… offers the next free working days at their usual time).
+
 Loose phrasings (`Hazel 3 hours`, `put Hazel down for 2`, `£120 from Tom`,
 `bill Hazel`) only act when they clearly name a client; anything else goes to
 the team.
 
-Commands: `/today` `/tomorrow` `/week` `/unbilled` `/owed` `/invoice` `/reminders` `/update` `/whoami`.
+Commands: `/today` `/tomorrow` `/week` `/unbilled` `/owed` `/invoice` `/reminders` `/memory` `/goals` `/done` `/update` `/whoami`.
 
 Only Telegram accounts in `ALLOWED_USER_IDS` are answered, and only in a
 private chat.
