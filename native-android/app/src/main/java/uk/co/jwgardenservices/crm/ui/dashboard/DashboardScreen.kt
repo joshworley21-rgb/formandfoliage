@@ -405,40 +405,43 @@ fun DashboardScreen(
                         HomeTab.Weather -> Box(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)) {
                             WeekWeatherCard(forecast = forecast, today = today)
                         }
-                        HomeTab.Cash -> CashPanel(
-                            outstanding = outstanding,
-                            overdue = overdue,
-                            unbilledTotal = unbilledTotal,
-                            unpaid = state.invoices.filter { it.status == "sent" },
-                            clientName = { id -> clientNames[id] ?: "Client" },
-                            today = today,
-                            onOpenInvoices = onOpenInvoices,
-                        )
+                        // Money in and what to put aside for tax, in one place.
+                        HomeTab.Cash -> Column {
+                            CashPanel(
+                                outstanding = outstanding,
+                                overdue = overdue,
+                                unbilledTotal = unbilledTotal,
+                                unpaid = state.invoices.filter { it.status == "sent" },
+                                clientName = { id -> clientNames[id] ?: "Client" },
+                                today = today,
+                                onOpenInvoices = onOpenInvoices,
+                            )
+                            Box(Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 4.dp)) {
+                                if (taxFromProfit) {
+                                    ProfitTaxPotBand(
+                                        invoices = state.invoices,
+                                        visits = state.visits,
+                                        annualRunningCosts = state.runningCosts.annualRunningCosts(),
+                                        today = today,
+                                        expectedProfit = expectedProfit.takeIf { it > 0 },
+                                        oneOffs = state.runningCosts,
+                                    )
+                                } else {
+                                    FlatTaxPotBand(
+                                        ratePercent = taxRate,
+                                        fullInvoice = taxOnFullInvoice,
+                                        paymentsOnAccount = paymentsOnAccount,
+                                        invoices = state.invoices,
+                                        visits = state.visits,
+                                        today = today,
+                                    )
+                                }
+                            }
+                        }
                     }
             }
         }
 
-        item {
-            if (taxFromProfit) {
-                ProfitTaxPotBand(
-                    invoices = state.invoices,
-                    visits = state.visits,
-                    annualRunningCosts = state.runningCosts.annualRunningCosts(),
-                    today = today,
-                    expectedProfit = expectedProfit.takeIf { it > 0 },
-                    oneOffs = state.runningCosts,
-                )
-            } else {
-                FlatTaxPotBand(
-                    ratePercent = taxRate,
-                    fullInvoice = taxOnFullInvoice,
-                    paymentsOnAccount = paymentsOnAccount,
-                    invoices = state.invoices,
-                    visits = state.visits,
-                    today = today,
-                )
-            }
-        }
 
         }
         }
