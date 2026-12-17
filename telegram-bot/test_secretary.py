@@ -468,9 +468,9 @@ async def main():
     # ---- persona ----
     await s.on_text(upd(Msg("call yourself Mia")), ctx); show("name")
     TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m30", "helper": "room", "speaker": "basil", "content": "You're owed £80.", "actions": []}]})
-    await s.on_text(upd(Msg("what am I owed?")), ctx); assert out[-1][0].startswith("Mia: "); show("room speaks as Mia")
+    await s.on_text(upd(Msg("what am I owed?")), ctx); assert out[-1][0].startswith("<b>Mia</b>\n"); show("room speaks as Mia")
     TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m31", "helper": "ivy", "speaker": None, "content": "Inbox is clear.", "actions": []}]})
-    await s.on_text(upd(Msg("Ivy, anything new?")), ctx); assert out[-1][0].startswith("Ivy: "); show("teammate keeps name")
+    await s.on_text(upd(Msg("Ivy, anything new?")), ctx); assert out[-1][0].startswith("<b>Ivy</b> · Office\n"); show("teammate keeps name")
     await s.on_text(upd(Msg("use the team names")), ctx); out.clear()
 
     # ---- activity log ----

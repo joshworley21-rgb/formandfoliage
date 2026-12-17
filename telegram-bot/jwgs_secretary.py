@@ -649,20 +649,23 @@ class Crm:
     async def day_text(self, d: date, title, weather=None):
         jobs = [j for j in await self.jobs_on(d) if j["status"] != "cancelled"]
         if not jobs:
-            return f"{title}: nothing booked."
-        lines = [f"{title}: {len(jobs)} job{'s' if len(jobs) != 1 else ''}"]
+            return f"📅 {title}: nothing booked."
+        lines = [f"📅 {title} · {len(jobs)} job{'s' if len(jobs) != 1 else ''}"]
         for j in jobs:
             c = await self.client(j["client_id"]) or {"name": "?", "address": ""}
             t = datetime.fromisoformat(j["starts_at"].replace("Z", "+00:00")).astimezone(TZ)
             done = " ✓" if j["status"] == "done" else (" (missed)" if j["status"] == "missed" else "")
-            addr = f", {c['address'].splitlines()[0]}" if c.get("address") else ""
-            lines.append(f"{t:%H:%M} {c['name']}{addr} · {hours_label(j['duration_minutes'] / 60)}{done}")
+            # One block per job: time and name first, then the details under it.
+            lines.append("")
+            lines.append(f"{t:%H:%M}  {c['name']} · {hours_label(j['duration_minutes'] / 60)}{done}")
+            if c.get("address"):
+                lines.append(f"        {c['address'].splitlines()[0]}")
             if weather:
                 warn = await weather.for_job(c.get("address"), t, j["duration_minutes"])
                 if warn:
-                    lines.append(f"    {warn}")
+                    lines.append(f"        {warn}")
             if j.get("notes"):
-                lines.append(f"    {j['notes'][:120]}")
+                lines.append(f"        📝 {j['notes'][:120]}")
         return "\n".join(lines)
 
     async def week_text(self, weeks_back=0):
@@ -681,10 +684,10 @@ class Crm:
             by[r["client_id"]] = (h + float(r["hours"]), a + float(r["amount"]))
         th = sum(h for h, _ in by.values())
         ta = sum(a for _, a in by.values())
-        lines = [f"Week of {monday:%a %d %b}: {hours_label(th)}, {money(ta)}"]
+        lines = [f"📊 Week of {monday:%a %d %b}", f"{hours_label(th)} · {money(ta)}", ""]
         for cid, (h, a) in sorted(by.items(), key=lambda x: -x[1][1]):
             c = await self.client(cid)
-            lines.append(f"{c['name'] if c else '?'}: {hours_label(h)} · {money(a)}")
+            lines.append(f"• {c['name'] if c else '?'}: {hours_label(h)} · {money(a)}")
         return "\n".join(lines)
 
     async def unbilled_text(self):
@@ -697,10 +700,10 @@ class Crm:
         by = {}
         for r in rows:
             by[r["client_id"]] = by.get(r["client_id"], 0) + float(r["amount"])
-        lines = [f"Not invoiced yet: {money(sum(by.values()))}"]
+        lines = [f"Not invoiced yet: {money(sum(by.values()))}", ""]
         for cid, a in sorted(by.items(), key=lambda x: -x[1]):
             c = await self.client(cid)
-            lines.append(f"{c['name'] if c else '?'}: {money(a)}")
+            lines.append(f"• {c['name'] if c else '?'}: {money(a)}")
         return "\n".join(lines)
 
     async def owed_text(self):
@@ -714,10 +717,11 @@ class Crm:
         lines = [f"Owed: {money(sum(float(r['total']) for r in rows))} on {len(rows)} invoice{'s' if len(rows) != 1 else ''}"]
         if overdue:
             lines.append(f"Overdue: {money(sum(float(r['total']) for r in overdue))}")
+        lines.append("")
         for r in rows:
             c = await self.client(r["client_id"])
-            late = " (overdue)" if r in overdue else ""
-            lines.append(f"{r['number']} {c['name'] if c else '?'}: {money(r['total'])}{late}")
+            late = " ⚠️ overdue" if r in overdue else ""
+            lines.append(f"• {c['name'] if c else '?'} · {r['number']}: {money(r['total'])}{late}")
         return "\n".join(lines)
 
 
@@ -1194,6 +1198,13 @@ TEAMMATE_RE = re.compile(r"^\s*(?:hey\s+|hi\s+|@)?(?P<name>ivy|rowan|fern|basil|
 
 SPEAKERS = {"ivy": "Ivy", "rowan": "Rowan", "fern": "Fern", "basil": "Basil", "sage": "Sage",
             "room": "Team", "assistant": "Assistant"}
+ROLES = {"ivy": "Office", "rowan": "Sales", "fern": "Social", "basil": "Books", "sage": "Rota & jobs"}
+
+
+def bold_html(text):
+    """A helper's message as Telegram HTML: escaped, with **bold** shown bold, never as asterisks."""
+    out = esc(text)
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out)
 
 
 class Secretary:
@@ -1767,9 +1778,16 @@ class Secretary:
         # With a name set, the room speaks as one assistant; a teammate's own thread keeps their name.
         if self.persona() and row.get("helper", "room") in ("room", None, ""):
             who = self.persona()
-        content = (row.get("content") or "").strip()
+        content = (row.get("content") or "").strip().removesuffix(" It's in my thread.")
         if content:
-            await self.send(send, f"{prefix}{who}: {content}")
+            helper = row.get("speaker") or row.get("helper") or ""
+            role = ROLES.get(helper) if who == SPEAKERS.get(helper) else None
+            head = f"<b>{esc(who)}</b>" + (f" · {esc(role)}" if role else "")
+            html_text = f"{esc(prefix)}{head}\n{bold_html(content)}"
+            if len(html_text) < 3900:
+                await self.send(send, html_text, html=True)
+            else:  # too long for one message: plain text, split into parts
+                await self.send(send, f"{prefix}{who}\n{content.replace('**', '')}")
         for i, action in enumerate(row.get("actions") or []):
             if action.get("done"):
                 continue
@@ -2251,19 +2269,23 @@ class Secretary:
         if not chat:
             return
         try:
-            parts = [f"Morning! {await self.crm.day_text(now.date(), 'Today', self.weather)}"]
+            parts = ["☀️ Good morning", await self.crm.day_text(now.date(), "Today", self.weather)]
+            money_lines = []
             unbilled = await self.crm.unbilled_text()
             if not unbilled.startswith("Nothing"):
-                parts.append(unbilled.splitlines()[0])
+                money_lines.append("• " + unbilled.splitlines()[0])
             owed = await self.crm.owed_text()
-            overdue = [l for l in owed.splitlines() if l.startswith("Overdue")]
-            parts += overdue
+            money_lines += ["• " + l for l in owed.splitlines() if l.startswith("Overdue")]
+            if money_lines:
+                parts.append("💷 Money\n" + "\n".join(money_lines))
             if now.weekday() == 0:
                 goals = await self.goals_text()
                 if goals:
-                    parts.append("This week's goals:\n" + "\n".join(goals))
+                    parts.append("🎯 This week's goals\n" + "\n".join(goals))
             name = self.persona()
-            await context.bot.send_message(chat, (f"{name}: " if name else "") + "\n\n".join(parts))
+            if name:
+                parts[0] = f"☀️ Good morning from {name}"
+            await context.bot.send_message(chat, "\n\n".join(parts))
             await self.suggestions(context, chat, monday=now.weekday() == 0)
         except Exception:
             log.exception("Briefing failed")
