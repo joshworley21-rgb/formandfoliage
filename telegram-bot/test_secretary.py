@@ -146,7 +146,7 @@ class Msg:
     async def reply_text(self, t, reply_markup=None, parse_mode=None):
         out.append((t, reply_markup))
         m = Msg(t); return m
-    async def edit_text(self, t, reply_markup=None):
+    async def edit_text(self, t, reply_markup=None, parse_mode=None):
         out.append(("EDIT " + t, reply_markup)); self.text = t
     def get_bot(self):
         return BOT
@@ -418,6 +418,29 @@ async def main():
     print(post)
     assert post.startswith("📣 <b>Instagram post 2 of 3</b> · Garden tidy up\n📷 <i>Bags of leaves &lt;ready&gt;</i>")
     assert "<blockquote expandable>#bierton #gardener</blockquote>" in post
+
+    # ---- talk to one teammate ----
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m20", "helper": "ivy", "speaker": None, "content": "Two emails need a reply.", "actions": []}]})
+    await s.on_text(upd(Msg("Ivy, any emails I need to answer?")), ctx)
+    sent = [c for c in CALLS if c[1] == "/functions/v1/team" and c[3]["action"] == "send"][-1][3]
+    assert sent["helper"] == "ivy" and sent["text"] == "any emails I need to answer?"; show("Ivy, ...")
+    await s.on_text(upd(Msg("@fern write a post about the hedge")), ctx)
+    assert [c for c in CALLS if c[1] == "/functions/v1/team"][-1][3]["helper"] == "fern"; out.clear()
+    await s.on_text(upd(Msg("Ivy")), ctx)
+    assert [c for c in CALLS if c[1] == "/functions/v1/team"][-1][3]["helper"] == "room"; out.clear()
+
+    # ---- posts folded with View posts / Sign off ----
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m21", "speaker": "fern", "content": "Two for Instagram.", "actions": [
+        {"type": "social_posts", "platform": "instagram", "posts": [
+            {"title": "Garden tidy up", "caption": "Cleared out a back garden.", "hashtags": ["#bierton"], "photoIdea": "Bagged leaves"},
+            {"title": "Hedge trim", "caption": "Trimmed back a hedge.", "hashtags": ["#aylesbury"]}]}]}]})
+    await s.on_text(upd(Msg("Fern: posts please")), ctx)
+    summary = out[-1]; bt = dict(buttons()); show("posts folded")
+    assert "2 Instagram posts ready" in summary[0] and "Cleared out" not in summary[0]
+    m = Msg(summary[0]); await press(bt["View posts"], m)
+    so = dict(buttons(-3)); show("posts opened")
+    await press(so["Sign off"], m)
+    assert any(c[3] and c[3].get("action") == "done" and c[3].get("id") == "m21" for c in CALLS); show("signed off")
 
     print("\nALL CHECKS PASSED")
 

@@ -307,6 +307,13 @@ def social_post_html(platform, p, n=1, total=1):
     return "\n".join(lines)
 
 
+def posts_summary_html(platform, posts):
+    """The folded-up version: how many, for where, and their titles."""
+    n = len(posts)
+    titles = " · ".join(esc(p.get("title") or "Untitled") for p in posts)
+    return f"📣 <b>{n} {esc(platform)} post{'s' if n != 1 else ''} ready</b>\n{titles}"
+
+
 def whatsapp_number(phone):
     """Same as the app: digits, with a UK leading 0 turned into 44."""
     cleaned = "".join(ch for ch in (phone or "") if ch.isdigit() or ch == "+")
@@ -1157,12 +1164,16 @@ HELP = (
     "/owed  invoices waiting to be paid\n"
     "/reminders  upcoming reminders\n"
     "/update  get the latest version from GitHub\n\n"
+    "Start with a name to talk to one teammate: Ivy, Rowan, Sage, Basil or Fern.\n"
     "Anything else goes to your Secretary team, the same as the app's Team room."
 )
 
 # Light models, so voice notes don't use the app's main chat allowance. Override with GEMINI_VOICE_MODELS.
 GEMINI_VOICE_MODELS = [m.strip() for m in os.environ.get(
     "GEMINI_VOICE_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",") if m.strip()]
+
+TEAMMATE_RE = re.compile(r"^\s*(?:hey\s+|hi\s+|@)?(?P<name>ivy|rowan|fern|basil|sage)\b\s*[,:\-–!]?\s+(?P<rest>.+)$",
+                         re.IGNORECASE | re.DOTALL)
 
 SPEAKERS = {"ivy": "Ivy", "rowan": "Rowan", "fern": "Fern", "basil": "Basil", "sage": "Sage",
             "room": "Team", "assistant": "Assistant"}
@@ -1303,6 +1314,12 @@ class Secretary:
                     return
 
             now = datetime.now(TZ)
+            # "Ivy, any emails?" goes straight to Ivy's own thread.
+            mate = TEAMMATE_RE.match(text)
+            if mate and mate.group("rest").strip():
+                await self.ask_team(update, context, mate.group("rest").strip(), helper=mate.group("name").lower())
+                return
+
             h = parse_hours(text)
             if h and h["who"]:
                 if not h.get("loose"):
@@ -1666,11 +1683,11 @@ class Secretary:
 
     # ---- the Secretary team ----
 
-    async def ask_team(self, update, context, text):
+    async def ask_team(self, update, context, text, helper="room"):
         await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
         typing = asyncio.create_task(self._keep_typing(context, update.effective_chat.id))
         try:
-            data = await self.sb.fn("team", {"action": "send", "helper": "room", "text": text, "device": {}})
+            data = await self.sb.fn("team", {"action": "send", "helper": helper, "text": text, "device": {}})
         finally:
             typing.cancel()
         replies = data.get("replies") or ([data["reply"]] if data.get("reply") else [])
@@ -1735,9 +1752,16 @@ class Secretary:
             await self.send(send, body or "(no text)", buttons)
         elif t == "social_posts":
             posts = a.get("posts") or []
+            if not posts:
+                return
             platform = PLATFORMS.get(str(a.get("platform", "")).lower(), str(a.get("platform") or "Social").title())
-            for n, p in enumerate(posts, 1):
-                await self.send(send, social_post_html(platform, p, n, len(posts)), html=True)
+            view = self.state.put({"t": "posts_view", "platform": platform, "posts": posts,
+                                   "row": row_id, "index": index})
+            sign = self.state.put({"t": "posts_signoff", "row": row_id, "index": index,
+                                   "summary": posts_summary_html(platform, posts)})
+            await self.send(send, posts_summary_html(platform, posts), [[
+                InlineKeyboardButton("View posts", callback_data=view),
+                InlineKeyboardButton("Sign off", callback_data=sign)]], html=True)
         elif t in ("email", "enquiry"):
             what = a.get("subject") or a.get("preview") or ""
             urgent = " ❗" if a.get("urgency") in ("urgent", "high") else ""
@@ -1947,6 +1971,19 @@ class Secretary:
                 key = self.state.put({"t": "undo", "visit": visit_id, "job": job_id})
                 await msg.edit_text(f"{msg.text}\n✓ Logged · {money(amount)}" + (" · closed the booked job" if job_id else ""),
                                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]))
+            elif t == "posts_view":
+                posts = data["posts"]
+                # Keep Sign off on the summary; the posts open below it.
+                sign = self.state.put({"t": "posts_signoff", "row": data["row"], "index": data["index"],
+                                       "summary": posts_summary_html(data["platform"], posts)})
+                await msg.edit_text(posts_summary_html(data["platform"], posts), parse_mode="HTML",
+                                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Sign off", callback_data=sign)]]))
+                for n, p in enumerate(posts, 1):
+                    await msg.reply_text(social_post_html(data["platform"], p, n, len(posts)), parse_mode="HTML")
+            elif t == "posts_signoff":
+                await self._card_done(data)
+                summary = data.get("summary") or esc(msg.text)
+                await msg.edit_text(f"{summary}\n✓ Signed off", parse_mode="HTML")
             elif t == "card_done":
                 await self._card_done(data)
                 await msg.edit_text(f"{msg.text}\n✓ Done")
