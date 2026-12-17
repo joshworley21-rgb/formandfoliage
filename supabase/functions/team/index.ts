@@ -299,6 +299,20 @@ Deno.serve(
         return json({ notes: data ?? [] });
       }
 
+      case "activity": {
+        // What the Telegram assistant changed in the last week, newest first.
+        const since = new Date(Date.now() - 7 * 24 * 3600_000).toISOString();
+        const { data, error } = await admin
+          .from("assistant_activity")
+          .select("id, source, content, created_at")
+          .eq("user_id", userId)
+          .gte("created_at", since)
+          .order("created_at", { ascending: false })
+          .limit(200);
+        if (error) throw error;
+        return json({ activity: data ?? [] });
+      }
+
       case "learn": {
         // The owner changed a drafted reply before sending it: is there a lasting
         // preference in the change? Returns a rule to offer, or "" for none.

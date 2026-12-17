@@ -2748,10 +2748,33 @@ async def _drop_team_note(self, note_id):
 
 
 def _did(self, text, undo=None):
-    """Record something I changed, for 'what did you do today?'."""
+    """Record something I changed, for 'what did you do today?'.
+
+    Kept here (with its undo) for /done, and copied to the CRM so the app can
+    show it under Team. The copy is best effort: a failure never stops the change.
+    """
     with self.state.db() as c:
         c.execute("INSERT INTO activity(at, text, undo) VALUES(?,?,?)",
                   (datetime.now(TZ).isoformat(timespec="minutes"), text, json.dumps(undo) if undo else None))
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(self._share_activity(text))
+    self._activity_tasks = getattr(self, "_activity_tasks", set())
+    self._activity_tasks.add(task)
+    task.add_done_callback(self._activity_tasks.discard)
+
+
+async def _share_activity(self, text):
+    try:
+        await self.sb.rest("POST", "assistant_activity", body={
+            "user_id": self.sb.user_id,
+            "source": "telegram",
+            "content": text[:400],
+        }, prefer="return=minimal")
+    except Exception:
+        log.info("Couldn't copy activity to the CRM", exc_info=True)
 
 
 def _persona(self):
@@ -3101,7 +3124,7 @@ for _name, _fn in {
     "prefs": _prefs_crm_or_local, "local_prefs": _prefs_sync, "refresh_prefs": _refresh_prefs,
     "move_local_prefs": _move_local_prefs, "save_week": _save_week, "save_client_time": _save_client_time,
     "pref_warnings": _pref_warnings, "team_note": _team_note,
-    "drop_team_note": _drop_team_note, "did": _did, "persona": _persona, "remember": _remember,
+    "drop_team_note": _drop_team_note, "did": _did, "_share_activity": _share_activity, "persona": _persona, "remember": _remember,
     "forget": _forget, "forget_one": _forget_one, "cmd_memory": _cmd_memory, "free_slots": _free_slots,
     "offer_slots": _offer_slots, "suggestions": _suggestions, "quiet_regulars": _quiet_regulars,
     "show_done": _show_done, "cmd_done": _cmd_done, "goal_progress": _goal_progress, "set_goal": _set_goal,

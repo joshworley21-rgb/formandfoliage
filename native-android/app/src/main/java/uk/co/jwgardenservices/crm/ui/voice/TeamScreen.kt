@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
@@ -110,6 +111,7 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
     var openKey by rememberSaveable { mutableStateOf<String?>(null) }
     var replyOnOpen by rememberSaveable { mutableStateOf(false) }
     var notesOpen by rememberSaveable { mutableStateOf(false) }
+    var activityOpen by rememberSaveable { mutableStateOf(false) }
     val requested by TeamNav.requested.collectAsStateWithLifecycle()
 
     LaunchedEffect(requested) {
@@ -120,12 +122,17 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
             openKey = target.openKey
             replyOnOpen = target.reply
             notesOpen = false
+            activityOpen = false
             TeamNav.requested.value = null
         }
     }
 
     val helper = helperId?.let { Helper.of(it) }
     when {
+        helper == null && activityOpen -> {
+            BackHandler { activityOpen = false }
+            AssistantActivityScreen(onBack = { activityOpen = false })
+        }
         helper == null && notesOpen -> {
             BackHandler { notesOpen = false }
             TeamNotesScreen(onBack = { notesOpen = false })
@@ -139,6 +146,7 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
             onDesk = {},
             onCall = {},
             onNotes = { notesOpen = true },
+            onActivity = { activityOpen = true },
             strip = { HelperStrip(onOpen = { helperId = it.id }) },
         )
         calling -> {
@@ -306,6 +314,7 @@ private fun ThreadScreen(
     onDesk: () -> Unit,
     onCall: () -> Unit,
     onNotes: (() -> Unit)? = null,
+    onActivity: (() -> Unit)? = null,
     strip: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -383,6 +392,11 @@ private fun ThreadScreen(
                 Helper.Basil -> OutlinedButton(onClick = { links.open("invoices") }) { Text("Invoices") }
                 Helper.Sage -> IconButton(onClick = onCall) { Icon(Icons.Outlined.Call, contentDescription = "Call Sage") }
                 Helper.Room, Helper.Assistant -> Unit
+            }
+            onActivity?.let {
+                IconButton(onClick = it) {
+                    Icon(Icons.Outlined.History, contentDescription = "What the Telegram assistant did")
+                }
             }
             onNotes?.let { IconButton(onClick = it) { Icon(Icons.Outlined.EditNote, contentDescription = "Team notes") } }
         }

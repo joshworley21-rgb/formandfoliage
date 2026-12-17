@@ -241,6 +241,18 @@ object TeamStore {
     @Serializable
     private data class Notes(val notes: List<Note> = emptyList())
 
+    /** A change the Telegram assistant made in the CRM. */
+    @Serializable
+    data class Activity(
+        val id: String,
+        val content: String,
+        val source: String = "telegram",
+        @SerialName("created_at") val createdAt: String,
+    )
+
+    @Serializable
+    private data class ActivityList(val activity: List<Activity> = emptyList())
+
     @Serializable
     private data class ErrorBody(val error: String? = null)
 
@@ -490,6 +502,11 @@ object TeamStore {
      * The owner's voice and rules, which Fern's posts and Ivy's replies follow.
      * isDefault: nothing saved in the app, so the website's writing rules apply.
      */
+    /** What the Telegram assistant changed in the last week, newest first. */
+    suspend fun loadActivity(): Result<List<Activity>> = runCatching {
+        call("activity", JsonObject(emptyMap()), ActivityList.serializer()).activity
+    }
+
     suspend fun loadNotes(): Result<List<Note>> = runCatching {
         call("notes", JsonObject(emptyMap()), Notes.serializer()).notes
     }
