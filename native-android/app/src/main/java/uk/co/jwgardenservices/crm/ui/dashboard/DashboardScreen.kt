@@ -28,7 +28,6 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.WbCloudy
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -100,8 +99,8 @@ import uk.co.jwgardenservices.crm.ui.common.SegmentedPillTabs
 
 private enum class HomeTab(val label: String) {
     Week("This week"),
-    Today("Today"),
     Cash("Cash flow"),
+    Weather("Weather"),
 }
 
 @Composable
@@ -179,7 +178,6 @@ fun DashboardScreen(
             !it.isBefore(weekStart) && !it.isAfter(weekEnd)
         } == true
     }
-    val todayJobs = scheduled.onDay(today)
     val weekHours = weekJobs.sumOf { it.durationMinutes / 60.0 }
 
     val outstanding = state.invoices.filter { it.status == "sent" }
@@ -189,6 +187,32 @@ fun DashboardScreen(
     val unbilledTotal = unbilled.sumOf { it.amount }
     val reminders = remember(state.jobs, state.invoices, state.visits, today) {
         buildReminderSummary(state.jobs, state.invoices, state.visits, today)
+    }
+
+    var needsOpen by rememberSaveable { mutableStateOf<NeedsYouKind?>(null) }
+    val teamWaiting by uk.co.jwgardenservices.crm.voice.TeamStore.waiting.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(Unit) { uk.co.jwgardenservices.crm.voice.TeamStore.loadWaiting() }
+    val toMark = remember(state.jobs) { jobsNeedingMarking(state.jobs).size }
+    val dueAgain = remember(state.clients, state.visits, state.jobs, today) {
+        uk.co.jwgardenservices.crm.domain.clientsDueAgain(state.clients, state.visits, state.jobs, today).size
+    }
+    val needsRows = buildList {
+        if (toMark > 0) add(NeedsYouRow(NeedsYouKind.Mark, plural(toMark, "visit") + " to mark as done"))
+        if (reminders.overdue.isNotEmpty()) {
+            add(
+                NeedsYouRow(
+                    NeedsYouKind.Money,
+                    plural(reminders.overdue.size, "invoice") + " overdue",
+                    opens = false,
+                    onClick = onOpenInvoices,
+                ),
+            )
+        } else if (unbilledTotal > 0.0) {
+            add(NeedsYouRow(NeedsYouKind.Money, "${money(unbilledTotal)} ready to invoice", opens = false, onClick = onOpenInvoices))
+        }
+        if (teamWaiting.isNotEmpty()) add(NeedsYouRow(NeedsYouKind.Team, plural(teamWaiting.size, "reply", "replies") + " from the team to check"))
+        if (state.parkedJobs.isNotEmpty()) add(NeedsYouRow(NeedsYouKind.OnHold, plural(state.parkedJobs.size, "visit") + " on hold to rebook"))
+        if (dueAgain > 0) add(NeedsYouRow(NeedsYouKind.DueAgain, plural(dueAgain, "client") + " due another visit"))
     }
 
     val series = (0..6).map { offset ->
@@ -273,39 +297,20 @@ fun DashboardScreen(
                 onFinish = { finishing = it },
             )
         }
-        // Straight under the next job: visits done but not yet marked, so the
-        // day's work is finished while it's fresh. (Changes still waiting for
-        // signal show in the banner above every screen.)
+        // Everything waiting on you, one line each. Tap a line for its card.
         item {
-            NeedsMarkingCard(state = state, viewModel = viewModel)
-        }
-
-        // Visits taken off the rota that still need a new date.
-        item {
-            OnHoldCard(state = state, viewModel = viewModel, today = today)
-        }
-
-        // What the team is waiting on you for: replies to send, quotes to nudge.
-        item {
-            uk.co.jwgardenservices.crm.ui.voice.TeamWaitingCard()
-        }
-
-        item {
-            ReminderBanner(
-                reminders = reminders,
-                unbilledTotal = unbilledTotal,
-                onClick = if (reminders.overdue.isEmpty() && unbilledTotal <= 0.0 &&
-                    reminders.tomorrowJobs.isNotEmpty()) onOpenSchedule else onOpenInvoices,
+            NeedsYouCard(
+                rows = needsRows,
+                open = needsOpen,
+                onToggle = { needsOpen = if (needsOpen == it) null else it },
             )
         }
-
-        item {
-            DueAgainCard(state = state, viewModel = viewModel)
-        }
-
-        // The week's weather: wind, rain and a spraying guide for planning.
-        item {
-            WeekWeatherCard(forecast = forecast, today = today)
+        when (needsOpen) {
+            NeedsYouKind.Mark -> item { NeedsMarkingCard(state = state, viewModel = viewModel) }
+            NeedsYouKind.OnHold -> item { OnHoldCard(state = state, viewModel = viewModel, today = today) }
+            NeedsYouKind.Team -> item { uk.co.jwgardenservices.crm.ui.voice.TeamWaitingCard() }
+            NeedsYouKind.DueAgain -> item { DueAgainCard(state = state, viewModel = viewModel) }
+            NeedsYouKind.Money, null -> Unit
         }
 
         // Week and month so far. "Logged" or "Logged + booked" by tap (and
@@ -396,13 +401,9 @@ fun DashboardScreen(
                             totals = weekTotals,
                             weekHours = weekHours,
                         )
-                        HomeTab.Today -> TodayPanel(
-                            jobs = todayJobs,
-                            clientNames = clientNames,
-                            overdue = overdue,
-                            clientName = { id -> clientNames[id] ?: "Client" },
-                            onOpenSchedule = onOpenSchedule,
-                        )
+                        HomeTab.Weather -> Box(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)) {
+                            WeekWeatherCard(forecast = forecast, today = today)
+                        }
                         HomeTab.Cash -> CashPanel(
                             outstanding = outstanding,
                             overdue = overdue,
@@ -463,62 +464,6 @@ private fun WorkValueFigure(label: String, amount: Double, detail: String, modif
             style = MaterialTheme.typography.bodySmall,
             color = palette.onForestMuted,
         )
-    }
-}
-
-/** What needs doing next, with the one ochre action on the screen. */
-@Composable
-private fun ReminderBanner(
-    reminders: uk.co.jwgardenservices.crm.domain.ReminderSummary,
-    unbilledTotal: Double,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val text = when {
-        reminders.overdue.isNotEmpty() ->
-            "${reminders.overdue.size} ${if (reminders.overdue.size == 1) "invoice" else "invoices"} overdue"
-        unbilledTotal > 0.0 -> "${money(unbilledTotal)} ready to invoice"
-        reminders.tomorrowJobs.isNotEmpty() ->
-            "${reminders.tomorrowJobs.size} booked tomorrow"
-        else -> "No reminders today"
-    }
-    val actionLabel = if (reminders.overdue.isEmpty() && unbilledTotal <= 0.0 &&
-        reminders.tomorrowJobs.isEmpty()
-    ) {
-        "+ Add"
-    } else {
-        "Review"
-    }
-    JwCard(
-        modifier = modifier.fillMaxWidth(),
-        onClick = onClick,
-        padding = PaddingValues(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .background(JwTheme.colors.track, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.PushPin,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            PillButton(label = actionLabel, onClick = onClick)
-        }
     }
 }
 
@@ -687,87 +632,6 @@ private fun SummaryRow(label: String, value: String, emphasis: Boolean = false) 
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Bold,
-        )
-    }
-}
-
-@Composable
-private fun TodayPanel(
-    jobs: List<ScheduledJob>,
-    clientNames: Map<String, String>,
-    overdue: List<Invoice>,
-    clientName: (String) -> String,
-    onOpenSchedule: () -> Unit,
-) {
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-        if (overdue.isNotEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(JwTokens.smallRadius),
-                color = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "${overdue.size} ${if (overdue.size == 1) "invoice is" else "invoices are"} overdue · ${money(overdue.sumOf { it.balance })}",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-        if (jobs.isEmpty()) {
-            Text(
-                text = "Nothing booked today. Tap Rota to book the first one.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp),
-            )
-        } else {
-            jobs.forEachIndexed { index, job ->
-                if (index > 0) HorizontalDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .background(
-                                if (index == 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
-                                CircleShape,
-                            ),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = clientNames[job.clientId] ?: "Client",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = "${parseTimestamp(job.startsAt)?.formatTime() ?: "—"} · ${job.durationMinutes} min",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        text = job.notes.orEmpty().take(24),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(80.dp),
-                        textAlign = TextAlign.End,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        PillButton(
-            label = "Open rota",
-            onClick = onOpenSchedule,
-            style = PillStyle.Quiet,
-            fill = true,
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
