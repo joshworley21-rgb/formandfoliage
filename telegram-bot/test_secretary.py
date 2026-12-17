@@ -265,6 +265,16 @@ async def main():
     WAITING.insert(0, {"id": "new", "speaker": "ivy", "content": "New enquiry from Bob", "urgent": True,
                        "actions": [{"type": "enquiry", "name": "Bob", "preview": "Can you quote a patio?"}], "created_at": "2"})
     await s.tick_updates(ctx); await s.tick_updates(ctx); show("pushed update (once)")
+    pushed = len(out)
+    WAITING.insert(0, {"id": "fyi", "speaker": "basil", "content": "1 invoice is **overdue**. It's in my thread.",
+                       "actions": [], "created_at": "3"})
+    await s.tick_updates(ctx); assert len(out) == pushed, "an ordinary update should wait for the briefing"
+    assert json.loads(s.state.kv("held_updates"))[0]["id"] == "fyi"; show("ordinary update held")
+    out.clear()
+    await s.flush_updates(ctx, 42)
+    assert out[0][0] == "PUSH 42: 📬 From the team (1)", out[0][0]
+    assert out[1][0] == "PUSH 42: <b>Basil</b> · Books\n1 invoice is <b>overdue</b>.", out[1][0]
+    assert json.loads(s.state.kv("held_updates")) == []; show("held updates delivered once")
 
     s.briefing = f"{now.hour:02d}:00"
     s.state.kv("briefed", "")
