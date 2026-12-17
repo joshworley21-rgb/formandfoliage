@@ -60,7 +60,10 @@ data class CrmUiState(
     val team: List<TeamMember> = emptyList(),
     val quotes: List<Quote> = emptyList(),
     val enquiries: List<Enquiry> = emptyList(),
+    /** Jobs on the rota (parked ones left out, see [parkedJobs]). */
     val jobs: List<ScheduledJob> = emptyList(),
+    /** Visits parked "on hold", waiting for a new date. */
+    val parkedJobs: List<ScheduledJob> = emptyList(),
     val runningCosts: List<RunningCost> = emptyList(),
     val settings: Settings? = null,
     val loading: Boolean = true,
@@ -120,7 +123,7 @@ class CrmViewModel(
         repository.observeClients(),
         repository.observeVisits(),
         repository.observeInvoices(),
-        repository.observeJobs(),
+        repository.observeAllJobs(),
         repository.observeSettings(),
     ) { clients, visits, invoices, jobs, settings ->
         Snapshot(clients, visits, invoices, jobs, settings)
@@ -166,7 +169,8 @@ class CrmViewModel(
             team = snapshot.team,
             quotes = snapshot.quotes,
             enquiries = snapshot.enquiries,
-            jobs = snapshot.jobs,
+            jobs = snapshot.jobs.filter { it.status != uk.co.jwgardenservices.crm.data.repository.ON_HOLD },
+            parkedJobs = snapshot.jobs.filter { it.status == uk.co.jwgardenservices.crm.data.repository.ON_HOLD },
             runningCosts = snapshot.runningCosts,
             settings = snapshot.settings,
             loading = false,

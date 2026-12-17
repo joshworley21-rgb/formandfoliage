@@ -53,11 +53,11 @@ class ReminderWorker(
 
         val database = DatabaseProvider.get(context)
         val summary = buildReminderSummary(
-            jobs = database.scheduledJobDao().observeAll().first(),
+            jobs = database.scheduledJobDao().observeAll().first().filter { it.status != uk.co.jwgardenservices.crm.data.repository.ON_HOLD },
             invoices = database.invoiceDao().observeAll().first(),
             visits = database.visitDao().observeAll().first(),
         )
-        val allJobs = database.scheduledJobDao().observeAll().first()
+        val allJobs = database.scheduledJobDao().observeAll().first().filter { it.status != uk.co.jwgardenservices.crm.data.repository.ON_HOLD }
         val marking = jobsNeedingMarking(allJobs)
         // Rain tomorrow only matters when there is work booked for it.
         val tomorrow = java.time.LocalDate.now().plusDays(1)

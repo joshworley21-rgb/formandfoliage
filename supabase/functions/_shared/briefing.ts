@@ -35,7 +35,9 @@ async function jobsLine(supabase: SupabaseClient, today: string): Promise<string
     .order("starts_at", { ascending: true })
     .limit(60);
   if (error) throw error;
-  const live = ((data ?? []) as JobRow[]).filter((job) => job.status !== "cancelled");
+  const live = ((data ?? []) as JobRow[]).filter(
+    (job) => job.status !== "cancelled" && job.status !== "on_hold",
+  );
   const on = (day: string) => live.filter((job) => londonDate(new Date(job.starts_at)) === day);
   const todayJobs = on(today);
   const tomorrow = on(addDays(today, 1));
