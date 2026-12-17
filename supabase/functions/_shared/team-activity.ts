@@ -87,6 +87,7 @@ export function roomDigest(
   return [...byHelper.entries()].map(([helper, items]) => {
     const first = items[0].replace(/[.!]?$/, ".");
     const more = items.length > 1 ? ` (and ${items.length - 1} more)` : "";
-    return { helper, text: `${first}${more} It's in my thread.` };
+    // The app opens the helper's chat when this is tapped, so no "see my thread".
+    return { helper, text: `${first}${more}` };
   });
 }

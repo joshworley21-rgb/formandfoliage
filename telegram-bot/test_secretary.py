@@ -265,6 +265,16 @@ async def main():
     WAITING.insert(0, {"id": "new", "speaker": "ivy", "content": "New enquiry from Bob", "urgent": True,
                        "actions": [{"type": "enquiry", "name": "Bob", "preview": "Can you quote a patio?"}], "created_at": "2"})
     await s.tick_updates(ctx); await s.tick_updates(ctx); show("pushed update (once)")
+    pushed = len(out)
+    WAITING.insert(0, {"id": "fyi", "speaker": "basil", "content": "1 invoice is **overdue**. It's in my thread.",
+                       "actions": [], "created_at": "3"})
+    await s.tick_updates(ctx); assert len(out) == pushed, "an ordinary update should wait for the briefing"
+    assert json.loads(s.state.kv("held_updates"))[0]["id"] == "fyi"; show("ordinary update held")
+    out.clear()
+    await s.flush_updates(ctx, 42)
+    assert out[0][0] == "PUSH 42: 📬 From the team (1)", out[0][0]
+    assert out[1][0] == "PUSH 42: <b>Basil</b> · Books\n1 invoice is <b>overdue</b>.", out[1][0]
+    assert json.loads(s.state.kv("held_updates")) == []; show("held updates delivered once")
 
     s.briefing = f"{now.hour:02d}:00"
     s.state.kv("briefed", "")
@@ -468,9 +478,9 @@ async def main():
     # ---- persona ----
     await s.on_text(upd(Msg("call yourself Mia")), ctx); show("name")
     TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m30", "helper": "room", "speaker": "basil", "content": "You're owed £80.", "actions": []}]})
-    await s.on_text(upd(Msg("what am I owed?")), ctx); assert out[-1][0].startswith("Mia: "); show("room speaks as Mia")
+    await s.on_text(upd(Msg("what am I owed?")), ctx); assert out[-1][0].startswith("<b>Mia</b>\n"); show("room speaks as Mia")
     TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m31", "helper": "ivy", "speaker": None, "content": "Inbox is clear.", "actions": []}]})
-    await s.on_text(upd(Msg("Ivy, anything new?")), ctx); assert out[-1][0].startswith("Ivy: "); show("teammate keeps name")
+    await s.on_text(upd(Msg("Ivy, anything new?")), ctx); assert out[-1][0].startswith("<b>Ivy</b> · Office\n"); show("teammate keeps name")
     await s.on_text(upd(Msg("use the team names")), ctx); out.clear()
 
     # ---- activity log ----

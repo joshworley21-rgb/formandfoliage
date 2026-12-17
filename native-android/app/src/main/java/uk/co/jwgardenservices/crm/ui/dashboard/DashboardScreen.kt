@@ -23,7 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Thunderstorm
 import androidx.compose.material.icons.outlined.AcUnit
-import androidx.compose.material.icons.outlined.Umbrella
+import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.WbCloudy
 import androidx.compose.material.icons.outlined.WbSunny
@@ -405,40 +405,43 @@ fun DashboardScreen(
                         HomeTab.Weather -> Box(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)) {
                             WeekWeatherCard(forecast = forecast, today = today)
                         }
-                        HomeTab.Cash -> CashPanel(
-                            outstanding = outstanding,
-                            overdue = overdue,
-                            unbilledTotal = unbilledTotal,
-                            unpaid = state.invoices.filter { it.status == "sent" },
-                            clientName = { id -> clientNames[id] ?: "Client" },
-                            today = today,
-                            onOpenInvoices = onOpenInvoices,
-                        )
+                        // Money in and what to put aside for tax, in one place.
+                        HomeTab.Cash -> Column {
+                            CashPanel(
+                                outstanding = outstanding,
+                                overdue = overdue,
+                                unbilledTotal = unbilledTotal,
+                                unpaid = state.invoices.filter { it.status == "sent" },
+                                clientName = { id -> clientNames[id] ?: "Client" },
+                                today = today,
+                                onOpenInvoices = onOpenInvoices,
+                            )
+                            Box(Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 4.dp)) {
+                                if (taxFromProfit) {
+                                    ProfitTaxPotBand(
+                                        invoices = state.invoices,
+                                        visits = state.visits,
+                                        annualRunningCosts = state.runningCosts.annualRunningCosts(),
+                                        today = today,
+                                        expectedProfit = expectedProfit.takeIf { it > 0 },
+                                        oneOffs = state.runningCosts,
+                                    )
+                                } else {
+                                    FlatTaxPotBand(
+                                        ratePercent = taxRate,
+                                        fullInvoice = taxOnFullInvoice,
+                                        paymentsOnAccount = paymentsOnAccount,
+                                        invoices = state.invoices,
+                                        visits = state.visits,
+                                        today = today,
+                                    )
+                                }
+                            }
+                        }
                     }
             }
         }
 
-        item {
-            if (taxFromProfit) {
-                ProfitTaxPotBand(
-                    invoices = state.invoices,
-                    visits = state.visits,
-                    annualRunningCosts = state.runningCosts.annualRunningCosts(),
-                    today = today,
-                    expectedProfit = expectedProfit.takeIf { it > 0 },
-                    oneOffs = state.runningCosts,
-                )
-            } else {
-                FlatTaxPotBand(
-                    ratePercent = taxRate,
-                    fullInvoice = taxOnFullInvoice,
-                    paymentsOnAccount = paymentsOnAccount,
-                    invoices = state.invoices,
-                    visits = state.visits,
-                    today = today,
-                )
-            }
-        }
 
         }
         }
@@ -927,7 +930,7 @@ private fun TodayWeather(day: uk.co.jwgardenservices.crm.domain.DayRain?) {
         uk.co.jwgardenservices.crm.domain.Sky.PartCloud -> androidx.compose.material.icons.Icons.Outlined.WbCloudy to "Partly cloudy"
         uk.co.jwgardenservices.crm.domain.Sky.Cloud -> androidx.compose.material.icons.Icons.Outlined.Cloud to "Cloudy"
         uk.co.jwgardenservices.crm.domain.Sky.Fog -> androidx.compose.material.icons.Icons.Outlined.Cloud to "Foggy"
-        uk.co.jwgardenservices.crm.domain.Sky.Rain -> androidx.compose.material.icons.Icons.Outlined.Umbrella to "Rain"
+        uk.co.jwgardenservices.crm.domain.Sky.Rain -> androidx.compose.material.icons.Icons.Outlined.WaterDrop to "Rain"
         uk.co.jwgardenservices.crm.domain.Sky.Snow -> androidx.compose.material.icons.Icons.Outlined.AcUnit to "Snow"
         uk.co.jwgardenservices.crm.domain.Sky.Storm -> androidx.compose.material.icons.Icons.Outlined.Thunderstorm to "Thunderstorms"
     }

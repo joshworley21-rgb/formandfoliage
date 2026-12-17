@@ -38,6 +38,10 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.AssistChip
@@ -147,6 +151,7 @@ fun TeamScreen(viewModel: CrmViewModel, onOpenSettings: (() -> Unit)? = null) {
             onCall = {},
             onNotes = { notesOpen = true },
             onActivity = { activityOpen = true },
+            onOpenHelper = { helperId = it.id },
             strip = { HelperStrip(onOpen = { helperId = it.id }) },
         )
         calling -> {
@@ -277,6 +282,11 @@ private fun HelperStrip(onOpen: (Helper) -> Unit) {
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = JwTokens.screenPadding, vertical = 8.dp),
     ) {
+        Text(
+            "Chat with:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Helper.team.filter { it != Helper.Room }.forEach { helper ->
             val unread = threads.firstOrNull { it.helper == helper.id }?.unread ?: 0
             Surface(
@@ -287,18 +297,26 @@ private fun HelperStrip(onOpen: (Helper) -> Unit) {
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "${helper.title}, ${helper.role}" +
+                                if (unread > 0) ", $unread new" else ""
+                        },
                 ) {
-                    Avatar(helper, size = 24)
-                    Spacer(Modifier.width(6.dp))
                     Text(
-                        "${helper.title} · ${helper.role}",
+                        helper.title,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
                     )
                     if (unread > 0) {
                         Spacer(Modifier.width(6.dp))
-                        Badge { Text(if (unread > 9) "9+" else unread.toString()) }
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error),
+                        )
                     }
                 }
             }
@@ -315,6 +333,7 @@ private fun ThreadScreen(
     onCall: () -> Unit,
     onNotes: (() -> Unit)? = null,
     onActivity: (() -> Unit)? = null,
+    onOpenHelper: ((Helper) -> Unit)? = null,
     strip: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -335,8 +354,10 @@ private fun ThreadScreen(
         loading = false
         TeamStore.markRead(helper)
     }
-    LaunchedEffect(messages.size, busy) {
-        val count = messages.size + if (busy) 1 else 0
+    val rows = remember(messages) { chatRows(messages) }
+    LaunchedEffect(rows.size, busy) {
+        // The empty/loading line is one item before the messages when shown.
+        val count = rows.size + (if (busy) 1 else 0) + (if (messages.isEmpty()) 1 else 0)
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
 
@@ -376,7 +397,11 @@ private fun ThreadScreen(
             Avatar(helper, size = 36)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(helper.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (helper == Helper.Room) "Team" else helper.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Text(
                     helper.about,
                     style = MaterialTheme.typography.labelSmall,
@@ -393,12 +418,30 @@ private fun ThreadScreen(
                 Helper.Sage -> IconButton(onClick = onCall) { Icon(Icons.Outlined.Call, contentDescription = "Call Sage") }
                 Helper.Room, Helper.Assistant -> Unit
             }
-            onActivity?.let {
-                IconButton(onClick = it) {
-                    Icon(Icons.Outlined.History, contentDescription = "What the Telegram assistant did")
+            if (onNotes != null || onActivity != null) {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "More")
+                    }
+                    androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        onNotes?.let { open ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Team notes") },
+                                leadingIcon = { Icon(Icons.Outlined.EditNote, contentDescription = null) },
+                                onClick = { menu = false; open() },
+                            )
+                        }
+                        onActivity?.let { open ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("What Telegram did") },
+                                leadingIcon = { Icon(Icons.Outlined.History, contentDescription = null) },
+                                onClick = { menu = false; open() },
+                            )
+                        }
+                    }
                 }
             }
-            onNotes?.let { IconButton(onClick = it) { Icon(Icons.Outlined.EditNote, contentDescription = "Team notes") } }
         }
         strip?.invoke()
         HorizontalDivider()
@@ -409,7 +452,7 @@ private fun ThreadScreen(
                 .weight(1f)
                 .fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = JwTokens.screenPadding, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (loading && messages.isEmpty()) {
                 item {
@@ -433,14 +476,19 @@ private fun ThreadScreen(
                     )
                 }
             }
-            items(messages, key = { it.id }) { message ->
-                MessageBlock(
-                    message = message,
-                    inRoom = helper == Helper.Room,
-                    viewModel = viewModel,
-                    onDone = { index -> scope.launch { TeamStore.markDone(message, index) } },
-                    onOpen = { links.open(it) },
-                )
+            items(rows, key = { it.key }) { row ->
+                when (row) {
+                    is ChatRow.Day -> DayDivider(row.label)
+                    is ChatRow.Item -> MessageBlock(
+                        message = row.message,
+                        inRoom = helper == Helper.Room,
+                        onOpenHelper = onOpenHelper,
+                        viewModel = viewModel,
+                        onDone = { index -> scope.launch { TeamStore.markDone(row.message, index) } },
+                        onOpen = { links.open(it) },
+                        first = row.first,
+                    )
+                }
             }
             if (busy) {
                 item {
@@ -514,55 +562,97 @@ private fun ThreadScreen(
 private fun MessageBlock(
     message: TeamMessage,
     inRoom: Boolean,
+    onOpenHelper: ((Helper) -> Unit)? = null,
     viewModel: CrmViewModel,
     onDone: (Int) -> Unit,
     onOpen: (String) -> Unit,
+    first: Boolean = true,
 ) {
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val fromOwner = message.fromOwner
+    val speaker = message.speakerHelper
+    // Like any messaging app: theirs on the left with a face, yours on the right.
+    // A run of messages from the same person shows the face and name once.
+    val indent = if (fromOwner) 0.dp else AVATAR + 8.dp
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = if (first) 10.dp else 0.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         if (message.content.isNotBlank()) {
+            val opensChat = !fromOwner && inRoom && onOpenHelper != null &&
+                speaker != Helper.Room && speaker != Helper.Assistant
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = if (message.fromOwner) Arrangement.End else Arrangement.Start,
+                horizontalArrangement = if (fromOwner) Arrangement.End else Arrangement.Start,
+                verticalAlignment = Alignment.Top,
             ) {
+                if (!fromOwner) {
+                    if (first) Avatar(speaker, size = AVATAR.value.toInt()) else Spacer(Modifier.width(AVATAR))
+                    Spacer(Modifier.width(8.dp))
+                }
                 Surface(
-                    shape = RoundedCornerShape(JwTokens.cardRadius),
+                    onClick = { if (opensChat) onOpenHelper?.invoke(speaker) },
+                    enabled = opensChat,
+                    shape = bubbleShape(fromOwner, first),
                     color = when {
-                        message.fromOwner -> MaterialTheme.colorScheme.primaryContainer
+                        fromOwner -> MaterialTheme.colorScheme.primaryContainer
                         message.urgent -> MaterialTheme.colorScheme.errorContainer
-                        else -> MaterialTheme.colorScheme.surfaceVariant
+                        else -> MaterialTheme.colorScheme.surface
                     },
-                    modifier = Modifier.widthIn(max = 330.dp),
+                    border = if (fromOwner) null else androidx.compose.foundation.BorderStroke(JwTokens.hairline, JwTheme.colors.cardBorder),
+                    modifier = Modifier.widthIn(max = 300.dp),
                 ) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
-                        if (!message.fromOwner && inRoom && message.speakerHelper != Helper.Room) {
+                    Column(
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (!fromOwner && first && speaker != Helper.Room) {
                             Text(
-                                message.speakerHelper.title,
+                                if (speaker == Helper.Assistant) speaker.title else "${speaker.title} · ${speaker.role}",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                         }
-                        Text(withBold(message.content), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            shortTime(message.createdAt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.End),
-                        )
+                        // Older room posts end "It's in my thread."; the tap says that now.
+                        val body = if (inRoom) message.content.removeSuffix(" It's in my thread.") else message.content
+                        Text(withBold(body), style = MaterialTheme.typography.bodyLarge)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                            if (opensChat) {
+                                Text(
+                                    "Open ${speaker.title}'s chat ›",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            Spacer(Modifier.weight(1f, fill = false))
+                            Text(
+                                clockTime(message.createdAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
         }
         // Emails and enquiries as compact cards; likely sales pitches folded into one.
         val pitches = message.actions.withIndex().filter { (_, a) -> a.type == "email" && a.category == "spam" }
-        message.actions.forEachIndexed { index, action ->
-            when {
-                action.type == "email" && action.category == "spam" -> Unit
-                action.type == "email" || action.type == "enquiry" -> MessageCard(action = action, onOpen = onOpen)
-                else -> ActionCard(action = action, viewModel = viewModel, onDone = { onDone(index) }, onOpen = onOpen)
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = indent),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            message.actions.forEachIndexed { index, action ->
+                when {
+                    action.type == "email" && action.category == "spam" -> Unit
+                    action.type == "email" || action.type == "enquiry" -> MessageCard(action = action, onOpen = onOpen)
+                    else -> ActionCard(action = action, viewModel = viewModel, onDone = { onDone(index) }, onOpen = onOpen)
+                }
             }
-        }
-        if (pitches.isNotEmpty()) {
-            PitchGroup(actions = pitches.map { it.value }, onOpen = onOpen)
+            if (pitches.isNotEmpty()) {
+                PitchGroup(actions = pitches.map { it.value }, onOpen = onOpen)
+            }
         }
     }
 }
@@ -626,6 +716,90 @@ fun TeamWaitingCard(modifier: Modifier = Modifier) {
 }
 
 private val TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.UK)
+private val DAY_HEADING = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.UK)
+private val AVATAR = 32.dp
+
+/** A line in a chat: a day heading, or a message (first = starts a run from that person). */
+private sealed interface ChatRow {
+    val key: String
+
+    data class Day(val label: String) : ChatRow {
+        override val key get() = "day-$label"
+    }
+
+    data class Item(val message: TeamMessage, val first: Boolean) : ChatRow {
+        override val key get() = message.id
+    }
+}
+
+/**
+ * Day headings between days, and runs: messages from the same person within
+ * ten minutes show their face and name once.
+ */
+private fun chatRows(messages: List<TeamMessage>): List<ChatRow> {
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val out = mutableListOf<ChatRow>()
+    var lastDay: LocalDate? = null
+    var prev: TeamMessage? = null
+    var prevAt: java.time.Instant? = null
+    for (m in messages) {
+        val at = parseTimestamp(m.createdAt)
+        val day = at?.atZone(zone)?.toLocalDate()
+        val newDay = day != null && day != lastDay
+        if (newDay && day != null) {
+            out += ChatRow.Day(
+                when (day) {
+                    today -> "Today"
+                    today.minusDays(1) -> "Yesterday"
+                    else -> day.format(DAY_HEADING)
+                },
+            )
+            lastDay = day
+        }
+        val p = prev
+        val sameRun = p != null && !newDay && p.fromOwner == m.fromOwner &&
+            (m.fromOwner || p.speakerHelper == m.speakerHelper) &&
+            at != null && prevAt != null && java.time.Duration.between(prevAt, at).toMinutes() < 10
+        out += ChatRow.Item(m, first = !sameRun)
+        prev = m
+        prevAt = at
+    }
+    return out
+}
+
+private fun clockTime(iso: String): String =
+    parseTimestamp(iso)?.atZone(ZoneId.systemDefault())?.format(TIME) ?: ""
+
+/** Rounded, with a tighter corner on the speaker's side, like a chat bubble. */
+private fun bubbleShape(fromOwner: Boolean, first: Boolean): RoundedCornerShape {
+    val big = 18.dp
+    val small = 6.dp
+    return if (fromOwner) {
+        RoundedCornerShape(topStart = big, topEnd = if (first) small else big, bottomEnd = big, bottomStart = big)
+    } else {
+        RoundedCornerShape(topStart = if (first) small else big, topEnd = big, bottomEnd = big, bottomStart = big)
+    }
+}
+
+@Composable
+private fun DayDivider(label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp),
+    ) {
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .padding(horizontal = 10.dp)
+                .semantics { heading() },
+        )
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
 private val DAY = DateTimeFormatter.ofPattern("d MMM", Locale.UK)
 
 private fun shortTime(iso: String): String {

@@ -351,7 +351,8 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
             // Only on Home: elsewhere it covered the bottom of lists, and the Team tab is one tap away.
             if (!isStaff && !assistantOpen && currentRoute == AppDestination.Dashboard.route) {
                 AssistantBubble(
-                    onClick = { assistantOpen = true },
+                    // One chat for everything: the button opens the Team chat.
+                    onClick = { secretaryLinks.open("team") },
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = JwTokens.screenPadding, bottom = JwTokens.screenPadding),
