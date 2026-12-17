@@ -432,10 +432,6 @@ fun SettingsScreen(
             }
         }
 
-        if (group == SettingsGroup.WORK) item {
-            CalendarSyncSection()
-        }
-
         if (group == SettingsGroup.BUSINESS) item {
             SectionCard(
                 title = "Business details",
@@ -574,7 +570,7 @@ fun SettingsScreen(
             }
         }
 
-        if (group == SettingsGroup.BUSINESS) item {
+        if (group == SettingsGroup.WORK) item {
             SectionCard(
                 title = "Working week",
                 subtitle = "The days you work and when you start. The team, the rota and the Telegram assistant all use these.",
@@ -669,7 +665,7 @@ fun SettingsScreen(
             }
         }
 
-        if (group == SettingsGroup.BUSINESS) item {
+        if (group == SettingsGroup.ASSISTANT) item {
             SectionCard(
                 title = "Business knowledge",
                 subtitle = "What Secretary knows about what you do.",
@@ -1114,6 +1110,10 @@ fun SettingsScreen(
             SiteTrackingCard()
         }
 
+        if (group == SettingsGroup.WORK) item {
+            CalendarSyncSection()
+        }
+
         if (group == SettingsGroup.APP) item {
             SectionCard(
                 title = "Security",
@@ -1310,10 +1310,10 @@ enum class SettingsGroup(
     val summary: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
 ) {
-    BUSINESS("Your business", "Name, logo, website and what the AI knows", Icons.Outlined.Business),
+    BUSINESS("Your business", "Name, logo, website and enquiries", Icons.Outlined.Business),
     MONEY("Invoices and money", "Invoicing, emails, quotes, tax and exports", Icons.AutoMirrored.Outlined.ReceiptLong),
-    WORK("Your working day", "Time on site and calendar", Icons.Outlined.Place),
-    ASSISTANT("Assistant and team", "Voice, AI models and who can sign in", Icons.Outlined.Mic),
+    WORK("Your working day", "Working week, time on site and calendar", Icons.Outlined.Place),
+    ASSISTANT("Assistant and team", "What it knows, its voice, and who can sign in", Icons.Outlined.Mic),
     APP("This phone", "Appearance, app lock and updates", Icons.Outlined.PhoneAndroid),
 }
 
