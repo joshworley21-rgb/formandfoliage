@@ -502,6 +502,44 @@ object TeamStore {
      * The owner's voice and rules, which Fern's posts and Ivy's replies follow.
      * isDefault: nothing saved in the app, so the website's writing rules apply.
      */
+    /** A general reminder: "charge the batteries". No time means it's just on the list. */
+    @Serializable
+    data class Reminder(
+        val id: String,
+        val text: String,
+        @SerialName("due_at") val dueAt: String? = null,
+        val repeat: String = "none",
+        val source: String = "app",
+    )
+
+    @Serializable
+    private data class ReminderList(val reminders: List<Reminder> = emptyList())
+
+    /**
+     * Open reminders, after an optional change: op is "save" (add, or change
+     * when id is given), "done" (tick off; a repeating one moves to its next
+     * time) or "delete". Soonest first; ones with no time at the end.
+     */
+    suspend fun reminders(
+        op: String? = null,
+        id: String? = null,
+        text: String? = null,
+        dueAt: String? = null,
+        repeat: String? = null,
+    ): Result<List<Reminder>> = runCatching {
+        call(
+            "reminders",
+            buildJsonObject {
+                if (op != null) put("op", op)
+                if (id != null) put("id", id)
+                if (text != null) put("text", text)
+                if (op == "save") put("due_at", dueAt ?: "")
+                if (repeat != null) put("repeat", repeat)
+            },
+            ReminderList.serializer(),
+        ).reminders
+    }
+
     /** What the Telegram assistant changed in the last week, newest first. */
     suspend fun loadActivity(): Result<List<Activity>> = runCatching {
         call("activity", JsonObject(emptyMap()), ActivityList.serializer()).activity

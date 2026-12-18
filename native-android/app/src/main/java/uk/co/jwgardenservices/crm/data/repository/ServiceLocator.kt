@@ -44,6 +44,7 @@ object ServiceLocator {
             uk.co.jwgardenservices.crm.data.site.SiteWorker.schedule(appContext)
         }
         uk.co.jwgardenservices.crm.voice.TeamWorker.schedule(appContext)
+        uk.co.jwgardenservices.crm.data.reminders.ReminderSyncWorker.schedule(appContext)
         uk.co.jwgardenservices.crm.data.prices.PriceListScheduler.ensureMonthly(appContext)
     }
 

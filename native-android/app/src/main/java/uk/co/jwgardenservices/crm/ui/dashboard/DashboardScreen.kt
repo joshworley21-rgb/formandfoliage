@@ -110,6 +110,7 @@ fun DashboardScreen(
     onOpenInvoices: () -> Unit,
     onOpenSecretary: () -> Unit = {},
     onOpenBusiness: () -> Unit = {},
+    onOpenReminders: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val today by androidx.compose.runtime.produceState(LocalDate.now()) {
@@ -196,7 +197,17 @@ fun DashboardScreen(
     val dueAgain = remember(state.clients, state.visits, state.jobs, today) {
         uk.co.jwgardenservices.crm.domain.clientsDueAgain(state.clients, state.visits, state.jobs, today).size
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val generalReminders by uk.co.jwgardenservices.crm.data.reminders.ReminderStore.items.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        uk.co.jwgardenservices.crm.data.reminders.ReminderStore.loadCached(context)
+        uk.co.jwgardenservices.crm.data.reminders.ReminderStore.refresh(context)
+    }
+    val remindersToday = uk.co.jwgardenservices.crm.data.reminders.remindersDueToday(generalReminders, today)
     val needsRows = buildList {
+        if (remindersToday > 0) {
+            add(NeedsYouRow(NeedsYouKind.Reminders, plural(remindersToday, "reminder") + " for today", opens = false, onClick = onOpenReminders))
+        }
         if (toMark > 0) add(NeedsYouRow(NeedsYouKind.Mark, plural(toMark, "visit") + " to mark as done"))
         if (reminders.overdue.isNotEmpty()) {
             add(
@@ -311,7 +322,7 @@ fun DashboardScreen(
             NeedsYouKind.OnHold -> item { OnHoldCard(state = state, viewModel = viewModel, today = today) }
             NeedsYouKind.Team -> item { uk.co.jwgardenservices.crm.ui.voice.TeamWaitingCard() }
             NeedsYouKind.DueAgain -> item { DueAgainCard(state = state, viewModel = viewModel) }
-            NeedsYouKind.Money, null -> Unit
+            NeedsYouKind.Money, NeedsYouKind.Reminders, null -> Unit
         }
 
         // Week and month so far. "Logged" or "Logged + booked" by tap (and

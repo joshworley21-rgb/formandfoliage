@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Form &amp; Foliage</string>
+    <string name="widget_reminders_title">Reminders</string>
+    <string name="widget_reminders_empty">Nothing to remember. Tap + to add one.</string>
+    <string name="widget_reminders_description">Your reminders, with a tap to tick one off.</string>
+    <string name="widget_add">Add a reminder</string>
+    <string name="widget_tick">Tick off</string>
 </resources>

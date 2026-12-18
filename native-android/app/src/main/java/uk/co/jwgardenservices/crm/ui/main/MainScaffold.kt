@@ -130,6 +130,19 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
             PendingNavigation.openBilling.value = false
         }
     }
+    val openReminders by PendingNavigation.openReminders.collectAsStateWithLifecycle()
+    var addReminderOnOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(openReminders) {
+        val request = openReminders
+        if (request != null && !isStaff) {
+            addReminderOnOpen = request == "add"
+            navController.navigate(AppDestination.Reminders.route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+            }
+            PendingNavigation.openReminders.value = null
+        }
+    }
     val pendingSend by PendingNavigation.sendInvoice.collectAsStateWithLifecycle()
     LaunchedEffect(pendingSend) {
         if (pendingSend != null && !isStaff) {
@@ -302,6 +315,7 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                             onOpenInvoices = { navigate(AppDestination.Invoices) },
                             onOpenSecretary = { secretaryLinks.open("talk") },
                             onOpenBusiness = { navigate(AppDestination.Business) },
+                            onOpenReminders = { navigate(AppDestination.Reminders) },
                         )
                     }
                     composable(AppDestination.Business.route) {
@@ -335,6 +349,12 @@ fun MainScaffold(onSignOut: () -> Unit, isStaff: Boolean) {
                         TeamScreen(
                             viewModel = crmViewModel,
                             onOpenSettings = { navController.navigate("assistant-settings") },
+                        )
+                    }
+                    composable(AppDestination.Reminders.route) {
+                        uk.co.jwgardenservices.crm.ui.reminders.RemindersScreen(
+                            startAdding = addReminderOnOpen,
+                            onStartedAdding = { addReminderOnOpen = false },
                         )
                     }
                     composable(AppDestination.Settings.route) {
@@ -575,6 +595,9 @@ private fun PendingWritesBanner(count: Int, offline: Boolean, onClick: () -> Uni
 object PendingNavigation {
     val openHome = kotlinx.coroutines.flow.MutableStateFlow(false)
     val openBilling = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /** The reminders widget: "list" opens Reminders, "add" opens it with the add box. */
+    val openReminders = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     /** The 5pm wrap-up: Home, with today's visits ready to confirm. */
     val openWrapUp = kotlinx.coroutines.flow.MutableStateFlow(false)

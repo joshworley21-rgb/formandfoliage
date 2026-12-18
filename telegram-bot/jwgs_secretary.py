@@ -1018,14 +1018,48 @@ def parse_cancel(text, now):
     return None
 
 
+REPEAT_RE = re.compile(r"\s(?:every|each)\s+(?P<what>week\s*days?|days?|mornings?|evenings?|nights?|weeks?|months?|"
+                       + "|".join(WEEKDAYS) + r")\b", re.IGNORECASE)
+REPEAT_TIMES = {"morning": (8, 0), "evening": (18, 0), "night": (20, 0)}
+
+
 def parse_reminder(text, now):
-    """'remind me at 8 tomorrow to call Hazel' -> (when, 'call Hazel'), or (None, task) if no time found."""
+    """'remind me every evening at 6 to charge the batteries' -> (when, 'charge the batteries', 'daily').
+
+    when is None when no time was given ('remind me to order bark'): that's a
+    list item. repeat is none, daily, weekdays, weekly or monthly.
+    """
     m = re.match(r"^\s*(?:please\s+)?remind\s+me\s+(?P<rest>.+)$", text or "", re.IGNORECASE | re.DOTALL)
     if not m:
         return None
-    when, task, _, _ = extract_when(m.group("rest"), now)
+    rest = " " + m.group("rest") + " "
+    repeat, default_hm = "none", (8, 0)
+    rm = REPEAT_RE.search(rest)
+    if rm:
+        what = re.sub(r"\s+", "", rm.group("what").lower()).rstrip("s")
+        rest = rest[:rm.start()] + " " + rest[rm.end():]
+        if what in ("day", "morning", "evening", "night"):
+            repeat = "daily"
+            default_hm = REPEAT_TIMES.get(what, (8, 0))
+        elif what == "weekday":
+            repeat = "weekdays"
+        elif what == "week":
+            repeat = "weekly"
+        elif what == "month":
+            repeat = "monthly"
+        else:  # "every friday": weekly, starting the next Friday
+            repeat = "weekly"
+            rest += f" on {what}"
+    when, task, _, _ = extract_when(rest, now, default_hm)
     task = re.sub(r"^(?:to|that|about)\s+", "", task, flags=re.IGNORECASE)
-    return when, task or "your reminder"
+    if repeat != "none" and when is None:
+        when = datetime.combine(now.date(), datetime.min.time(), tzinfo=TZ).replace(hour=default_hm[0], minute=default_hm[1])
+        if when <= now:
+            when += timedelta(days=1)
+    return when, task or "your reminder", repeat
+
+
+REPEAT_WORDS = {"daily": "every day", "weekdays": "every weekday", "weekly": "every week", "monthly": "every month"}
 
 
 BOOK_RE = re.compile(r"^\s*(?:please\s+)?(?:(?:book|schedule|pencil)\s+(?:in\s+)?(?P<rest>.+)|put\s+(?P<rest2>.+?)\s+in(?:\s+(?:for|on))?\s+(?P<when2>.+))$",
@@ -1167,11 +1201,13 @@ HELP = (
     "• invoice Hazel\n"
     "• Tom paid £120\n"
     "• remind me at 8 tomorrow to call Hazel\n"
+    "• remind me every evening at 6 to charge the batteries\n"
+    "• remind me to order bark (no time: it goes on your list)\n"
     "• what did you do today?\n\n"
-    "Menu: /today  /tomorrow  /owed  /done\n\n"
+    "Menu: /today  /tomorrow  /owed  /reminders  /done\n\n"
     "Anything else goes to the team. Start with a name (Ivy, Rowan, Fern, Basil, Sage) to ask one of them.\n"
     "Team updates arrive with the morning and evening messages; urgent ones, new enquiries and missed calls straight away.\n\n"
-    "Also: /week  /unbilled  /reminders  /memory  /goals  /disk  /update"
+    "Also: /week  /unbilled  /memory  /goals  /disk  /update"
 )
 
 # Light models, so voice notes don't use the app's main chat allowance. Override with GEMINI_VOICE_MODELS.
@@ -1311,19 +1347,108 @@ class Secretary:
         except Exception as e:
             await self.fail(update, e)
 
+    async def add_reminder(self, msg, chat_id, task, when, repeat="none"):
+        """Into the shared list (app, widget and here). Only if the CRM can't be reached
+        does a timed one fall back to this server's own list."""
+        try:
+            await self.sb.fn("team", {"action": "reminders", "op": "save", "text": task, "source": "telegram",
+                                      "due_at": when.isoformat() if when else "", "repeat": repeat})
+        except Exception:
+            log.warning("Couldn't save the reminder to the CRM", exc_info=True)
+            if not when:
+                await msg.reply_text("Sorry, I couldn't reach the CRM to add that. Try again in a minute.")
+                return
+            with self.state.db() as c:
+                c.execute("INSERT INTO reminders(chat_id, due_at, text) VALUES(?,?,?)",
+                          (chat_id, when.isoformat(timespec="minutes"), task))
+        if not when:
+            self.did(f"Added to reminders: {task}")
+            await msg.reply_text(f"📝 Added to your reminders: {task}\nIt's on the app's widget too. Tick it off there or with /reminders.")
+            return
+        every = f", {REPEAT_WORDS[repeat]}" if repeat in REPEAT_WORDS else ""
+        self.did(f"Reminder set for {when:%a %d %b %H:%M}{every}: {task}")
+        await msg.reply_text(f"⏰ I'll remind you {when:%a %d %b at %H:%M}{every}: {task}")
+
     async def cmd_reminders(self, update, context):
         if not self.ok(update):
             return
+        try:
+            data = await self.sb.fn("team", {"action": "reminders"})
+            shared = data.get("reminders") or []
+        except Exception:
+            log.warning("Couldn't load reminders", exc_info=True)
+            shared = []
         with self.state.db() as c:
-            rows = c.execute("SELECT * FROM reminders WHERE sent=0 ORDER BY due_at").fetchall()
-        if not rows:
-            await update.message.reply_text("No reminders set.")
+            local = c.execute("SELECT * FROM reminders WHERE sent=0 ORDER BY due_at").fetchall()
+        if not shared and not local:
+            await update.message.reply_text("No reminders. Say \"remind me to…\" to add one.")
             return
-        for r in rows:
+        for r in shared:
+            due = ""
+            if r.get("due_at"):
+                at = datetime.fromisoformat(r["due_at"].replace("Z", "+00:00")).astimezone(TZ)
+                due = f"{at:%a %d %b %H:%M}" + (f", {REPEAT_WORDS[r['repeat']]}" if r.get("repeat") in REPEAT_WORDS else "") + ": "
+            done = self.state.put({"t": "rem_done", "id": r["id"], "text": r["text"]})
+            await update.message.reply_text(f"⏰ {due}{r['text']}" if due else f"📝 {r['text']}",
+                                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✓ Done", callback_data=done)]]))
+        for r in local:
             when = datetime.fromisoformat(r["due_at"])
             key = self.state.put({"t": "rm_cancel", "id": r["id"]})
             await update.message.reply_text(f"⏰ {when:%a %d %b %H:%M}: {r['text']}",
                                             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data=key)]]))
+
+    async def tick_shared_reminders(self, context):
+        """Send each reminder from the shared list once when it's due, with Done and Tomorrow."""
+        chat = self.owner_chat()
+        if not chat:
+            return
+        await self._move_local_reminders()
+        now = datetime.now(timezone.utc)
+        try:
+            rows = await self.sb.select("owner_reminders", {
+                "select": "id,text,due_at,repeat,notified_at", "done_at": "is.null",
+                "due_at": f"lte.{now.isoformat()}", "order": "due_at.asc", "limit": "20"})
+        except Exception:
+            log.debug("Couldn't check reminders", exc_info=True)
+            return
+        for r in rows:
+            due = datetime.fromisoformat(r["due_at"].replace("Z", "+00:00"))
+            sent = r.get("notified_at")
+            if sent and datetime.fromisoformat(sent.replace("Z", "+00:00")) >= due:
+                continue
+            try:
+                await self.sb.rest("PATCH", "owner_reminders", params={"id": f"eq.{r['id']}"},
+                                   body={"notified_at": now.isoformat()}, prefer="return=minimal")
+            except Exception:
+                log.warning("Couldn't mark reminder sent", exc_info=True)
+                continue
+            done = self.state.put({"t": "rem_done", "id": r["id"], "text": r["text"]})
+            later = self.state.put({"t": "rem_later", "id": r["id"], "text": r["text"],
+                                    "due_at": r["due_at"], "repeat": r.get("repeat") or "none"})
+            every = f"\n({REPEAT_WORDS[r['repeat']]})" if r.get("repeat") in REPEAT_WORDS else ""
+            await context.bot.send_message(chat, f"⏰ {r['text']}{every}", reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("✓ Done", callback_data=done),
+                InlineKeyboardButton("Tomorrow", callback_data=later)]]))
+
+    async def _move_local_reminders(self):
+        """Once: reminders set before the shared list existed move into it."""
+        if self.state.kv("reminders_moved"):
+            return
+        with self.state.db() as c:
+            rows = c.execute("SELECT * FROM reminders WHERE sent=0").fetchall()
+        for r in rows:
+            try:
+                when = datetime.fromisoformat(r["due_at"])
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=TZ)
+                await self.sb.fn("team", {"action": "reminders", "op": "save", "text": r["text"],
+                                          "source": "telegram", "due_at": when.isoformat(), "repeat": "none"})
+                with self.state.db() as c:
+                    c.execute("DELETE FROM reminders WHERE id=?", (r["id"],))
+            except Exception:
+                log.warning("Couldn't move a reminder yet", exc_info=True)
+                return
+        self.state.kv("reminders_moved", "1")
 
     # ---- messages ----
 
@@ -1403,15 +1528,8 @@ class Secretary:
 
             r = parse_reminder(text, datetime.now(TZ))
             if r:
-                when, task = r
-                if not when:
-                    await msg.reply_text("When should I remind you? e.g. remind me at 8 tomorrow to call Hazel")
-                    return
-                with self.state.db() as c:
-                    c.execute("INSERT INTO reminders(chat_id, due_at, text) VALUES(?,?,?)",
-                              (update.effective_chat.id, when.isoformat(timespec="minutes"), task))
-                self.did(f"Reminder set for {when:%a %d %b %H:%M}: {task}")
-                await msg.reply_text(f"⏰ I'll remind you {when:%a %d %b at %H:%M}: {task}")
+                when, task, repeat = r
+                await self.add_reminder(msg, update.effective_chat.id, task, when, repeat)
                 return
 
             b = parse_booking(text, datetime.now(TZ))
@@ -2207,6 +2325,17 @@ class Secretary:
                 await msg.edit_text(f"🎯 {txt}\n" + ("✓ Reached. Well done!" if data["status"] == "done" else "(dropped)"))
             elif t == "eod_skip":
                 await msg.edit_text(f"{msg.text}\n(left for now)")
+            elif t == "rem_done":
+                await self.sb.fn("team", {"action": "reminders", "op": "done", "id": data["id"]})
+                self.did(f"Ticked off: {data['text']}")
+                await msg.edit_text(f"{msg.text}\n✓ Done")
+            elif t == "rem_later":
+                due = datetime.fromisoformat(data["due_at"].replace("Z", "+00:00")).astimezone(TZ)
+                nxt = max(due, datetime.now(TZ).replace(second=0, microsecond=0)) + timedelta(days=1)
+                nxt = nxt.replace(hour=due.hour, minute=due.minute)
+                await self.sb.fn("team", {"action": "reminders", "op": "save", "id": data["id"], "text": data["text"],
+                                          "due_at": nxt.isoformat(), "repeat": data.get("repeat") or "none"})
+                await msg.edit_text(f"{msg.text}\n→ {nxt:%a %d %b %H:%M}")
             elif t == "rm_cancel":
                 with self.state.db() as c:
                     c.execute("DELETE FROM reminders WHERE id=?", (data["id"],))
@@ -2554,7 +2683,7 @@ async def _cmd_update(self, update, context):
 
 
 MENU = [("today", "Today's jobs"), ("tomorrow", "Tomorrow's jobs"), ("owed", "Who owes you"),
-        ("done", "What I changed today, with Undo"), ("help", "What I can do")]
+        ("reminders", "Your reminders"), ("done", "What I changed today, with Undo"), ("help", "What I can do")]
 
 
 async def _post_init(self, app):
@@ -3220,6 +3349,7 @@ def main():
     if not app.job_queue:
         raise SystemExit('Install the scheduler: pip install "python-telegram-bot[job-queue]"')
     app.job_queue.run_repeating(s.tick_reminders, interval=30, first=5)
+    app.job_queue.run_repeating(s.tick_shared_reminders, interval=60, first=20)
     app.job_queue.run_repeating(s.tick_updates, interval=180, first=20)
     app.job_queue.run_repeating(s.tick_briefing, interval=60, first=10)
     app.job_queue.run_repeating(s.tick_end_of_day, interval=60, first=15)
