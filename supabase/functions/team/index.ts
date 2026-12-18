@@ -33,6 +33,7 @@ import {
   runChat,
 } from "../_shared/chat.ts";
 import { MESSAGE_FIELDS, runUpdates, type TeamRow } from "../_shared/team.ts";
+import { cleanDue, cleanRepeat, nextDue } from "../_shared/reminders.ts";
 
 type Input = {
   action?: string;
@@ -45,6 +46,10 @@ type Input = {
   // Team notes: "save" (add, or change when id is given) or "delete".
   op?: string;
   content?: string;
+  // Reminders: "save" (add, or change when id is given), "done", "delete".
+  due_at?: string | null;
+  repeat?: string;
+  source?: string;
   // Learning from an edited draft: what was drafted and what was sent.
   original?: string;
   edited?: string;
@@ -297,6 +302,58 @@ Deno.serve(
           .order("created_at", { ascending: true });
         if (error) throw error;
         return json({ notes: data ?? [] });
+      }
+
+      case "reminders": {
+        // General reminders: list the open ones, or add, change, tick off or delete one.
+        const op = clean(input.op, 10);
+        const id = clean(input.id, 64);
+        const now = new Date();
+        if (op === "delete" && id) {
+          const { error } = await admin.from("owner_reminders").delete().eq("user_id", userId).eq("id", id);
+          if (error) throw error;
+        } else if (op === "done" && id) {
+          const { data: row, error } = await admin
+            .from("owner_reminders")
+            .select("id, due_at, repeat")
+            .eq("user_id", userId)
+            .eq("id", id)
+            .maybeSingle();
+          if (error) throw error;
+          if (row) {
+            // A repeating reminder moves on to its next time; a one-off is done.
+            const next = row.due_at ? nextDue(new Date(row.due_at), cleanRepeat(row.repeat), now) : null;
+            const patch = next
+              ? { due_at: next.toISOString(), notified_at: null, updated_at: now.toISOString() }
+              : { done_at: now.toISOString(), updated_at: now.toISOString() };
+            const { error: e2 } = await admin.from("owner_reminders").update(patch).eq("user_id", userId).eq("id", id);
+            if (e2) throw e2;
+          }
+        } else if (op === "save") {
+          const text = clean(input.text, 200).replace(/\s+/g, " ");
+          if (!text) return json({ error: "Write what to remember." }, 400);
+          const dueAt = cleanDue(input.due_at);
+          const repeat = dueAt ? cleanRepeat(input.repeat) : "none";
+          const fields = { text, due_at: dueAt, repeat, notified_at: null, updated_at: now.toISOString() };
+          const { error } = id
+            ? await admin.from("owner_reminders").update(fields).eq("user_id", userId).eq("id", id)
+            : await admin.from("owner_reminders").insert({
+                ...fields,
+                user_id: userId,
+                source: input.source === "telegram" ? "telegram" : "app",
+              });
+          if (error) throw error;
+        }
+        const { data, error } = await admin
+          .from("owner_reminders")
+          .select("id, text, due_at, repeat, source, created_at")
+          .eq("user_id", userId)
+          .is("done_at", null)
+          .order("due_at", { ascending: true, nullsFirst: false })
+          .order("created_at", { ascending: true })
+          .limit(200);
+        if (error) throw error;
+        return json({ reminders: data ?? [] });
       }
 
       case "activity": {
