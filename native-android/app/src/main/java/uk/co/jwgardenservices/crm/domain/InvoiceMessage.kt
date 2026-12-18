@@ -72,4 +72,20 @@ object InvoiceMessage {
 
     fun forClient(client: Client, visitDates: List<LocalDate>, ownerName: String, today: LocalDate = LocalDate.now()): String =
         text(greetingName(client), monthsLabel(visitDates, today), ownerName)
+
+    /**
+     * The message with a link to the invoice instead of an attachment, for
+     * WhatsApp and texts: "Please find attached my invoice for December." reads
+     * "Here's my invoice for December:" with the link under it. A message
+     * written by hand keeps its words, with the link added at the end.
+     */
+    fun withLink(message: String, url: String): String {
+        val attached = Regex("""Please find attached my invoice( for [^.\n]+)?\.""")
+        val match = attached.find(message)
+        return if (match != null) {
+            message.replaceRange(match.range, "Here's my invoice${match.groupValues[1]}:\n$url")
+        } else {
+            message.trimEnd() + "\n\nYour invoice: $url"
+        }
+    }
 }

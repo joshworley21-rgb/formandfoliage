@@ -74,6 +74,15 @@ verify_jwt = true
 [functions.public-enquiry]
 verify_jwt = false
 
+# Invoice links: the app asks for one (signed in) ...
+[functions.invoice-link]
+verify_jwt = true
+
+# ... and the client opens it with no account. The random token in the link
+# is the only key, and it opens that one invoice's PDF.
+[functions.invoice-view]
+verify_jwt = false
+
 # Scheduled: guarded by the service-role key inside the function rather than by
 # a user JWT, so only the cron job can trigger a reminder run.
 [functions.payment-reminders]

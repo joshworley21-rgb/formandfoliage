@@ -351,6 +351,12 @@ class CrmViewModel(
 
     suspend fun markInvoiceSent(id: String): Boolean = withSavingResult { repository.markInvoiceSent(id) }
 
+    /** A link to the invoice for WhatsApp; syncs first so the server has the invoice. */
+    suspend fun invoiceLink(invoiceId: String, pdfBase64: String): String {
+        runCatching { syncEngine.syncNow() }
+        return repository.invoiceLink(invoiceId, pdfBase64)
+    }
+
     suspend fun markInvoicePaid(id: String) {
         withSaving { repository.markInvoicePaid(id) }
     }

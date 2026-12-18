@@ -48,7 +48,7 @@ object ClientStatuses {
         return parts.joinToString(" · ").ifEmpty { null }
     }
 
-    private fun short(date: LocalDate, today: LocalDate): String = when (date) {
+    fun short(date: LocalDate, today: LocalDate): String = when (date) {
         today -> "today"
         today.plusDays(1) -> "tomorrow"
         today.minusDays(1) -> "yesterday"

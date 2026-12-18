@@ -88,7 +88,7 @@ internal fun ColumnScope.SendInvoiceContent(
         }
         Text(
             text = (if (hasEmail) "Email goes to ${client.email}." else "No email address for ${client.name} — add one on their details to email it.") +
-                " For WhatsApp the message is copied — hold the caption box there and tap Paste." +
+                " WhatsApp opens their chat with this message and a link to the invoice, ready to send." +
                 if (client.phone.isNullOrBlank()) " Add a mobile number to go straight to their chat." else "",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

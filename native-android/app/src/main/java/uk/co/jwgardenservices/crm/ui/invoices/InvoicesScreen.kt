@@ -45,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import uk.co.jwgardenservices.crm.domain.annualRunningCosts
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -262,6 +263,56 @@ fun InvoicesScreen(
         }
     }
 
+    /**
+     * WhatsApp in one tap: the client's chat opens with the message and a link
+     * to the invoice already in it, so there's nothing to paste; just send.
+     * Without signal (or for an invoice not synced yet) it falls back to the
+     * PDF share, with the message copied to paste as before.
+     */
+    fun sendByWhatsApp(invoice: Invoice, message: String? = null) {
+        if (invoice.id.startsWith("local-") ||
+            !uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.online(context)
+        ) {
+            shareViaWhatsApp(invoice, message)
+            return
+        }
+        scope.launch {
+            busyId = invoice.id
+            var fallBack = false
+            try {
+                val client = state.clients.find { it.id == invoice.clientId }
+                    ?: error("This invoice's client is missing")
+                val items = viewModel.invoiceItems(invoice.id)
+                val file = withContext(Dispatchers.IO) {
+                    InvoicePdf.build(context, invoice, client, items, state.settings)
+                }
+                val base64 = withContext(Dispatchers.IO) {
+                    Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                }
+                val url = viewModel.invoiceLink(invoice.id, base64)
+                val text = uk.co.jwgardenservices.crm.domain.InvoiceMessage.withLink(message ?: defaultMessage(invoice), url)
+                val phone = client.phone?.takeIf { it.isNotBlank() }
+                val opened = if (phone != null) {
+                    uk.co.jwgardenservices.crm.ui.common.Messaging.whatsapp(context, phone, text)
+                } else {
+                    PdfSharing.shareTextToWhatsApp(context, text)
+                }
+                if (opened) {
+                    val marked = runCatching { viewModel.markInvoiceSent(invoice.id) }.getOrDefault(false)
+                    toast(
+                        (if (marked) "${invoice.number} marked sent. " else "") +
+                            if (phone != null) "Check the message and tap send" else "Pick ${client.name}'s chat and tap send",
+                    )
+                }
+            } catch (error: Exception) {
+                if (isNetworkFailure(error)) fallBack = true else toast(error.friendly("Couldn't open WhatsApp"))
+            } finally {
+                busyId = null
+            }
+            if (fallBack) shareViaWhatsApp(invoice, message)
+        }
+    }
+
     fun send(invoice: Invoice, message: String? = null) {
         val requestId = java.util.UUID.randomUUID().toString()
         val body = message ?: defaultMessage(invoice)
@@ -339,7 +390,7 @@ fun InvoicesScreen(
                 onWhatsApp = { message ->
                     composing = null
                     composingMessage = null
-                    shareViaWhatsApp(invoice, message)
+                    sendByWhatsApp(invoice, message)
                 },
             )
         }
@@ -630,7 +681,7 @@ fun InvoicesScreen(
                 },
                 onPdf = { sharePdf(invoice) },
                 onPreview = { previewPdf(invoice) },
-                onWhatsApp = { composing = invoice },
+                onWhatsApp = { sendByWhatsApp(invoice) },
                 onSend = { composing = invoice },
                 onPaid = { markPaid(invoice) },
                 onEdit = {
@@ -906,218 +957,150 @@ internal fun InvoiceCard(
     onDelete: () -> Unit,
 ) {
     val over = daysOverdue(invoice)
+    // Who and how much first, then the number, date and status on one line,
+    // tax as a quiet note, and two clear actions (send, record payment) with
+    // the rest (WhatsApp, share, preview) as smaller buttons and a ⋮ menu.
+    val taxLine: String? = when {
+        invoice.status == "draft" -> null
+        taxToSave != null -> if (taxToSave > 0.0) "Put aside ~${money(taxToSave)} for tax" else null
+        flatTax != null && taxRatePercent > 0.0 ->
+            if (flatTax.paid) "${money(flatTax.toSave)} is in the tax pot" else "Put aside ~${money(flatTax.toSave)} for tax when paid"
+        taxRatePercent > 0.0 -> "Put aside ~${money(taxReserveAmount(invoice.subtotal, taxRatePercent))} for tax"
+        else -> null
+    }
+    val sentLine = if (lastEvent == null) {
+        // Sent another way (WhatsApp, by hand): say when, not "not sent".
+        val sentOn = parseTimestamp(invoice.sentAt)?.formatDateTime()
+        when {
+            invoice.status == "draft" -> "Not sent yet"
+            sentOn != null -> "Sent $sentOn"
+            else -> "Sent"
+        }
+    } else {
+        "Email ${eventLabel(lastEvent.status).replaceFirstChar { it.lowercase() }}" +
+            (parseTimestamp(lastEvent.createdAt)?.let { " · ${it.formatDateTime()}" } ?: "")
+    }
     JwCard(modifier = Modifier.fillMaxWidth()) {
         Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.Top) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = invoice.number,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
                         text = clientName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Text(
-                    text = if (invoice.status == "sent") money(invoice.balance) + " due" else money(invoice.total),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-
-            if (invoice.status != "draft" && taxToSave != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (taxToSave > 0.0) "Save for tax: ~" + money(taxToSave) else "Save for tax: nothing so far",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (taxToSave > 0.0) {
-                            "${(taxToSave / invoice.subtotal.coerceAtLeast(0.01) * 100).toInt()}% of net"
-                        } else {
-                            "set expected profit in Settings"
-                        },
+                        text = listOfNotNull(invoice.number, parseDate(invoice.issueDate)?.formatDayMonthYear()).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            } else if (invoice.status != "draft" && flatTax != null && taxRatePercent > 0.0) {
-                // Paid: it is in the pot. Sent: what it will add once paid.
-                val pct = if (taxRatePercent % 1.0 == 0.0) taxRatePercent.toInt().toString() else taxRatePercent.toString()
-                Column {
+                Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = if (flatTax.paid) {
-                            "In the tax pot: " + money(flatTax.toSave)
-                        } else {
-                            "Save for tax when paid: ~" + money(flatTax.toSave)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = money(if (invoice.status == "sent") invoice.balance else invoice.total),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
                     )
-                    Text(
-                        text = when {
-                            flatTax.expenses > 0 && flatTax.base < invoice.subtotal ->
-                                "$pct% of ${money(flatTax.base)} profit (after ${money(flatTax.expenses)} job expenses)"
-                            flatTax.expenses > 0 -> "$pct% of the full invoice (${money(flatTax.expenses)} job expenses not taken off)"
-                            else -> "$pct% of ${money(flatTax.base)} (no job expenses logged)"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            } else if (invoice.status != "draft" && taxRatePercent > 0.0) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Save for tax: ~" + money(taxReserveAmount(invoice.subtotal, taxRatePercent)),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "${if (taxRatePercent % 1.0 == 0.0) taxRatePercent.toInt() else taxRatePercent}% of net",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(Modifier.padding(top = 10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = parseDate(invoice.issueDate)?.formatDayMonthYear() ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                if (over > 0) {
-                    StatusChip(
-                        label = "$over ${if (over == 1L) "day" else "days"} over",
-                        color = warning,
-                        container = warning.copy(alpha = 0.12f),
-                    )
-                } else {
-                    val label = when (invoice.status) {
-                        "paid" -> "Paid"
-                        "sent" -> "Sent"
-                        else -> "Draft"
-                    }
-                    val color = if (invoice.status == "paid") {
-                        MaterialTheme.colorScheme.primary
+                    if (over > 0) {
+                        StatusChip(
+                            label = "$over ${if (over == 1L) "day" else "days"} overdue",
+                            color = warning,
+                            container = warning.copy(alpha = 0.12f),
+                        )
                     } else {
-                        // Full-strength text on the stronger track: readable in dark mode too.
-                        MaterialTheme.colorScheme.onSurface
+                        val label = when (invoice.status) {
+                            "paid" -> "Paid"
+                            "sent" -> "Awaiting payment"
+                            else -> "Draft"
+                        }
+                        val color = if (invoice.status == "paid") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        val container = if (invoice.status == "paid") {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        } else {
+                            JwTheme.colors.trackStrong
+                        }
+                        StatusChip(label = label, color = color, container = container)
                     }
-                    val container = if (invoice.status == "paid") {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                    } else {
-                        JwTheme.colors.trackStrong
-                    }
-                    StatusChip(label = label, color = color, container = container)
                 }
             }
 
-            val attempt = if (lastEvent == null) {
-                // Sent another way (WhatsApp, by hand): say when, not "not sent".
-                val sentOn = parseTimestamp(invoice.sentAt)?.formatDateTime()
-                when {
-                    invoice.status == "draft" -> "Not sent yet"
-                    sentOn != null -> "Sent $sentOn"
-                    else -> "Sent"
-                }
-            } else {
-                "Last email: ${eventLabel(lastEvent.status)}" +
-                    (lastEvent.recipient?.let { " to $it" } ?: "") +
-                    (parseTimestamp(lastEvent.createdAt)?.let { " · ${it.formatDateTime()}" } ?: "")
-            }
             Text(
-                text = attempt,
+                text = sentLine,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
+                modifier = Modifier.padding(top = 8.dp),
             )
-
+            taxLine?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (busy) {
                 Text(
                     text = "Working…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.padding(top = 6.dp),
                 )
             }
 
-            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
 
-            // Three buttons in one row left each too narrow ("WhatsAp / p"):
-            // the main action gets the full width, the two shares sit below it.
-            Button(
-                onClick = onSend,
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    when {
-                        invoice.status == "draft" -> "Send"
-                        over > 0 -> "Send reminder"
-                        else -> "Resend"
-                    },
-                    maxLines = 1,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // Three in a row, with tighter padding so "WhatsApp" does not wrap.
-                val compact = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 8.dp)
-                OutlinedButton(
-                    onClick = onPreview,
-                    enabled = !busy,
-                    contentPadding = compact,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Preview", maxLines = 1, softWrap = false)
+            val canPay = invoice.status != "paid" && !invoice.id.startsWith("local-")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                if (invoice.status != "paid") {
+                    Button(onClick = onSend, enabled = !busy, modifier = Modifier.weight(1f)) {
+                        Text(
+                            when {
+                                invoice.status == "draft" -> "Send"
+                                over > 0 -> "Send reminder"
+                                else -> "Resend"
+                            },
+                            maxLines = 1,
+                        )
+                    }
                 }
-                OutlinedButton(
-                    onClick = onPdf,
-                    enabled = !busy,
-                    contentPadding = compact,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Share", maxLines = 1, softWrap = false)
-                }
-                OutlinedButton(
-                    onClick = onWhatsApp,
-                    enabled = !busy,
-                    contentPadding = compact,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("WhatsApp", maxLines = 1, softWrap = false)
+                if (canPay) {
+                    OutlinedButton(onClick = onPaid, enabled = !busy, modifier = Modifier.weight(1f)) {
+                        Text(if (invoice.status == "sent") "Record payment" else "Mark paid", maxLines = 1)
+                    }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onHistory, enabled = !busy) {
-                    Text(if (showHistory) "Hide history" else "History")
-                }
-                if (invoice.status == "draft") {
-                    TextButton(onClick = onEdit, enabled = !busy) { Text("Edit draft") }
-                }
-                if (invoice.status != "paid" && !invoice.id.startsWith("local-")) {
-                    TextButton(onClick = onPaid, enabled = !busy) { Text(if (invoice.status == "sent") "Payment" else "Mark paid") }
-                }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                TextButton(onClick = onWhatsApp, enabled = !busy) { Text("WhatsApp") }
+                TextButton(onClick = onPdf, enabled = !busy) { Text("Share") }
+                TextButton(onClick = onPreview, enabled = !busy) { Text("Preview") }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDelete, enabled = !busy && (invoice.received ?: 0.0) == 0.0) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                var menu by remember { mutableStateOf(false) }
+                androidx.compose.foundation.layout.Box {
+                    androidx.compose.material3.IconButton(onClick = { menu = true }, enabled = !busy) {
+                        androidx.compose.material3.Icon(
+                            Icons.Outlined.MoreVert,
+                            contentDescription = "More for ${invoice.number}",
+                        )
+                    }
+                    androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text(if (showHistory) "Hide email history" else "Email history") },
+                            onClick = { menu = false; onHistory() },
+                        )
+                        if (invoice.status == "draft") {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Edit draft") },
+                                onClick = { menu = false; onEdit() },
+                            )
+                        }
+                        if ((invoice.received ?: 0.0) == 0.0) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Delete invoice", color = MaterialTheme.colorScheme.error) },
+                                onClick = { menu = false; onDelete() },
+                            )
+                        }
+                    }
                 }
             }
 

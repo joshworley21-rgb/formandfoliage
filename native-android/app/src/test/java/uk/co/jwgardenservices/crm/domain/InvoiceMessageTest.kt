@@ -40,4 +40,23 @@ class InvoiceMessageTest {
             text,
         )
     }
+
+    @Test
+    fun linkReplacesTheAttachmentLine() {
+        val text = InvoiceMessage.text("Hazel", "December", "Josh")
+        val linked = InvoiceMessage.withLink(text, "https://x.co/i?t=abc")
+        assertEquals(
+            "Hi Hazel\n\nHere's my invoice for December:\nhttps://x.co/i?t=abc\n\n" +
+                "Any questions please let me know.\nSee you soon.\nThanks Josh.",
+            linked,
+        )
+    }
+
+    @Test
+    fun linkGoesAtTheEndOfAHandWrittenMessage() {
+        assertEquals(
+            "Hi Tom, here you go.\n\nYour invoice: https://x.co/i?t=abc",
+            InvoiceMessage.withLink("Hi Tom, here you go.  ", "https://x.co/i?t=abc"),
+        )
+    }
 }
