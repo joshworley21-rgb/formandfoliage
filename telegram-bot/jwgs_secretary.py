@@ -1248,6 +1248,21 @@ def drop_briefing_repeats(text):
     return " ".join(kept).strip()
 
 
+_ACK = (r"(?:thanks?(?: you)?(?: (?:very|so) much)?|thank you|ta|cheers|ok(?:ay)?|k|nice(?: one)?|great|perfect|"
+        r"lovely|brilliant|cool|got it|will do|no worries|sound|sorted|legend|good stuff|"
+        r"\U0001F44D|\U0001F64F|\U0001F44C|\u2705)")
+ACK_RE = re.compile(
+    r"^\s*" + _ACK + r"(?:[,!.\s]+" + _ACK + r")?"
+    r"(?:,?\s+(?:mate|pal|ivy|rowan|fern|basil|sage|team|all|again))?"
+    r"[\s!.,\U0001F44D\U0001F64F\U0001F642\U0001F60A\U0001F44C\u2705]*$",
+    re.IGNORECASE)
+
+
+def is_acknowledgement(text):
+    """Short thanks or OK with nothing asked: no reply needed."""
+    return bool(text) and len(text) <= 40 and "?" not in text and bool(ACK_RE.match(text))
+
+
 def bold_html(text):
     """A helper's message as Telegram HTML: escaped, with **bold** shown bold, never as asterisks."""
     out = esc(text)
@@ -1505,6 +1520,13 @@ class Secretary:
     async def handle_text(self, update, context, text):
         msg = update.effective_message
         self.state.kv("owner_chat", str(update.effective_chat.id))
+        # "Thanks", "cheers", "ok": a 👍 on the message, not a chat with the team.
+        if is_acknowledgement(text):
+            try:
+                await msg.set_reaction("👍")
+            except Exception:
+                log.debug("Couldn't react", exc_info=True)
+            return
         try:
             # A photo waiting for a client name?
             waiting = self.state.kv("photo_waiting")
