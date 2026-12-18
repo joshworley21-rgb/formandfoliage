@@ -609,6 +609,21 @@ class Crm:
         })
         return [r for r in rows if round_js(float(r["total"]) - float(r.get("received") or 0)) > 0]
 
+    async def invoice_url(self, invoice_id):
+        """A link to the invoice's PDF, if the app has saved one (it does when it emails or WhatsApps it)."""
+        try:
+            return (await self.sb.fn("invoice-link", {"invoiceId": invoice_id})).get("url")
+        except Exception:
+            return None
+
+    def chase_text(self, client, inv, business, url=None):
+        balance = round_js(float(inv["total"]) - float(inv.get("received") or 0))
+        due = date.fromisoformat(inv["due_date"])
+        link = f" You can see it here: {url}" if url else ""
+        return (f"Hi {first_name(client)}, I hope you're well. Just a gentle reminder that invoice {inv['number']} "
+                f"for {money(balance)} was due on {due:%-d %B}.{link} If you've already paid, thank you, and please "
+                f"ignore this. Many thanks, {business}")
+
     async def usual_minutes(self, client_id):
         rows = await self.sb.select("scheduled_jobs", {
             "select": "duration_minutes", "client_id": f"eq.{client_id}",
@@ -1343,6 +1358,25 @@ class Secretary:
 
     async def cmd_owed(self, update, context):
         await self.cmd_simple(update, context, self.crm.owed_text)
+        if not self.ok(update):
+            return
+        try:
+            late = await self.crm.overdue_invoices(0)
+            business = await self.crm.business_name() if late else ""
+            buttons = []
+            for inv in late[:8]:
+                c = await self.crm.client(inv["client_id"])
+                if not c:
+                    continue
+                draft = self.crm.chase_text(c, inv, business, await self.crm.invoice_url(inv["id"]))
+                wa = whatsapp_button(c.get("phone"), draft, f"💬 Chase {c['name']}")
+                if wa:
+                    buttons.append([wa])
+            if buttons:
+                await update.message.reply_text("Chase on WhatsApp (opens their chat with a polite reminder):",
+                                                reply_markup=InlineKeyboardMarkup(buttons))
+        except Exception:
+            log.warning("Couldn't build chase buttons", exc_info=True)
 
     async def cmd_invoice(self, update, context):
         if not self.ok(update):
@@ -2214,6 +2248,21 @@ class Secretary:
                 await msg.edit_text(
                     f"{msg.text.removesuffix(chr(10) * 2 + 'Creating…')}\n\n✓ Draft {r.get('number', '')} created · {money(r.get('total'))}\n"
                     "Open Invoices in the app (pull down to refresh) to check it and send it.")
+            elif t == "inv_all":
+                await msg.edit_text(f"{msg.text}\n\nMaking the drafts…")
+                made, failed = [], []
+                for cid, want in data["clients"].items():
+                    c = await self.crm.client(cid)
+                    name = c["name"] if c else "?"
+                    try:
+                        r = await self.crm.create_draft_invoice(cid, want["visits"], want["total"], str(uuid.uuid4()))
+                        made.append(f"✓ {name} · {r.get('number', '')} · {money(r.get('total'))}")
+                        self.did(f"Draft invoice {r.get('number', '')} · {money(r.get('total'))}")
+                    except CrmError as e:
+                        failed.append(f"✗ {name}: {e}")
+                text = "\n".join(made + failed)
+                await msg.edit_text(f"{msg.text.removesuffix(chr(10) * 2 + 'Making the drafts…')}\n\n{text}\n\n"
+                                    "Check and send them from Billing → Drafts in the app.")
             elif t == "inv_cancel":
                 await msg.edit_text(f"{msg.text}\n\n(cancelled)")
             elif t == "mat_pick":
@@ -2629,18 +2678,24 @@ async def _tick_weekly(self, context):
     try:
         await context.bot.send_message(chat, "📊 " + await self.crm.week_text())
         rows = await self.crm.sb.select("visits", {
-            "select": "client_id,amount", "billed": "eq.false", "missed": "eq.false", "invoice_id": "is.null"})
-        by = {}
+            "select": "id,client_id,amount", "billed": "eq.false", "missed": "eq.false", "invoice_id": "is.null"})
+        by, ids = {}, {}
         for r in rows:
             by[r["client_id"]] = by.get(r["client_id"], 0) + float(r["amount"])
+            ids.setdefault(r["client_id"], []).append(r["id"])
         buttons = []
+        billable = {cid: {"visits": ids[cid], "total": round_js(a)} for cid, a in by.items() if a > 0}
+        if len(billable) > 1:
+            buttons.append([InlineKeyboardButton(f"✓ Make all {len(billable)} drafts · {money(sum(by.values()))}",
+                                                 callback_data=self.state.put({"t": "inv_all", "clients": billable}))])
         for cid, a in sorted(by.items(), key=lambda x: -x[1]):
             c = await self.crm.client(cid)
             if c and a > 0:
                 buttons.append([InlineKeyboardButton(f"Invoice {c['name']} · {money(a)}", callback_data=self.state.put(
                     {"t": "inv_pick", "client": cid, "period": ""}))])
         if buttons:
-            await context.bot.send_message(chat, f"Not invoiced yet: {money(sum(by.values()))}. Tap to draft one:",
+            await context.bot.send_message(chat, f"💷 Finished work not invoiced yet: {money(sum(by.values()))}\n"
+                                                 "Make the drafts here, then check and send them from Billing in the app:",
                                            reply_markup=InlineKeyboardMarkup(buttons[:12]))
         owed = await self.crm.owed_text()
         await context.bot.send_message(chat, owed)
@@ -2673,20 +2728,17 @@ async def _tick_chasers(self, context):
                 continue
             balance = round_js(float(inv["total"]) - float(inv.get("received") or 0))
             due = date.fromisoformat(inv["due_date"])
-            draft = (f"Hi {first_name(c)}, I hope you're well. Just a gentle reminder that invoice {inv['number']} "
-                     f"for {money(balance)} was due on {due:%-d %B}. If you've already paid, thank you, and please "
-                     f"ignore this. Many thanks, {business}")
+            draft = self.crm.chase_text(c, inv, business, await self.crm.invoice_url(inv["id"]))
             days = (now.date() - due).days
-            head = f"⏳ {inv['number']} for {c['name']}: {money(balance)}, {days} days overdue. A reminder to send:"
-            buttons = []
-            wa = whatsapp_button(c.get("phone"), draft)
+            head = f"⏳ {c['name']} · {inv['number']}\n{money(balance)}, {days} days overdue."
+            wa = whatsapp_button(c.get("phone"), draft, "💬 Chase on WhatsApp")
             if wa:
-                buttons.append([wa])
-            await context.bot.send_message(chat, head)
-            extra = "" if wa else (f"\n\n(No mobile on file. Email: {c['email']})" if c.get("email") else
-                                   "\n\n(No phone or email on file.)")
-            await context.bot.send_message(chat, draft + extra,
-                                           reply_markup=InlineKeyboardMarkup(buttons) if buttons else None)
+                await context.bot.send_message(chat, head + "\n\nTap to open their chat with a polite reminder ready to send:",
+                                               reply_markup=InlineKeyboardMarkup([[wa]]))
+            else:
+                extra = f"(No mobile on file. Email: {c['email']})" if c.get("email") else "(No phone or email on file.)"
+                await context.bot.send_message(chat, f"{head}\n{extra}\n\nA reminder to send:")
+                await context.bot.send_message(chat, draft)
             self.state.kv(f"chase:{inv['id']}", now.date().isoformat())
     except Exception:
         log.exception("Chasers failed")
