@@ -310,7 +310,11 @@ Deno.serve(
         const id = clean(input.id, 64);
         const now = new Date();
         if (op === "delete" && id) {
-          const { error } = await admin.from("owner_reminders").delete().eq("user_id", userId).eq("id", id);
+          const { error } = await admin
+            .from("owner_reminders")
+            .delete()
+            .eq("user_id", userId)
+            .eq("id", id);
           if (error) throw error;
         } else if (op === "done" && id) {
           const { data: row, error } = await admin
@@ -322,11 +326,17 @@ Deno.serve(
           if (error) throw error;
           if (row) {
             // A repeating reminder moves on to its next time; a one-off is done.
-            const next = row.due_at ? nextDue(new Date(row.due_at), cleanRepeat(row.repeat), now) : null;
+            const next = row.due_at
+              ? nextDue(new Date(row.due_at), cleanRepeat(row.repeat), now)
+              : null;
             const patch = next
               ? { due_at: next.toISOString(), notified_at: null, updated_at: now.toISOString() }
               : { done_at: now.toISOString(), updated_at: now.toISOString() };
-            const { error: e2 } = await admin.from("owner_reminders").update(patch).eq("user_id", userId).eq("id", id);
+            const { error: e2 } = await admin
+              .from("owner_reminders")
+              .update(patch)
+              .eq("user_id", userId)
+              .eq("id", id);
             if (e2) throw e2;
           }
         } else if (op === "save") {
@@ -334,7 +344,13 @@ Deno.serve(
           if (!text) return json({ error: "Write what to remember." }, 400);
           const dueAt = cleanDue(input.due_at);
           const repeat = dueAt ? cleanRepeat(input.repeat) : "none";
-          const fields = { text, due_at: dueAt, repeat, notified_at: null, updated_at: now.toISOString() };
+          const fields = {
+            text,
+            due_at: dueAt,
+            repeat,
+            notified_at: null,
+            updated_at: now.toISOString(),
+          };
           const { error } = id
             ? await admin.from("owner_reminders").update(fields).eq("user_id", userId).eq("id", id)
             : await admin.from("owner_reminders").insert({
