@@ -299,6 +299,19 @@ suspend fun CrmRepository.sendInvoice(
         return result
     }
 
+/** A link to the invoice's PDF (saved on the server) for WhatsApp and texts. */
+suspend fun CrmRepository.invoiceLink(invoiceId: String, pdfBase64: String): String {
+    val body = buildJsonObject {
+        put("invoiceId", invoiceId)
+        put("pdfBase64", pdfBase64)
+    }
+    val reply = OfflineJson.parseToJsonElement(invokeFunction("invoice-link", body))
+    return (reply as? kotlinx.serialization.json.JsonObject)?.get("url")
+        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+        ?.takeIf { it.startsWith("https://") }
+        ?: error("Couldn't make the invoice link")
+}
+
 suspend fun CrmRepository.updateInvoiceDraft(id: String, dueDate: String?, notes: String?) {
         val invoice = invoices.findById(id) ?: return
         val updated = invoice.copy(

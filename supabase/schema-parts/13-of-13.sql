@@ -104,6 +104,19 @@ DROP POLICY IF EXISTS "service role manages reminders" ON public.owner_reminders
 CREATE POLICY "service role manages reminders" ON public.owner_reminders
   FOR ALL TO service_role USING (true) WITH CHECK (true);
 
+-- ---------- 20261218100000_invoice_share_links.sql ----------
+
+-- A private link to an invoice's PDF, for sending by WhatsApp or text: the
+-- message carries the link, so it goes into the client's chat in one tap with
+-- nothing to paste. The token is long and random; anyone with the link can
+-- open that one invoice and nothing else.
+ALTER TABLE public.invoices ADD COLUMN IF NOT EXISTS share_token text;
+CREATE UNIQUE INDEX IF NOT EXISTS invoices_share_token_idx
+  ON public.invoices(share_token) WHERE share_token IS NOT NULL;
+ALTER TABLE public.invoices DROP CONSTRAINT IF EXISTS invoices_share_token_length;
+ALTER TABLE public.invoices ADD CONSTRAINT invoices_share_token_length
+  CHECK (share_token IS NULL OR char_length(share_token) >= 20);
+
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;
 CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (
   version text PRIMARY KEY,
@@ -117,5 +130,7 @@ INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261217200000', 'assistant_activity') ON CONFLICT (version) DO NOTHING;
 INSERT INTO supabase_migrations.schema_migrations (version, name)
   VALUES ('20261218070000', 'reminders') ON CONFLICT (version) DO NOTHING;
+INSERT INTO supabase_migrations.schema_migrations (version, name)
+  VALUES ('20261218100000', 'invoice_share_links') ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

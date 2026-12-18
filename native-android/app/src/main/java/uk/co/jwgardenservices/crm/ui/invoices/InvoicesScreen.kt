@@ -263,6 +263,56 @@ fun InvoicesScreen(
         }
     }
 
+    /**
+     * WhatsApp in one tap: the client's chat opens with the message and a link
+     * to the invoice already in it, so there's nothing to paste; just send.
+     * Without signal (or for an invoice not synced yet) it falls back to the
+     * PDF share, with the message copied to paste as before.
+     */
+    fun sendByWhatsApp(invoice: Invoice, message: String? = null) {
+        if (invoice.id.startsWith("local-") ||
+            !uk.co.jwgardenservices.crm.data.offline.InvoiceSendWorker.online(context)
+        ) {
+            shareViaWhatsApp(invoice, message)
+            return
+        }
+        scope.launch {
+            busyId = invoice.id
+            var fallBack = false
+            try {
+                val client = state.clients.find { it.id == invoice.clientId }
+                    ?: error("This invoice's client is missing")
+                val items = viewModel.invoiceItems(invoice.id)
+                val file = withContext(Dispatchers.IO) {
+                    InvoicePdf.build(context, invoice, client, items, state.settings)
+                }
+                val base64 = withContext(Dispatchers.IO) {
+                    Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                }
+                val url = viewModel.invoiceLink(invoice.id, base64)
+                val text = uk.co.jwgardenservices.crm.domain.InvoiceMessage.withLink(message ?: defaultMessage(invoice), url)
+                val phone = client.phone?.takeIf { it.isNotBlank() }
+                val opened = if (phone != null) {
+                    uk.co.jwgardenservices.crm.ui.common.Messaging.whatsapp(context, phone, text)
+                } else {
+                    PdfSharing.shareTextToWhatsApp(context, text)
+                }
+                if (opened) {
+                    val marked = runCatching { viewModel.markInvoiceSent(invoice.id) }.getOrDefault(false)
+                    toast(
+                        (if (marked) "${invoice.number} marked sent. " else "") +
+                            if (phone != null) "Check the message and tap send" else "Pick ${client.name}'s chat and tap send",
+                    )
+                }
+            } catch (error: Exception) {
+                if (isNetworkFailure(error)) fallBack = true else toast(error.friendly("Couldn't open WhatsApp"))
+            } finally {
+                busyId = null
+            }
+            if (fallBack) shareViaWhatsApp(invoice, message)
+        }
+    }
+
     fun send(invoice: Invoice, message: String? = null) {
         val requestId = java.util.UUID.randomUUID().toString()
         val body = message ?: defaultMessage(invoice)
@@ -340,7 +390,7 @@ fun InvoicesScreen(
                 onWhatsApp = { message ->
                     composing = null
                     composingMessage = null
-                    shareViaWhatsApp(invoice, message)
+                    sendByWhatsApp(invoice, message)
                 },
             )
         }
@@ -631,7 +681,7 @@ fun InvoicesScreen(
                 },
                 onPdf = { sharePdf(invoice) },
                 onPreview = { previewPdf(invoice) },
-                onWhatsApp = { composing = invoice },
+                onWhatsApp = { sendByWhatsApp(invoice) },
                 onSend = { composing = invoice },
                 onPaid = { markPaid(invoice) },
                 onEdit = {

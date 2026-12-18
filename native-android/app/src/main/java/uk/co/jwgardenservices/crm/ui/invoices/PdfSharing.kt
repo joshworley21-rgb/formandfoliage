@@ -65,6 +65,29 @@ object PdfSharing {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
+    /** A text message into WhatsApp's chat picker (no number saved for the client). */
+    fun shareTextToWhatsApp(context: Context, text: String): Boolean {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        for (target in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            try {
+                context.startActivity(Intent(send).setPackage(target))
+                return true
+            } catch (error: ActivityNotFoundException) {
+                // Try WhatsApp Business, then any app.
+            }
+        }
+        return try {
+            context.startActivity(Intent.createChooser(send, "Send invoice").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (error: ActivityNotFoundException) {
+            false
+        }
+    }
+
     /** Into the client's own chat when [phone] is known, else the chat picker. */
     fun shareViaWhatsApp(context: Context, file: File, message: String, phone: String? = null) {
         val intent = whatsAppIntent(context, file, message, phone)
