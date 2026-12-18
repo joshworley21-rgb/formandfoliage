@@ -30,7 +30,7 @@ DB = {
     ],
     "visits": [{"id": "v0", "client_id": "c3", "visit_date": str(today), "hours": 2, "amount": 60, "billed": False, "missed": False, "invoice_id": None}],
     "garden_notes": [], "job_photos": [],
-    "team_notes": [], "assistant_activity": [],
+    "team_notes": [], "assistant_activity": [], "owner_reminders": [],
     "settings": [{"user_id": UID, "vat_registered": True, "vat_rate": 20, "business_name": "JW Garden Services"}],
     "invoices": [{"id": "i7", "client_id": "c2", "number": "INV-7", "total": 120, "received": 0, "due_date": str(today - timedelta(days=3)), "issue_date": str(today - timedelta(days=20)), "status": "sent"},
                  {"id": "i5", "client_id": "c2", "number": "INV-5", "total": 80, "received": 30, "due_date": str(today - timedelta(days=30)), "issue_date": str(today - timedelta(days=40)), "status": "sent"}],
@@ -119,6 +119,19 @@ def handler(req: httpx.Request):
             pass
         if body["action"] == "waiting":
             return httpx.Response(200, json={"messages": WAITING})
+        if body["action"] == "reminders":
+            # A small stand-in for the team function's reminders.
+            rows = DB["owner_reminders"]
+            if body.get("op") == "save":
+                fields = {"text": body["text"], "due_at": body.get("due_at") or None,
+                          "repeat": body.get("repeat") or "none", "notified_at": None}
+                if body.get("id"):
+                    next(r for r in rows if r["id"] == body["id"]).update(fields)
+                else:
+                    rows.append({"id": f"rem{len(rows) + 1}", "done_at": None, "source": body.get("source", "app"), **fields})
+            elif body.get("op") == "done":
+                next(r for r in rows if r["id"] == body["id"])["done_at"] = "2026-12-18T00:00:00+00:00"
+            return httpx.Response(200, json={"reminders": [r for r in rows if not r.get("done_at")]})
     if u.path == "/functions/v1/invoice-payments":
         inv = next(i for i in DB["invoices"] if i["id"] == body["invoiceId"])
         if round((inv["total"] - inv["received"]) * 100) != body["expectedPence"]:
@@ -220,6 +233,15 @@ async def main():
     assert DB["garden_notes"][-1]["note"].startswith("wants the laurel") and DB["garden_notes"][-1]["client_id"] == "c1"; show("garden note")
 
     await s.on_text(upd(Msg("remind me at 8 tomorrow to call Hazel")), ctx); show("reminder")
+    assert DB["owner_reminders"][-1]["text"] == "call Hazel" and DB["owner_reminders"][-1]["source"] == "telegram"
+    await s.on_text(upd(Msg("remind me to order bark")), ctx)
+    assert "Added to your reminders" in out[-1][0] and DB["owner_reminders"][-1]["due_at"] is None; show("list reminder")
+    await s.on_text(upd(Msg("remind me every evening at 6 to charge the batteries")), ctx)
+    last = DB["owner_reminders"][-1]
+    assert last["repeat"] == "daily" and last["text"] == "charge the batteries" and "every day" in out[-1][0], (last, out[-1])
+    show("repeating reminder")
+    assert J.parse_reminder("remind me every friday to clean the mower", now)[2] == "weekly"
+    assert J.parse_reminder("remind me every weekday at 7 to load the van", now)[2] == "weekdays"
     for t in ["remind me to order gravel in 2 hours", "remind me on friday to invoice Tom",
               "remind me to ring the skip firm at 3", "remind me tonight to check the van", "remind me about stuff"]:
         print("   ", t, "->", J.parse_reminder(t, now))
@@ -283,6 +305,14 @@ async def main():
     with s.state.db() as c:
         c.execute("UPDATE reminders SET due_at='2000-01-01T00:00'")
     await s.tick_reminders(ctx); await s.tick_reminders(ctx); show("reminder fires once")
+
+    # shared reminders: sent once when due, then Done ticks it off
+    DB["owner_reminders"].append({"id": "due1", "text": "charge the batteries", "due_at": "2000-01-01T18:00:00+00:00",
+                                  "repeat": "daily", "notified_at": None, "done_at": None})
+    out.clear()
+    await s.tick_shared_reminders(ctx); await s.tick_shared_reminders(ctx)
+    sent = [o for o in out if "charge the batteries" in o[0]]
+    assert len(sent) == 1 and "every day" in sent[0][0], out; show("shared reminder sent once")
 
     # invoices
     for t in ["invoice Tom Hale", "can you make an invoice for Tom Hale for last month", "invoice Zebedee",
