@@ -94,12 +94,12 @@ docker run -d --name searxng --restart unless-stopped \
 # --- Caddy: HTTPS, and only with the key -----------------------------------------
 say "Setting up HTTPS"
 CADDYFILE=/etc/caddy/Caddyfile
+SITE=/etc/caddy/formandfoliage-search.caddy
 MARK="# formandfoliage-search"
-if [ -s "$CADDYFILE" ] && ! grep -q "$MARK" "$CADDYFILE" && grep -qv '^\s*\(#.*\)\?$' "$CADDYFILE" \
-   && ! grep -q "Caddy's default" "$CADDYFILE" && ! grep -q ':80 {' "$CADDYFILE"; then
-  die "$CADDYFILE already has your own sites in it. Nothing was changed there; ask Claude to add search alongside them."
-fi
-cat > "$CADDYFILE" <<EOF
+# Search lives in its own file. An existing Caddyfile (another site on this
+# server) is kept as it is, with one import line added; the whole config is
+# checked before Caddy reloads, and put back if the check fails.
+cat > "$SITE" <<EOF
 $MARK
 $HOST {
 	@key header X-Search-Key $KEY
@@ -109,10 +109,24 @@ $HOST {
 	respond 404
 }
 EOF
-chmod 640 "$CADDYFILE"
-chown root:caddy "$CADDYFILE" 2>/dev/null || true
+chmod 640 "$SITE"
+chown root:caddy "$SITE" 2>/dev/null || true
+if [ -s "$CADDYFILE" ] && grep -qv '^\s*\(#.*\)\?$' "$CADDYFILE" && ! grep -q "Caddy's default\|The Caddyfile is an easy way" "$CADDYFILE"; then
+  # Someone's own sites: keep them, add ours.
+  cp -p "$CADDYFILE" "$CADDYFILE.before-search"
+  grep -q "import $SITE" "$CADDYFILE" || printf '\n%s\nimport %s\n' "$MARK" "$SITE" >> "$CADDYFILE"
+else
+  # Fresh install (or only the example page): ours is the whole config.
+  if [ -s "$CADDYFILE" ]; then cp -p "$CADDYFILE" "$CADDYFILE.before-search"; fi
+  printf '%s\nimport %s\n' "$MARK" "$SITE" > "$CADDYFILE"
+fi
+if ! caddy validate --config "$CADDYFILE" --adapter caddyfile >/tmp/caddy-check.log 2>&1; then
+  if [ -f "$CADDYFILE.before-search" ]; then cp -p "$CADDYFILE.before-search" "$CADDYFILE"; fi
+  tail -5 /tmp/caddy-check.log >&2
+  die "the web server settings didn't check out, so they were put back as they were. Send Claude a screenshot."
+fi
 systemctl enable caddy >/dev/null 2>&1 || true
-systemctl restart caddy
+if systemctl is-active --quiet caddy; then systemctl reload caddy; else systemctl restart caddy; fi
 
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow 80/tcp >/dev/null
