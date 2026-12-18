@@ -27,7 +27,7 @@ import uk.co.jwgardenservices.crm.ui.common.JwCard
 import uk.co.jwgardenservices.crm.ui.common.SectionLabel
 
 /** One of the things on Home that are waiting for the owner. */
-internal enum class NeedsYouKind { Mark, OnHold, Team, Money, DueAgain }
+internal enum class NeedsYouKind { Mark, OnHold, Team, Money, DueAgain, Reminders }
 
 /**
  * A line in "Needs you". [opens] is true when tapping shows the full card

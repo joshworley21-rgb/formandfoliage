@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Insights
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
@@ -35,6 +36,7 @@ enum class AppDestination(
     Clients("clients", "Clients", Icons.Outlined.People, true),
     Invoices("invoices", "Billing", Icons.AutoMirrored.Outlined.ReceiptLong, true),
     Business("business", "Business", Icons.Outlined.Insights, false),
+    Reminders("reminders", "Reminders", Icons.Outlined.Alarm, false),
     Enquiries("enquiries", "Work in", Icons.Outlined.Inbox, false),
     Quotes("quotes", "Quotes", Icons.Outlined.RequestQuote, false),
     Visits("visits", "Visits", Icons.Outlined.Checklist, false),

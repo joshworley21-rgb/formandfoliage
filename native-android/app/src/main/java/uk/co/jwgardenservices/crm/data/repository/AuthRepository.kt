@@ -60,6 +60,10 @@ class AuthRepository(
     suspend fun signOut() {
         client.auth.signOut()
         uk.co.jwgardenservices.crm.voice.SecretaryStore.reset()
+        // Nothing of the last person's left on the home screen widget.
+        if (ServiceLocator.isInitialised()) {
+            uk.co.jwgardenservices.crm.data.reminders.ReminderStore.clear(ServiceLocator.appContext)
+        }
     }
 
     /** Finish a password reset or email-confirmation link handed back to the app. */

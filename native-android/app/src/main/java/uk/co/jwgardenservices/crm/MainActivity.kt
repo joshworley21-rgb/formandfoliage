@@ -117,6 +117,13 @@ class MainActivity : FragmentActivity() {
             uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openWrapUp.value = true
             intent.removeExtra(EXTRA_OPEN_WRAP_UP)
         }
+        // The reminders widget opens the Reminders screen (with + : the add box).
+        if (intent?.getBooleanExtra(EXTRA_OPEN_REMINDERS, false) == true) {
+            uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openReminders.value =
+                if (intent.getBooleanExtra(EXTRA_ADD_REMINDER, false)) "add" else "list"
+            intent.removeExtra(EXTRA_OPEN_REMINDERS)
+            intent.removeExtra(EXTRA_ADD_REMINDER)
+        }
         // The month-end nudge opens on the invoices, where Bill all is.
         if (intent?.getBooleanExtra(EXTRA_OPEN_BILLING, false) == true) {
             uk.co.jwgardenservices.crm.ui.main.PendingNavigation.openBilling.value = true
@@ -163,6 +170,8 @@ class MainActivity : FragmentActivity() {
         const val EXTRA_OPEN_HOME = "open_home"
         const val EXTRA_OPEN_WRAP_UP = "open_wrap_up"
         const val EXTRA_OPEN_BILLING = "open_billing"
+        const val EXTRA_OPEN_REMINDERS = "open_reminders"
+        const val EXTRA_ADD_REMINDER = "add_reminder"
         const val EXTRA_SEND_INVOICE = "send_invoice_id"
         const val EXTRA_FORWARD = "forward_intent"
         const val EXTRA_MARK_SENT = "mark_sent_invoice_id"

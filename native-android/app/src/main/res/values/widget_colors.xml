@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Reminders widget: the app's light card colours; dark versions in values-night. -->
+<resources>
+    <color name="widget_background">#F4F4EE</color>
+    <color name="widget_text">#1F2D24</color>
+    <color name="widget_muted">#5E6B62</color>
+    <color name="widget_accent">#2C4A38</color>
+    <color name="widget_overdue">#A8452F</color>
+    <color name="widget_divider">#DCDDD3</color>
+</resources>
