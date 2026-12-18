@@ -2808,6 +2808,33 @@ async def _tick_auto_update(self, context):
         log.warning("Auto-update didn't work: %s", " | ".join(lines[-5:]))
 
 
+async def _tick_backup(self, context):
+    """Once a night (2am): a copy of this bot's own file beside it, keeping the last 14.
+
+    The CRM itself is backed up by GitHub every night; this covers what only
+    the bot knows (its notes, goals and what it did, with undo).
+    """
+    now = datetime.now(TZ)
+    if now.hour != 2 or self.state.kv("backup_day") == now.date().isoformat():
+        return
+    self.state.kv("backup_day", now.date().isoformat())
+    try:
+        folder = Path(self.state.path).parent / "backups"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"secretary-{now:%Y-%m-%d}.db"
+        src = sqlite3.connect(self.state.path)
+        dst = sqlite3.connect(target)
+        with dst:
+            src.backup(dst)  # safe while the bot is running
+        src.close()
+        dst.close()
+        os.chmod(target, 0o600)
+        for old in sorted(folder.glob("secretary-*.db"))[:-14]:
+            old.unlink()
+    except Exception:
+        log.warning("Nightly backup failed", exc_info=True)
+
+
 MENU = [("today", "Today's jobs"), ("tomorrow", "Tomorrow's jobs"), ("owed", "Who owes you"),
         ("reminders", "Your reminders"), ("done", "What I changed today, with Undo"), ("help", "What I can do")]
 
@@ -2833,6 +2860,7 @@ Secretary.tick_weekly = _tick_weekly
 Secretary.tick_chasers = _tick_chasers
 Secretary.cmd_update = _cmd_update
 Secretary.tick_auto_update = _tick_auto_update
+Secretary.tick_backup = _tick_backup
 Secretary.post_init = _post_init
 Secretary.tick_end_of_day = _tick_end_of_day
 Secretary.tick_health = _tick_health
@@ -3486,6 +3514,7 @@ def main():
     app.job_queue.run_repeating(s.tick_weekly, interval=60, first=25)
     app.job_queue.run_repeating(s.tick_chasers, interval=60, first=35)
     app.job_queue.run_repeating(s.tick_auto_update, interval=600, first=120)
+    app.job_queue.run_repeating(s.tick_backup, interval=900, first=90)
     log.info("JWGS Secretary running.")
     app.run_polling()
 
