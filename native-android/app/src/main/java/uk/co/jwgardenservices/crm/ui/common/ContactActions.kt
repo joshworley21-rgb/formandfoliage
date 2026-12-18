@@ -7,6 +7,16 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Navigation
@@ -51,6 +61,8 @@ fun ContactButtons(
     modifier: Modifier = Modifier,
     /** Keep every icon in place, faded when there is no number or address, so lists line up. */
     alwaysShow: Boolean = false,
+    /** Icon with a word under it (Call, Text, Directions), for cards with room. */
+    labelled: Boolean = false,
 ) {
     val context = LocalContext.current
     val number = phone?.trim()?.takeIf { it.isNotEmpty() }
@@ -58,6 +70,31 @@ fun ContactButtons(
     var messaging by remember { mutableStateOf(false) }
     if (number == null && place == null && !alwaysShow) return
     val faded = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+
+    if (labelled) {
+        Row(modifier = modifier) {
+            if (number != null) {
+                LabelledAction(Icons.Outlined.Call, "Call") {
+                    launch(context, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")), "No phone app found")
+                }
+                LabelledAction(Icons.Outlined.Sms, "Text") { messaging = true }
+            }
+            if (place != null) {
+                LabelledAction(Icons.Outlined.Navigation, "Directions") {
+                    launch(context, Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(place)}")), "No maps app found")
+                }
+            }
+        }
+        if (messaging && number != null) {
+            MessageDialog(
+                phone = number,
+                title = if (clientName.isNullOrBlank()) "Message" else "Message $clientName",
+                initialMessage = defaultMessage ?: "Hi ${clientName ?: "there"}, ",
+                onDismiss = { messaging = false },
+            )
+        }
+        return
+    }
 
     Row(modifier = modifier) {
         if (number == null && alwaysShow) {
@@ -100,6 +137,33 @@ fun ContactButtons(
             title = if (clientName.isNullOrBlank()) "Message" else "Message $clientName",
             initialMessage = defaultMessage ?: "Hi ${clientName ?: "there"}, ",
             onDismiss = { messaging = false },
+        )
+    }
+}
+
+
+/** A card action: icon with a short word under it, a comfortable 64dp wide target. */
+@Composable
+fun LabelledAction(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .widthIn(min = 64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
         )
     }
 }

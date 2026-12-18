@@ -136,7 +136,12 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
             subtitle = if (isStaff) {
                 "Names, addresses and notes"
             } else {
-                "Rates and contact details"
+                // The book at a glance: how many, and what's owed across them.
+                val owedTotal = statuses.values.sumOf { it.owed }
+                listOfNotNull(
+                    if (state.clients.size == 1) "1 client" else "${state.clients.size} clients",
+                    owedTotal.takeIf { it > 0.0 }?.let { "${money(it)} owed" },
+                ).joinToString(" · ")
             },
             actions = {
                 if (!isStaff) {
@@ -406,6 +411,7 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ClientCard(
     client: Client,
@@ -420,124 +426,147 @@ private fun ClientCard(
     onEditJob: ((uk.co.jwgardenservices.crm.data.model.ScheduledJob) -> Unit)? = null,
     today: java.time.LocalDate = java.time.LocalDate.now(),
 ) {
+    // Face and name, where they are, then the facts as small pills (rate, next
+    // visit, what they owe), and the actions labelled along the bottom.
+    // Actions that can't work (no number saved) are left out, not greyed.
+    val owed = if (isStaff) 0.0 else status?.owed ?: 0.0
     JwCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = onClick != null) { onClick?.invoke() },
         padding = PaddingValues(0.dp),
     ) {
-        Column(modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 4.dp)) {
-        Row(verticalAlignment = Alignment.Top) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = client.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (client.paymentReminders) {
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            imageVector = Icons.Outlined.Notifications,
-                            contentDescription = "Chased for unpaid invoices",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-                // One line of address (first line and postcode) and one line of rate,
-                // last and next visit: short enough to scan, with gaps shown in amber.
-                val address = shortAddress(client.address)
-                Text(
-                    text = address ?: "No address",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (address == null) JwTheme.colors.attention else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-                val rate = when {
-                    isStaff -> null
-                    client.billingMode == "fixed" && client.fixedPrice > 0 -> "${money(client.fixedPrice)}/visit"
-                    client.billingMode != "fixed" && client.hourlyRate > 0 -> "${money(client.hourlyRate)}/h"
-                    else -> ""
-                }
-                val visits = uk.co.jwgardenservices.crm.domain.ClientStatuses.line(status, today)
-                androidx.compose.foundation.layout.Row {
-                    if (rate == "") {
+        Column(modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ClientInitials(client.name)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "Rate not set",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = JwTheme.colors.attention,
+                            text = client.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (client.paymentReminders) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.Notifications,
+                                contentDescription = "Chased for unpaid invoices",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                     }
+                    val address = shortAddress(client.address)
                     Text(
-                        text = listOfNotNull(rate?.takeIf { it.isNotEmpty() }, visits).joinToString(" · ")
-                            .let { if (rate == "" && it.isNotEmpty()) " · $it" else it },
+                        text = address ?: "No address yet",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (address == null) JwTheme.colors.attention else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                 }
-                if (!isStaff && (status?.owed ?: 0.0) > 0.0) {
-                    Text(
-                        text = "Owes ${money(status!!.owed)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-            if (!isStaff) {
-                Icon(
-                    imageVector = Icons.Outlined.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        // The actions along the bottom, so the name and address get the card's full width.
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.offset(x = (-12).dp)) {
-            ContactButtons(
-                phone = client.phone,
-                address = client.address,
-                clientName = client.name,
-                defaultMessage = "Hi ${client.name}, ",
-                alwaysShow = true,
-            )
-            IconButton(onClick = { onPhotos?.invoke() }) {
-                Icon(
-                    Icons.Outlined.PhotoCamera,
-                    contentDescription = "Job photos for ${client.name}",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            if (nextJob != null && onEditJob != null) {
-                androidx.compose.material3.TextButton(onClick = { onEditJob(nextJob) }) {
+                if (!isStaff) {
                     Icon(
-                        Icons.Outlined.EditCalendar,
+                        imageVector = Icons.Outlined.ChevronRight,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Edit")
                 }
-            } else {
-                onBook?.let { book ->
-                    androidx.compose.material3.TextButton(onClick = book) {
-                        Icon(
-                            Icons.Outlined.EventAvailable,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add to rota")
+            }
+
+            val rate = when {
+                isStaff -> null
+                client.billingMode == "fixed" && client.fixedPrice > 0 -> "${money(client.fixedPrice)} a visit"
+                client.billingMode != "fixed" && client.hourlyRate > 0 -> "${money(client.hourlyRate)}/h"
+                else -> ""
+            }
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(start = 52.dp, top = 10.dp),
+            ) {
+                if (owed > 0.0) InfoPill("Owes ${money(owed)}", tone = PillTone.Alert)
+                status?.nextJob?.let { InfoPill("Next ${uk.co.jwgardenservices.crm.domain.ClientStatuses.short(it, today)}", tone = PillTone.Good) }
+                when {
+                    rate == "" -> InfoPill("Rate not set", tone = PillTone.Warn)
+                    rate != null -> InfoPill(rate)
+                }
+                status?.lastVisit?.let { InfoPill("Last ${uk.co.jwgardenservices.crm.domain.ClientStatuses.short(it, today)}", tone = PillTone.Quiet) }
+            }
+
+            androidx.compose.material3.HorizontalDivider(
+                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.offset(x = (-6).dp)) {
+                uk.co.jwgardenservices.crm.ui.common.ContactButtons(
+                    phone = client.phone,
+                    address = client.address,
+                    clientName = client.name,
+                    defaultMessage = "Hi ${client.name}, ",
+                    labelled = true,
+                )
+                uk.co.jwgardenservices.crm.ui.common.LabelledAction(Icons.Outlined.PhotoCamera, "Photos") { onPhotos?.invoke() }
+                if (nextJob != null && onEditJob != null) {
+                    uk.co.jwgardenservices.crm.ui.common.LabelledAction(Icons.Outlined.EditCalendar, "Next visit") { onEditJob(nextJob) }
+                } else {
+                    onBook?.let { book ->
+                        uk.co.jwgardenservices.crm.ui.common.LabelledAction(Icons.Outlined.EventAvailable, "Book") { book() }
                     }
                 }
             }
         }
-        }
+    }
+}
+
+/** The client's initials in a soft green circle: easier to spot in a long list than a name alone. */
+@Composable
+private fun ClientInitials(name: String) {
+    val initials = name.split(Regex("[\\s&]+|\\band\\b", RegexOption.IGNORE_CASE))
+        .filter { it.isNotBlank() && it.first().isLetter() }
+        .take(2)
+        .joinToString("") { it.first().uppercase() }
+        .ifEmpty { "?" }
+    androidx.compose.foundation.layout.Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(40.dp)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Text(
+            initials,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+    }
+}
+
+private enum class PillTone { Plain, Good, Warn, Alert, Quiet }
+
+/** A small rounded fact: "£35/h", "Next 25 Dec", "Owes £70". */
+@Composable
+private fun InfoPill(text: String, tone: PillTone = PillTone.Plain) {
+    val (bg, fg) = when (tone) {
+        PillTone.Alert -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        PillTone.Warn -> JwTheme.colors.attention.copy(alpha = 0.14f) to JwTheme.colors.attention
+        PillTone.Good -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        PillTone.Quiet -> androidx.compose.ui.graphics.Color.Transparent to MaterialTheme.colorScheme.onSurfaceVariant
+        PillTone.Plain -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(50), color = bg) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (tone == PillTone.Alert) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+            modifier = Modifier.padding(horizontal = if (tone == PillTone.Quiet) 2.dp else 10.dp, vertical = 4.dp),
+        )
     }
 }
 
