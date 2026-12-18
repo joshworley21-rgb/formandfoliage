@@ -360,6 +360,18 @@ fun ClientsScreen(viewModel: CrmViewModel, isStaff: Boolean) {
     if (!isStaff && (creating || editing != null)) {
         ClientEditorDialog(
             existing = editing,
+            summary = editing?.let { client ->
+                ClientSummary(
+                    status = statuses[client.id],
+                    recent = state.visits
+                        .filter { it.clientId == client.id && !it.missed }
+                        .sortedByDescending { it.visitDate }
+                        .take(4),
+                    unbilled = state.visits
+                        .filter { it.clientId == client.id && !it.billed && !it.missed && it.invoiceId == null }
+                        .sumOf { it.amount },
+                )
+            },
             saving = state.saving,
             errorMessage = saveError,
             onDismiss = {
@@ -523,6 +535,82 @@ private fun ClientCard(
     }
 }
 
+/** Where a client stands, shown at the top of their page. */
+private data class ClientSummary(
+    val status: uk.co.jwgardenservices.crm.domain.ClientStatus?,
+    val recent: List<uk.co.jwgardenservices.crm.data.model.Visit>,
+    val unbilled: Double,
+)
+
+/** Owed, not invoiced yet and next visit as three figures, then the last few visits. */
+@Composable
+private fun ClientSummaryCard(summary: ClientSummary) {
+    val today = java.time.LocalDate.now()
+    androidx.compose.material3.Surface(
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        color = JwTheme.colors.track,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SummaryFigure(
+                    "Owes",
+                    money(summary.status?.owed ?: 0.0),
+                    alert = (summary.status?.owed ?: 0.0) > 0.0,
+                    modifier = Modifier.weight(1f),
+                )
+                SummaryFigure("To invoice", money(summary.unbilled), modifier = Modifier.weight(1f))
+                SummaryFigure(
+                    "Next visit",
+                    summary.status?.nextJob?.let { uk.co.jwgardenservices.crm.domain.ClientStatuses.short(it, today) } ?: "None",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (summary.recent.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Recent visits", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    summary.recent.forEach { visit ->
+                        Row {
+                            Text(
+                                uk.co.jwgardenservices.crm.domain.parseDate(visit.visitDate)
+                                    ?.let { uk.co.jwgardenservices.crm.domain.ClientStatuses.short(it, today) } ?: visit.visitDate,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.width(84.dp),
+                            )
+                            Text(
+                                listOfNotNull(
+                                    visit.hours.takeIf { it > 0 }?.let { h -> if (h % 1.0 == 0.0) "${h.toInt()}h" else "${h}h" },
+                                    visit.description?.takeIf { it.isNotBlank() },
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(money(visit.amount), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryFigure(label: String, value: String, modifier: Modifier = Modifier, alert: Boolean = false) {
+    Column(modifier) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (alert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
+    }
+}
+
 /** The client's initials in a soft green circle: easier to spot in a long list than a name alone. */
 @Composable
 private fun ClientInitials(name: String) {
@@ -573,6 +661,7 @@ private fun InfoPill(text: String, tone: PillTone = PillTone.Plain) {
 @Composable
 private fun ClientEditorDialog(
     existing: Client?,
+    summary: ClientSummary? = null,
     saving: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
@@ -619,7 +708,8 @@ private fun ClientEditorDialog(
     val valid = name.isNotBlank() && preferredValid
 
     JwDialog(onDismissRequest = onDismiss, maxHeight = 720.dp) {
-                DialogTitle(if (existing == null) "Add client" else "Edit client")
+                DialogTitle(if (existing == null) "Add client" else existing.name)
+                summary?.let { ClientSummaryCard(it) }
 
                 OutlinedTextField(
                     value = name,
