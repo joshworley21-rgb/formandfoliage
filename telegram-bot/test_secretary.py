@@ -294,9 +294,12 @@ async def main():
     assert json.loads(s.state.kv("held_updates"))[0]["id"] == "fyi"; show("ordinary update held")
     out.clear()
     await s.flush_updates(ctx, 42)
-    assert out[0][0] == "PUSH 42: 📬 From the team (1)", out[0][0]
-    assert out[1][0] == "PUSH 42: <b>Basil</b> · Books\n1 invoice is <b>overdue</b>.", out[1][0]
+    assert out[0][0] == "PUSH 42: 📬 <b>From the team</b>\n\n<b>Basil</b> · Books\n1 invoice is <b>overdue</b>.", out[0][0]
+    assert len(out) == 1, out
     assert json.loads(s.state.kv("held_updates")) == []; show("held updates delivered once")
+    assert J.drop_briefing_repeats("Morning. 1 new enquiry: Jan. 5 emails waiting for a reply. Today: 1 job, first at 13:00. "
+                                   "£70.00 overdue on 1 invoice. £1,160.00 of finished work still to invoice.") == \
+        "1 new enquiry: Jan. 5 emails waiting for a reply."; show("briefing repeats dropped")
 
     s.briefing = f"{now.hour:02d}:00"
     s.state.kv("briefed", "")

@@ -1222,6 +1222,17 @@ SPEAKERS = {"ivy": "Ivy", "rowan": "Rowan", "fern": "Fern", "basil": "Basil", "s
 ROLES = {"ivy": "Office", "rowan": "Sales", "fern": "Social", "basil": "Books", "sage": "Rota & jobs"}
 
 
+BRIEFING_REPEATS = re.compile(r"^(?:Morning\.?|Evening\.?|Today: .*|Tomorrow: .*|.*\boverdue on \d+ invoices?\b.*|"
+                              r".*\bstill to invoice\b.*)$", re.IGNORECASE)
+
+
+def drop_briefing_repeats(text):
+    """A summary posted after the briefing, without the sentences the briefing already said."""
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    kept = [x for x in sentences if not BRIEFING_REPEATS.match(x.strip())]
+    return " ".join(kept).strip()
+
+
 def bold_html(text):
     """A helper's message as Telegram HTML: escaped, with **bold** shown bold, never as asterisks."""
     out = esc(text)
@@ -1963,7 +1974,7 @@ class Secretary:
             urgent = " ❗" if a.get("urgency") in ("urgent", "high") else ""
             await self.send(send, f"📥 {a.get('name', 'Someone')}{urgent}: {what}")
         elif t == "open":
-            await self.send(send, f"(In the app: {a.get('label') or a.get('screen')})")
+            return  # "Open the rota" only means something inside the app
 
     # ---- photos ----
 
@@ -2405,9 +2416,37 @@ class Secretary:
             return
         self.state.kv("held_updates", "[]")
         send = lambda text, **kw: context.bot.send_message(chat, text, **kw)
-        await context.bot.send_message(chat, f"📬 From the team ({len(kept)})")
+        parts = [part for part in (self.row_html(r, after_briefing=True) for r in kept) if part]
+        if parts:
+            text = "📬 <b>From the team</b>\n\n" + "\n\n".join(parts)
+            if len(text) < 3900:
+                await self.send(send, text, html=True)
+            else:
+                await context.bot.send_message(chat, f"📬 From the team ({len(parts)})")
+                for part in parts:
+                    await self.send(send, part, html=True)
         for r in kept:
-            await self.show_row(send, r)
+            for i, action in enumerate(r.get("actions") or []):
+                if not action.get("done"):
+                    await self.show_card(send, r["id"], i, action)
+
+    def row_html(self, row, after_briefing=False):
+        """A team post as one short block: bold name and role, then what they said.
+
+        After the morning or evening message, lines that only repeat it (today's
+        jobs, money overdue or to invoice) are left out.
+        """
+        who = SPEAKERS.get(row.get("speaker") or row.get("helper") or "", "Team")
+        if self.persona() and row.get("helper", "room") in ("room", None, ""):
+            who = self.persona()
+        content = (row.get("content") or "").strip().removesuffix(" It's in my thread.")
+        if after_briefing:
+            content = drop_briefing_repeats(content)
+        if not content:
+            return ""
+        helper = row.get("speaker") or row.get("helper") or ""
+        role = ROLES.get(helper) if who == SPEAKERS.get(helper) else None
+        return f"<b>{esc(who)}</b>" + (f" · {esc(role)}" if role else "") + f"\n{bold_html(content)}"
 
     async def tick_briefing(self, context):
         if not self.briefing or self.briefing == "off":
@@ -2470,8 +2509,9 @@ async def _tick_end_of_day(self, context):
                                       "day": now.date().isoformat(), "hours": hours})
             skip = self.state.put({"t": "eod_skip"})
             await context.bot.send_message(
-                chat, f"🕕 {c['name']}: {hours_label(hours)} booked today, nothing logged.\n"
-                      f"Different hours? Type: log 6 hours at {c['name'].split()[0]}",
+                chat, f"🕕 {c['name']}\n{hours_label(hours)} booked today, not logged yet.\n\n"
+                      f"Worked different hours? Type: log {hours_label(max(hours - 1, 1) if hours != 1 else 2)} "
+                      f"at {c['name'].split()[0]}",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton(f"Log {hours_label(hours)}", callback_data=log_key),
                     InlineKeyboardButton("Not now", callback_data=skip)]]))
@@ -2682,6 +2722,40 @@ async def _cmd_update(self, update, context):
         await update.message.reply_text("The update didn't work:\n" + text[-1500:])
 
 
+async def _tick_auto_update(self, context):
+    """Once a night (3am by default) fetch the latest version, test it, and switch only if it passes.
+
+    AUTO_UPDATE=off turns it off; /update still works any time.
+    """
+    if env("AUTO_UPDATE", "on").strip().lower() == "off":
+        return
+    now = datetime.now(TZ)
+    hour = int(env("AUTO_UPDATE_HOUR", "3") or 3)
+    if now.hour != hour or self.state.kv("auto_update_day") == now.date().isoformat():
+        return
+    self.state.kv("auto_update_day", now.date().isoformat())
+    script = Path(__file__).resolve().parent / "update.sh"
+    if not script.exists():
+        return
+    proc = await asyncio.create_subprocess_exec(
+        "bash", str(script), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        env={**os.environ, "NO_RESTART": "1"})
+    out, _ = await proc.communicate()
+    lines = out.decode(errors="replace").strip().splitlines()
+    first = lines[0] if lines else ""
+    if first.startswith("UPDATED"):
+        title = lines[1] if len(lines) > 1 else ""
+        self.state.kv("restart_note", f"🌙 Updated overnight: {title}" if title else "🌙 Updated overnight.")
+        subprocess.Popen(["systemctl", "restart", env("SERVICE_NAME", "sitelog")], start_new_session=True)
+    elif first.startswith("TESTS_FAILED"):
+        chat = self.owner_chat()
+        if chat:
+            await context.bot.send_message(chat, "A new version was ready overnight but failed its checks, "
+                                                 "so I've stayed on this one. Nothing for you to do.")
+    elif not first.startswith("UP_TO_DATE"):
+        log.warning("Auto-update didn't work: %s", " | ".join(lines[-5:]))
+
+
 MENU = [("today", "Today's jobs"), ("tomorrow", "Tomorrow's jobs"), ("owed", "Who owes you"),
         ("reminders", "Your reminders"), ("done", "What I changed today, with Undo"), ("help", "What I can do")]
 
@@ -2706,6 +2780,7 @@ async def _post_init(self, app):
 Secretary.tick_weekly = _tick_weekly
 Secretary.tick_chasers = _tick_chasers
 Secretary.cmd_update = _cmd_update
+Secretary.tick_auto_update = _tick_auto_update
 Secretary.post_init = _post_init
 Secretary.tick_end_of_day = _tick_end_of_day
 Secretary.tick_health = _tick_health
@@ -3358,6 +3433,7 @@ def main():
     app.job_queue.run_repeating(lambda ctx: s.refresh_prefs(), interval=300, first=3)
     app.job_queue.run_repeating(s.tick_weekly, interval=60, first=25)
     app.job_queue.run_repeating(s.tick_chasers, interval=60, first=35)
+    app.job_queue.run_repeating(s.tick_auto_update, interval=600, first=120)
     log.info("JWGS Secretary running.")
     app.run_polling()
 
