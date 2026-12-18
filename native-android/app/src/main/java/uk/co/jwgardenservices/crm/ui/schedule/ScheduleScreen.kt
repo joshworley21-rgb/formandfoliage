@@ -9,6 +9,8 @@ import uk.co.jwgardenservices.crm.data.weather.RainForecast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.outlined.EventRepeat
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1585,7 +1587,15 @@ private fun JobRow(
     onComplete: () -> Unit,
 ) {
     val starts = parseTimestamp(job.startsAt)
+    val ends = starts?.plusSeconds(job.durationMinutes * 60L)
     val scheduled = job.status == "scheduled"
+    // A coloured edge says where it stands at a glance: green done, red missed,
+    // the brand colour still to do. Time on the left, start over finish.
+    val accent = when (job.status) {
+        "done" -> JwTheme.colors.positive
+        "missed" -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
     JwCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -1593,86 +1603,101 @@ private fun JobRow(
             .clickable(enabled = !isStaff, onClick = onEdit),
         padding = PaddingValues(0.dp),
     ) {
-        Column(modifier = Modifier.padding(JwTokens.cardPadding)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = starts?.formatTime() ?: "—",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.width(58.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(clientName, style = MaterialTheme.typography.titleMedium)
+        Row(modifier = Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+            androidx.compose.foundation.layout.Box(
+                Modifier
+                    .width(5.dp)
+                    .fillMaxHeight()
+                    .background(accent),
+            )
+            Column(modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 8.dp)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Column(modifier = Modifier.width(56.dp)) {
+                        Text(
+                            text = starts?.formatTime() ?: "—",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        ends?.let {
+                            Text(
+                                text = it.formatTime(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            clientName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = listOfNotNull(
+                                jobLength(job.durationMinutes),
+                                "repeats".takeIf { job.seriesId != null },
+                                "visit logged".takeIf { !scheduled && job.visitId != null },
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    when (job.status) {
+                        "done" -> StatusChip(
+                            label = "Done",
+                            color = JwTheme.colors.positive,
+                            container = JwTheme.colors.positive.copy(alpha = 0.12f),
+                        )
+                        "missed" -> StatusChip(
+                            label = "Missed",
+                            color = MaterialTheme.colorScheme.error,
+                            container = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
+                        )
+                        else -> Unit
+                    }
+                }
+
+                if (!job.notes.isNullOrBlank()) {
                     Text(
-                        text = buildString {
-                            append("${job.durationMinutes} min")
-                            if (job.seriesId != null) append(" · repeating run")
-                        },
+                        text = job.notes.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 56.dp, top = 6.dp),
                     )
                 }
-                IconButton(onClick = onSheet) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Assignment,
-                        contentDescription = "Job sheet",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                when (job.status) {
-                    "done" -> StatusChip(
-                        label = "Done",
-                        color = MaterialTheme.colorScheme.primary,
-                        container = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    )
-                    "missed" -> StatusChip(
-                        label = "Missed",
-                        color = MaterialTheme.colorScheme.error,
-                        container = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
-                    )
-                    else -> Unit
-                }
-            }
 
-            if (!job.notes.isNullOrBlank()) {
-                Text(
-                    text = job.notes.orEmpty(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
-
-            if (scheduled) {
+                // Labelled actions, like the client cards. Tapping the card edits it.
                 Row(
-                    modifier = Modifier.padding(top = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 48.dp, top = 6.dp),
                 ) {
-                    Button(onClick = onComplete, modifier = Modifier.weight(1f)) {
-                        Text("Complete")
-                    }
-                    if (!isStaff) {
-                        OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f)) {
-                            Text("Edit")
-                        }
-                        OutlinedButton(onClick = onMove, modifier = Modifier.weight(1f)) {
-                            Text("Move")
+                    if (scheduled) {
+                        uk.co.jwgardenservices.crm.ui.common.LabelledAction(Icons.Outlined.CheckCircle, "Done") { onComplete() }
+                        if (!isStaff) {
+                            uk.co.jwgardenservices.crm.ui.common.LabelledAction(Icons.Outlined.EventRepeat, "Move") { onMove() }
                         }
                     }
+                    uk.co.jwgardenservices.crm.ui.common.LabelledAction(Icons.AutoMirrored.Outlined.Assignment, "Job sheet") { onSheet() }
                 }
-            } else if (job.visitId != null) {
-                Text(
-                    text = "Visit logged",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
             }
         }
     }
 }
 
-
+/** "3h", "1h 30m", "45m": easier to read than "180 min". */
+internal fun jobLength(minutes: Int): String {
+    val h = minutes / 60
+    val m = minutes % 60
+    return when {
+        h == 0 -> "${m}m"
+        m == 0 -> "${h}h"
+        else -> "${h}h ${m}m"
+    }
+}
 
 /** This week's bookings in order, a line each: day and time, full name, short address. */
 @Composable
