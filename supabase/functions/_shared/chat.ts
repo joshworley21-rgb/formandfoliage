@@ -30,7 +30,7 @@ import {
   summariseInvoices,
   summariseVisits,
 } from "./general-tools.ts";
-import { webSearch } from "./web-search.ts";
+import { looksLikeWebQuestion, readPage, webSearch } from "./web-search.ts";
 import {
   checkHandOver,
   forgetNote,
@@ -338,8 +338,14 @@ const TOOLS = [
   {
     name: "web_search",
     description:
-      "Search the web for live facts you can't know: prices, products, opening times, news, rules and regulations, how-to guides. Returns titles, sites, links and snippets. Say which site an answer came from.",
+      "Search the web for live facts you can't know: prices, products, opening times, news, rules and regulations, how-to guides. Returns titles, sites, links, snippets and the text of the top two pages. Say which site an answer came from.",
     parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+  },
+  {
+    name: "read_web_page",
+    description:
+      "Open one public web page (from web_search results or a link the owner sent) and read its text, for details the snippets don't show.",
+    parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
   },
   {
     name: "calculate",
@@ -1079,6 +1085,10 @@ export async function runTool(
       return await webSearch(clean(args.query, 200));
     }
 
+    case "read_web_page": {
+      return await readPage(clean(args.url, 500));
+    }
+
     case "calculate": {
       try {
         return { result: calculate(clean(args.expression, 200)) };
@@ -1397,6 +1407,20 @@ export async function runChat(options: {
       .slice(-20)
       .map((m) => ({ role: m.role, content: m.content.slice(0, 2_000) })),
   ];
+  // A question that plainly needs the web (a price, opening hours) is searched
+  // before the first reply, so the answer comes in one step instead of two.
+  if (!ctx.nested && looksLikeWebQuestion(ctx.lastOwnerText)) {
+    const found = await webSearch(ctx.lastOwnerText).catch(() => null);
+    if (found && !("error" in found)) {
+      messages.push({
+        role: "system",
+        content:
+          "The web was already searched for the owner's last message; the results and the top pages are below. " +
+          "Answer from them and name the site. Search again only if they don't answer it.\n" +
+          JSON.stringify(found).slice(0, 12_000),
+      });
+    }
+  }
 
   // A hand-over runs inside someone else's turn, so it gets fewer rounds.
   const rounds = options.nested ? 4 : MAX_ROUNDS;
