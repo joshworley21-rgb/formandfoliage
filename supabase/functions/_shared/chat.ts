@@ -22,7 +22,15 @@ import {
 import { adminClient, type SupabaseClient } from "./supabase.ts";
 import { aiChat } from "./ai.ts";
 import { businessBriefing } from "./briefing.ts";
-import { postcodeIn } from "./geo.ts";
+import { forecast, isWet, locate, postcodeIn } from "./geo.ts";
+import {
+  calculate,
+  type InvoiceRow,
+  isoDate,
+  summariseInvoices,
+  summariseVisits,
+} from "./general-tools.ts";
+import { webSearch } from "./web-search.ts";
 import {
   checkHandOver,
   forgetNote,
@@ -291,6 +299,59 @@ const TOOLS = [
     parameters: { type: "object", properties: {} },
   },
   {
+    name: "work_history",
+    description:
+      "Logged visits between two dates, for one client or all: date, client, hours, amount, whether invoiced, plus exact totals (visits, days worked, hours, value, not invoiced). Use for 'how many hours in November', 'when did I last go to Hazel', 'what did I earn last week'.",
+    parameters: {
+      type: "object",
+      properties: {
+        client: {
+          type: "string",
+          description: "Part of the client's name; leave out for everyone",
+        },
+        from: { type: "string", description: "YYYY-MM-DD, default 30 days ago" },
+        to: { type: "string", description: "YYYY-MM-DD, default today" },
+      },
+    },
+  },
+  {
+    name: "invoice_search",
+    description:
+      "Invoices by number, client, status or issue dates, with exact totals (billed, received, owed, overdue). Use for 'what did I invoice Peter this year', 'find JW-0012', 'which invoices are paid'.",
+    parameters: {
+      type: "object",
+      properties: {
+        number: { type: "string" },
+        client: { type: "string" },
+        status: { type: "string", enum: ["draft", "sent", "paid", "any"] },
+        from: { type: "string", description: "Issue date from, YYYY-MM-DD" },
+        to: { type: "string", description: "Issue date to, YYYY-MM-DD" },
+      },
+    },
+  },
+  {
+    name: "weather",
+    description:
+      "The next seven days' rain chance, rainfall and top temperature for a UK postcode (default: the business address). For 'will it rain Thursday', 'is it dry enough to mow'.",
+    parameters: { type: "object", properties: { postcode: { type: "string" } } },
+  },
+  {
+    name: "web_search",
+    description:
+      "Search the web for live facts you can't know: prices, products, opening times, news, rules and regulations, how-to guides. Returns titles, sites, links and snippets. Say which site an answer came from.",
+    parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+  },
+  {
+    name: "calculate",
+    description:
+      "Exact arithmetic: + - * / ^, brackets and % (15% * 240). Use for any sum the owner asks or you need.",
+    parameters: {
+      type: "object",
+      properties: { expression: { type: "string" } },
+      required: ["expression"],
+    },
+  },
+  {
     name: "find_client",
     description:
       "Look up a client by name: contact details, recent visits, unpaid invoices and open quotes.",
@@ -492,6 +553,9 @@ export const TOOL_OWNER: Record<string, HelperId> = {
   fits_round: "sage",
   marketing_ideas: "fern",
   schedule: "sage",
+  work_history: "sage",
+  invoice_search: "basil",
+  weather: "sage",
   prepare_log_work: "sage",
   save_voice_rule: "fern",
   show_voice: "fern",
@@ -534,7 +598,15 @@ ${notes}
 How to work:
 - Use the tools for every fact about the business. Never guess names, money,
   dates or counts. If a tool returns nothing, say so plainly.
-- Never do sums yourself: no adding, averaging, percentages or profit. For
+- Answer anything the owner asks. Questions about the business use the tools.
+  General questions (plants and pests, lawn care, machinery, products, the
+  law and tax in general terms, writing a message, anything else) you answer
+  from your own knowledge, plainly, saying when you're not sure. For live facts
+  (prices, products, opening times, news, current rules) call web_search and
+  name the site the answer came from; never invent a price, date or source.
+  If web_search says it isn't set up or found nothing, say you couldn't check.
+- Never do sums yourself: no adding, averaging, percentages or profit. For a
+  sum the owner asks ("what's 15% of 240") call calculate. For
   money, profit and cash flow call business_numbers; for earnings per client
   client_profitability; for pricing a job price_check; for how long jobs take
   job_lengths; for the odds on quotes quote_chances; for driving, areas and
@@ -878,6 +950,141 @@ export async function runTool(
         due: row.due_date,
         overdue: Boolean(row.due_date && row.due_date < today),
       }));
+    }
+
+    case "work_history": {
+      const from = isoDate(args.from) ?? londonDate(Date.now() - 30 * 86_400_000);
+      const to = isoDate(args.to) ?? today;
+      let query = supabase
+        .from("visits")
+        .select("visit_date, hours, amount, billed, missed, description, client_id, clients(name)")
+        .gte("visit_date", from)
+        .lte("visit_date", to)
+        .order("visit_date", { ascending: false })
+        .limit(500);
+      const who = clean(args.client, 60)
+        .replace(/[%_,()]/g, " ")
+        .trim();
+      if (who) {
+        const { data: matches } = await supabase
+          .from("clients")
+          .select("id")
+          .ilike("name", `%${who}%`)
+          .limit(10);
+        const ids = (matches ?? []).map((c) => c.id);
+        if (!ids.length) return { error: `No client matches "${who}".` };
+        query = query.in("client_id", ids);
+      }
+      const { data, error } = await query;
+      if (error) throw error;
+      const rows = (data ?? []).map((row) => ({
+        visit_date: row.visit_date,
+        client: clientName(row),
+        hours: row.hours,
+        amount: row.amount,
+        billed: row.billed,
+        missed: row.missed,
+        description: row.description,
+      }));
+      return {
+        from,
+        to,
+        totals: summariseVisits(rows),
+        visits: rows.slice(0, 60).map((r) => ({
+          date: r.visit_date,
+          client: r.client,
+          hours: r.hours,
+          amount: money(Number(r.amount ?? 0)),
+          invoiced: Boolean(r.billed),
+          missed: Boolean(r.missed),
+          notes: r.description ?? undefined,
+        })),
+        more: Math.max(0, rows.length - 60),
+      };
+    }
+
+    case "invoice_search": {
+      let query = supabase
+        .from("invoices")
+        .select("number, status, total, received, issue_date, due_date, client_id, clients(name)")
+        .order("issue_date", { ascending: false })
+        .limit(300);
+      const number = clean(args.number, 30)
+        .replace(/[%_,()]/g, "")
+        .trim();
+      if (number) query = query.ilike("number", `%${number}%`);
+      const status = clean(args.status, 10);
+      if (["draft", "sent", "paid"].includes(status)) query = query.eq("status", status);
+      const from = isoDate(args.from);
+      const to = isoDate(args.to);
+      if (from) query = query.gte("issue_date", from);
+      if (to) query = query.lte("issue_date", to);
+      const who = clean(args.client, 60)
+        .replace(/[%_,()]/g, " ")
+        .trim();
+      if (who) {
+        const { data: matches } = await supabase
+          .from("clients")
+          .select("id")
+          .ilike("name", `%${who}%`)
+          .limit(10);
+        const ids = (matches ?? []).map((c) => c.id);
+        if (!ids.length) return { error: `No client matches "${who}".` };
+        query = query.in("client_id", ids);
+      }
+      const { data, error } = await query;
+      if (error) throw error;
+      const rows = (data ?? []) as (InvoiceRow & { clients?: unknown })[];
+      return {
+        totals: summariseInvoices(rows, today),
+        invoices: rows.slice(0, 40).map((row) => ({
+          number: row.number,
+          client: clientName(row),
+          status: row.status,
+          total: money(Number(row.total ?? 0)),
+          received: money(Number(row.received ?? 0)),
+          issued: row.issue_date,
+          due: row.due_date,
+          overdue: row.status === "sent" && Boolean(row.due_date && row.due_date < today),
+        })),
+        more: Math.max(0, rows.length - 40),
+      };
+    }
+
+    case "weather": {
+      let postcode = postcodeIn(clean(args.postcode, 12));
+      if (!postcode) {
+        const { data: settings } = await supabase.from("settings").select("address").maybeSingle();
+        postcode = postcodeIn(settings?.address ?? "");
+      }
+      if (!postcode)
+        return { error: "Which postcode? There's no postcode in the business address." };
+      const point = (await locate([postcode])).get(postcode);
+      if (!point) return { error: `Couldn't find ${postcode}.` };
+      const days = await forecast(point);
+      if (!days.length) return { error: "The forecast isn't available right now." };
+      return {
+        postcode,
+        days: days.map((d) => ({
+          date: d.date,
+          rain_chance: `${d.rainChance}%`,
+          rain_mm: d.rainMm,
+          high_c: d.high,
+          too_wet_for_mowing: isWet(d),
+        })),
+      };
+    }
+
+    case "web_search": {
+      return await webSearch(clean(args.query, 200));
+    }
+
+    case "calculate": {
+      try {
+        return { result: calculate(clean(args.expression, 200)) };
+      } catch (error) {
+        return { error: (error as Error).message };
+      }
     }
 
     case "find_client": {
