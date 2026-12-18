@@ -30,6 +30,7 @@ import {
   summariseInvoices,
   summariseVisits,
 } from "./general-tools.ts";
+import { webSearch } from "./web-search.ts";
 import {
   checkHandOver,
   forgetNote,
@@ -332,6 +333,12 @@ const TOOLS = [
     parameters: { type: "object", properties: { postcode: { type: "string" } } },
   },
   {
+    name: "web_search",
+    description:
+      "Search the web for live facts you can't know: prices, products, opening times, news, rules and regulations, how-to guides. Returns titles, sites, links and snippets. Say which site an answer came from.",
+    parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+  },
+  {
     name: "calculate",
     description:
       "Exact arithmetic: + - * / ^, brackets and % (15% * 240). Use for any sum the owner asks or you need.",
@@ -587,8 +594,10 @@ How to work:
 - Answer anything the owner asks. Questions about the business use the tools.
   General questions (plants and pests, lawn care, machinery, products, the
   law and tax in general terms, writing a message, anything else) you answer
-  from your own knowledge, plainly, saying when you're not sure. Live facts you
-  can't look up (news, prices, opening times) you say you can't check.
+  from your own knowledge, plainly, saying when you're not sure. For live facts
+  (prices, products, opening times, news, current rules) call web_search and
+  name the site the answer came from; never invent a price, date or source.
+  If web_search says it isn't set up or found nothing, say you couldn't check.
 - Never do sums yourself: no adding, averaging, percentages or profit. For a
   sum the owner asks ("what's 15% of 240") call calculate. For
   money, profit and cash flow call business_numbers; for earnings per client
@@ -1042,6 +1051,10 @@ export async function runTool(
           too_wet_for_mowing: isWet(d),
         })),
       };
+    }
+
+    case "web_search": {
+      return await webSearch(clean(args.query, 200));
     }
 
     case "calculate": {
