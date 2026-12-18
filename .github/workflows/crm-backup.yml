@@ -8,6 +8,8 @@ on:
     paths:
       - '.github/workflows/crm-backup.yml'
       - 'scripts/encrypted-backup.sh'
+      - 'scripts/encrypted-invoice-backup.sh'
+      - 'scripts/fetch-invoice-pdfs.py'
 
 permissions:
   contents: read
@@ -28,16 +30,27 @@ jobs:
       - name: Pull PostgreSQL client
         run: docker pull postgres:18
       - name: Dump, encrypt and check recovery
+        id: database
         env:
           DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           BACKUP_PASSPHRASE: ${{ secrets.CRM_BACKUP_PASSPHRASE }}
         run: bash scripts/encrypted-backup.sh
+      - name: Invoice PDFs, encrypted and checked
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          BACKUP_PASSPHRASE: ${{ secrets.CRM_BACKUP_PASSPHRASE }}
+        run: bash scripts/encrypted-invoice-backup.sh
+      # Keep the database copy even if the invoice PDFs step fails; the run
+      # still shows red, so a failure is noticed.
       - name: Retain encrypted archive
+        if: ${{ !cancelled() && steps.database.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: crm-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/crm-export/crm.dump.gpg
+            ${{ runner.temp }}/crm-export/invoices.tar.gpg
             ${{ runner.temp }}/crm-export/SHA256SUMS
           retention-days: 30
           compression-level: 0
