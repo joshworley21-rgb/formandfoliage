@@ -24,7 +24,10 @@ Deno.serve(
     const bytes = Uint8Array.from(atob(input.pdfBase64), (c) => c.charCodeAt(0));
     const { error: uploadError } = await supabase.storage
       .from("invoices")
-      .upload(`${userId}/${invoice.id}.pdf`, bytes, { contentType: "application/pdf", upsert: true });
+      .upload(`${userId}/${invoice.id}.pdf`, bytes, {
+        contentType: "application/pdf",
+        upsert: true,
+      });
     if (uploadError) throw new Error("Couldn't save the invoice PDF");
 
     let token = invoice.share_token as string | null;

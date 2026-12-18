@@ -5,10 +5,10 @@ import { adminClient } from "../_shared/supabase.ts";
 import { cleanShareToken } from "../_shared/share-token.ts";
 
 function notFound(): Response {
-  return new Response(
-    "This invoice link isn't working. Please ask for a new one.",
-    { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } },
-  );
+  return new Response("This invoice link isn't working. Please ask for a new one.", {
+    status: 404,
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
 }
 
 Deno.serve(async (request) => {
