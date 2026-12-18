@@ -36,7 +36,10 @@ export function pageText(html: string): { title: string; text: string } {
     .replace(/\s+/g, " ")
     .trim();
   const text = html
-    .replace(/<(script|style|noscript|svg|nav|footer|header|form|iframe)[\s\S]*?<\/\1>/gi, " ")
+    .replace(
+      /<(head|title|script|style|noscript|svg|nav|footer|header|form|iframe)[\s\S]*?<\/\1>/gi,
+      " ",
+    )
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<(br|\/p|\/div|\/li|\/h\d|\/tr)[^>]*>/gi, "\n")
     .replace(/<[^>]+>/g, " ")
@@ -157,7 +160,12 @@ export async function webSearch(
     const tidy = tidyResults(await response.json());
     if (!tidy.results.length && !tidy.answers.length)
       return { error: "The search found nothing useful." };
-    return tidy;
+    // Snippets rarely hold the detail (a price, the hours), so read the top two
+    // pages too, side by side, and hand over their text.
+    const pages = (
+      await Promise.all(tidy.results.slice(0, 2).map((r) => readPage(r.url, fetcher, 3_000, 6_000)))
+    ).filter((p): p is WebPage => "text" in p);
+    return { ...tidy, pages };
   } catch {
     return { error: "Web search didn't answer just now." };
   }
