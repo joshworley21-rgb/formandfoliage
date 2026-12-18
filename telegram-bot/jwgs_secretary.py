@@ -1946,7 +1946,7 @@ class Secretary:
 
     async def show_unlogged(self, msg, now):
         """Booked jobs in the last 30 days that were never logged, each with a Log button."""
-        rows = await self.crm.sb.select("jobs", {
+        rows = await self.crm.sb.select("scheduled_jobs", {
             "select": "id,client_id,starts_at,duration_minutes,status,visit_id",
             "status": "eq.scheduled", "visit_id": "is.null",
             "starts_at": f"lt.{now.astimezone(timezone.utc).isoformat()}",
