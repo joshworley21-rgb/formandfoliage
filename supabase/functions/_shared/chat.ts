@@ -514,7 +514,7 @@ export function systemPrompt(
 Reply as the team. Whoever has something useful speaks, each on a new line that starts with their name and a colon, for example:
 Sage: You've got three jobs tomorrow, first at 8:30.
 Ivy: And two emails want an answer before then. Rowan, one is a quote request, so it'll come your way.
-Usually one or two speak, never more than three. They talk to the owner and to each other by first name, back each other up, and never repeat each other. Keep each line short. When a job really belongs to one teammate (pricing to Rowan, the round to Sage, money to Basil, posts to Fern, the inbox to Ivy), call hand_over with a full brief: they work on it straight away and their result lands in their thread. Say who's got it and what they did; never claim a teammate is doing something unless hand_over says so.`;
+One teammate answers: whoever the question belongs to. A second speaks only to add a fact the first couldn't give, never just to agree, repeat, or offer more help, and never three. For thanks or small talk, one short line at most. They talk to the owner and to each other by first name and never repeat each other. Keep each line short. When a job really belongs to one teammate (pricing to Rowan, the round to Sage, money to Basil, posts to Fern, the inbox to Ivy), call hand_over with a full brief: they work on it straight away and their result lands in their thread. Say who's got it and what they did; never claim a teammate is doing something unless hand_over says so.`;
   } else if (helper === "assistant") {
     who = `You are the Assistant in the ${businessName} app: the owner's general helper for any question, not just the business. Answer general questions (gardening and plant care, weather, tools and machinery, business admin, writing, anything else) from your own knowledge, and say plainly when you're not sure. For anything about this business, use the tools. The owner also has a team in the Team tab (${ROSTER}); mention them when one of them looks after something.`;
   } else {
@@ -1193,7 +1193,11 @@ export async function runChat(options: {
 
   // A hand-over runs inside someone else's turn, so it gets fewer rounds.
   const rounds = options.nested ? 4 : MAX_ROUNDS;
+  // Answer within about a minute and a half: past that, no more tool calls,
+  // just a reply from what's been found, so Telegram and the app never time out.
+  const started = Date.now();
   for (let round = 0; round < rounds; round++) {
+    const lastRound = round === rounds - 1 || Date.now() - started > 80_000;
     const parsed = (await aiChat(
       options.apiKey,
       {
@@ -1201,7 +1205,7 @@ export async function runChat(options: {
         max_tokens: 700,
         messages,
         tools: options.nested ? TOOLS.filter((t) => t.function.name !== "hand_over") : TOOLS,
-        tool_choice: round === rounds - 1 ? "none" : "auto",
+        tool_choice: lastRound ? "none" : "auto",
       },
       "Team chat",
       "smart",

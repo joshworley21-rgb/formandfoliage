@@ -664,8 +664,8 @@ class Crm:
     async def day_text(self, d: date, title, weather=None):
         jobs = [j for j in await self.jobs_on(d) if j["status"] != "cancelled"]
         if not jobs:
-            return f"📅 {title}: nothing booked."
-        lines = [f"📅 {title} · {len(jobs)} job{'s' if len(jobs) != 1 else ''}"]
+            return f"🗓️ {title}: nothing booked."
+        lines = [f"🗓️ {title} · {len(jobs)} job{'s' if len(jobs) != 1 else ''}"]
         for j in jobs:
             c = await self.client(j["client_id"]) or {"name": "?", "address": ""}
             t = datetime.fromisoformat(j["starts_at"].replace("Z", "+00:00")).astimezone(TZ)
@@ -1263,6 +1263,11 @@ def is_acknowledgement(text):
     return bool(text) and len(text) <= 40 and "?" not in text and bool(ACK_RE.match(text))
 
 
+UNLOGGED_RE = re.compile(
+    r"\b(?:un\s?-?logged|not\s+(?:been\s+|yet\s+)?logged|haven'?t\s+(?:been\s+)?logged|missed\s+logging|"
+    r"(?:visits|jobs|hours)\s+(?:still\s+)?(?:to|left to)\s+log)\b", re.IGNORECASE)
+
+
 def bold_html(text):
     """A helper's message as Telegram HTML: escaped, with **bold** shown bold, never as asterisks."""
     out = esc(text)
@@ -1536,6 +1541,9 @@ class Secretary:
                     return
 
             now = datetime.now(TZ)
+            if UNLOGGED_RE.search(text):
+                await self.show_unlogged(msg, now)
+                return
             # "Ivy, any emails?" goes straight to Ivy's own thread.
             mate = TEAMMATE_RE.match(text)
             if mate and mate.group("rest").strip():
@@ -1936,11 +1944,43 @@ class Secretary:
 
     # ---- the Secretary team ----
 
+    async def show_unlogged(self, msg, now):
+        """Booked jobs in the last 30 days that were never logged, each with a Log button."""
+        rows = await self.crm.sb.select("jobs", {
+            "select": "id,client_id,starts_at,duration_minutes,status,visit_id",
+            "status": "eq.scheduled", "visit_id": "is.null",
+            "starts_at": f"lt.{now.astimezone(timezone.utc).isoformat()}",
+            "order": "starts_at.asc", "limit": "50"})
+        since = now - timedelta(days=30)
+        rows = [j for j in rows if job_start(j) >= since]
+        if not rows:
+            await msg.reply_text("✓ Every booked visit up to now is logged.")
+            return
+        await msg.reply_text(f"{len(rows)} booked visit{'s' if len(rows) != 1 else ''} not logged yet:")
+        for j in rows[:10]:
+            c = await self.crm.client(j["client_id"])
+            if not c:
+                continue
+            at = job_start(j).astimezone(TZ)
+            hours = round(j["duration_minutes"] / 60, 2)
+            log_key = self.state.put({"t": "eod_log", "client": c["id"], "job": j["id"],
+                                      "day": at.date().isoformat(), "hours": hours})
+            await msg.reply_text(f"{c['name']} · {at:%a %-d %b} · {hours_label(hours)} booked",
+                                 reply_markup=InlineKeyboardMarkup([[
+                                     InlineKeyboardButton(f"Log {hours_label(hours)}", callback_data=log_key)]]))
+        if len(rows) > 10:
+            await msg.reply_text(f"…and {len(rows) - 10} more. Mark them in the app's Rota.")
+
     async def ask_team(self, update, context, text, helper="room"):
         await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
         typing = asyncio.create_task(self._keep_typing(context, update.effective_chat.id))
         try:
             data = await self.sb.fn("team", {"action": "send", "helper": helper, "text": text, "device": {}})
+        except httpx.TimeoutException:
+            await update.effective_message.reply_text(
+                "The team's taking too long on that one. Try asking in a simpler way, "
+                "or ask one of them by name (\"Basil, …\").")
+            return
         finally:
             typing.cancel()
         replies = data.get("replies") or ([data["reply"]] if data.get("reply") else [])

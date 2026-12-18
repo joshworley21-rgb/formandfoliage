@@ -302,6 +302,12 @@ async def main():
     for said in ("Thanks, can you book Hazel Tuesday?", "ok book Hazel", "thanks?", "log 3 hours at Sunny"):
         assert not J.is_acknowledgement(said), said
     show("thanks gets a reaction, not a reply")
+    assert J.UNLOGGED_RE.search("Are there any un logged visits") and J.UNLOGGED_RE.search("any jobs not logged?")
+    assert not J.UNLOGGED_RE.search("log 3 hours at Sunny")
+    out.clear()
+    await s.on_text(upd(Msg("Are there any unlogged visits")), ctx)
+    assert out and ("not logged yet" in out[0][0] or "Every booked visit" in out[0][0]), out
+    show("unlogged visits answered straight from the CRM")
     assert J.drop_briefing_repeats("Morning. 1 new enquiry: Jan. 5 emails waiting for a reply. Today: 1 job, first at 13:00. "
                                    "£70.00 overdue on 1 invoice. £1,160.00 of finished work still to invoice.") == \
         "1 new enquiry: Jan. 5 emails waiting for a reply."; show("briefing repeats dropped")
