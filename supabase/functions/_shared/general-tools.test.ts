@@ -19,7 +19,14 @@ test("visit totals are worked out in pence", () => {
     { visit_date: "2026-12-02", hours: 2, amount: 70.1, billed: false },
     { visit_date: "2026-12-03", hours: 2, amount: 70, billed: false, missed: true },
   ]);
-  expect(s).toEqual({ visits: 3, missed: 1, days_worked: 2, hours: 6.5, value: 227.6, not_invoiced: 122.6 });
+  expect(s).toEqual({
+    visits: 3,
+    missed: 1,
+    days_worked: 2,
+    hours: 6.5,
+    value: 227.6,
+    not_invoiced: 122.6,
+  });
 });
 
 test("invoice totals: billed, received, owed and overdue", () => {

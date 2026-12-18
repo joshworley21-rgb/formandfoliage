@@ -305,7 +305,10 @@ const TOOLS = [
     parameters: {
       type: "object",
       properties: {
-        client: { type: "string", description: "Part of the client's name; leave out for everyone" },
+        client: {
+          type: "string",
+          description: "Part of the client's name; leave out for everyone",
+        },
         from: { type: "string", description: "YYYY-MM-DD, default 30 days ago" },
         to: { type: "string", description: "YYYY-MM-DD, default today" },
       },
@@ -342,7 +345,11 @@ const TOOLS = [
     name: "calculate",
     description:
       "Exact arithmetic: + - * / ^, brackets and % (15% * 240). Use for any sum the owner asks or you need.",
-    parameters: { type: "object", properties: { expression: { type: "string" } }, required: ["expression"] },
+    parameters: {
+      type: "object",
+      properties: { expression: { type: "string" } },
+      required: ["expression"],
+    },
   },
   {
     name: "find_client",
@@ -955,9 +962,15 @@ export async function runTool(
         .lte("visit_date", to)
         .order("visit_date", { ascending: false })
         .limit(500);
-      const who = clean(args.client, 60).replace(/[%_,()]/g, " ").trim();
+      const who = clean(args.client, 60)
+        .replace(/[%_,()]/g, " ")
+        .trim();
       if (who) {
-        const { data: matches } = await supabase.from("clients").select("id").ilike("name", `%${who}%`).limit(10);
+        const { data: matches } = await supabase
+          .from("clients")
+          .select("id")
+          .ilike("name", `%${who}%`)
+          .limit(10);
         const ids = (matches ?? []).map((c) => c.id);
         if (!ids.length) return { error: `No client matches "${who}".` };
         query = query.in("client_id", ids);
@@ -996,7 +1009,9 @@ export async function runTool(
         .select("number, status, total, received, issue_date, due_date, client_id, clients(name)")
         .order("issue_date", { ascending: false })
         .limit(300);
-      const number = clean(args.number, 30).replace(/[%_,()]/g, "").trim();
+      const number = clean(args.number, 30)
+        .replace(/[%_,()]/g, "")
+        .trim();
       if (number) query = query.ilike("number", `%${number}%`);
       const status = clean(args.status, 10);
       if (["draft", "sent", "paid"].includes(status)) query = query.eq("status", status);
@@ -1004,9 +1019,15 @@ export async function runTool(
       const to = isoDate(args.to);
       if (from) query = query.gte("issue_date", from);
       if (to) query = query.lte("issue_date", to);
-      const who = clean(args.client, 60).replace(/[%_,()]/g, " ").trim();
+      const who = clean(args.client, 60)
+        .replace(/[%_,()]/g, " ")
+        .trim();
       if (who) {
-        const { data: matches } = await supabase.from("clients").select("id").ilike("name", `%${who}%`).limit(10);
+        const { data: matches } = await supabase
+          .from("clients")
+          .select("id")
+          .ilike("name", `%${who}%`)
+          .limit(10);
         const ids = (matches ?? []).map((c) => c.id);
         if (!ids.length) return { error: `No client matches "${who}".` };
         query = query.in("client_id", ids);
@@ -1036,7 +1057,8 @@ export async function runTool(
         const { data: settings } = await supabase.from("settings").select("address").maybeSingle();
         postcode = postcodeIn(settings?.address ?? "");
       }
-      if (!postcode) return { error: "Which postcode? There's no postcode in the business address." };
+      if (!postcode)
+        return { error: "Which postcode? There's no postcode in the business address." };
       const point = (await locate([postcode])).get(postcode);
       if (!point) return { error: `Couldn't find ${postcode}.` };
       const days = await forecast(point);

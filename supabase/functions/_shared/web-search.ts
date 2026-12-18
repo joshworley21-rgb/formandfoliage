@@ -12,7 +12,9 @@ export function tidyResults(data: unknown, limit = 6): { answers: string[]; resu
     results?: { title?: string; url?: string; content?: string }[];
   };
   const answers = [
-    ...(d.answers ?? []).map((a) => (typeof a === "string" ? a : String((a as { answer?: string })?.answer ?? ""))),
+    ...(d.answers ?? []).map((a) =>
+      typeof a === "string" ? a : String((a as { answer?: string })?.answer ?? ""),
+    ),
     ...(d.infoboxes ?? []).map((b) => [b.infobox, b.content].filter(Boolean).join(": ")),
   ]
     .map((a) => a.trim().slice(0, 600))
@@ -57,7 +59,8 @@ export async function webSearch(
     );
     if (!response.ok) return { error: "Web search didn't answer just now." };
     const tidy = tidyResults(await response.json());
-    if (!tidy.results.length && !tidy.answers.length) return { error: "The search found nothing useful." };
+    if (!tidy.results.length && !tidy.answers.length)
+      return { error: "The search found nothing useful." };
     return tidy;
   } catch {
     return { error: "Web search didn't answer just now." };

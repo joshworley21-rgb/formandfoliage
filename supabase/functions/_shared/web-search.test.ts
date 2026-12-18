@@ -15,8 +15,18 @@ test("results are trimmed, de-duplicated and safe", () => {
   const t = tidyResults(sample);
   expect(t.answers).toEqual(["42"]);
   expect(t.results).toEqual([
-    { title: "Stihl FS 94", url: "https://www.stihl.co.uk/fs-94", snippet: "Price £449", site: "stihl.co.uk" },
-    { title: "Shop", url: "https://shop.example.com/x", snippet: "In stock", site: "shop.example.com" },
+    {
+      title: "Stihl FS 94",
+      url: "https://www.stihl.co.uk/fs-94",
+      snippet: "Price £449",
+      site: "stihl.co.uk",
+    },
+    {
+      title: "Shop",
+      url: "https://shop.example.com/x",
+      snippet: "In stock",
+      site: "shop.example.com",
+    },
   ]);
 });
 
@@ -34,6 +44,8 @@ test("sends the key and the query", async () => {
   const env = (n: string) => ({ SEARCH_URL: "https://1-2-3-4.sslip.io/", SEARCH_KEY: "k" })[n];
   const r = await webSearch("stihl fs 94 price", fake, env);
   expect("results" in r && r.results.length).toBe(2);
-  expect(seen!.url).toBe("https://1-2-3-4.sslip.io/search?format=json&language=en-GB&safesearch=1&q=stihl%20fs%2094%20price");
+  expect(seen!.url).toBe(
+    "https://1-2-3-4.sslip.io/search?format=json&language=en-GB&safesearch=1&q=stihl%20fs%2094%20price",
+  );
   expect(seen!.headers.get("X-Search-Key")).toBe("k");
 });

@@ -73,7 +73,10 @@ export function summariseInvoices(rows: InvoiceRow[], today: string) {
  * as code.
  */
 export function calculate(expression: string): number {
-  const src = expression.replace(/[£,\s]/g, "").replace(/×/g, "*").replace(/÷/g, "/");
+  const src = expression
+    .replace(/[£,\s]/g, "")
+    .replace(/×/g, "*")
+    .replace(/÷/g, "/");
   if (!src || src.length > 200 || !/^[\d.+\-*/^%()]+$/.test(src)) {
     throw new Error("Use numbers with + - * / ^ % and brackets only");
   }
