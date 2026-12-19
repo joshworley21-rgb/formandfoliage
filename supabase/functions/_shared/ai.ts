@@ -180,9 +180,14 @@ export async function aiChat(
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({ ...base, model }),
+        // One slow reply mustn't hold up the whole answer.
+        signal: AbortSignal.timeout(45_000),
       });
     } catch (error) {
       console.error(`${label}: could not reach ${provider}`, error);
+      if (error instanceof DOMException && error.name === "TimeoutError") {
+        throw new AiError("The AI took too long to answer. Try again in a moment.", 504);
+      }
       throw new AiError("Couldn't reach the AI service. Try again shortly.", 502);
     }
     recordUsage(provider, model, response.status === 429);

@@ -668,6 +668,7 @@ export async function runTool(
     handOvers?: number;
     /** What the owner last said, so tools can tell what was actually asked for. */
     lastOwnerText?: string;
+    deadline?: number;
   },
 ): Promise<unknown> {
   const { supabase } = ctx;
@@ -1299,8 +1300,9 @@ export async function runTool(
       const from = ctx.speaker ?? ctx.helper ?? "room";
       const check = checkHandOver(from, clean(args.to, 20), clean(args.message, 800));
       if (!check.ok) return { handedOver: false, reason: check.reason };
-      // A teammate's own hand-over, or a third in one turn, is left as a note.
-      if (ctx.nested || (ctx.handOvers ?? 0) >= 2) {
+      // A teammate's own hand-over, a third in one turn, or one with too little
+      // time left to do it now, is left as a note for them.
+      if (ctx.nested || (ctx.handOvers ?? 0) >= 2 || Date.now() > (ctx.deadline ?? 0) - 35_000) {
         return await handOver(ctx.userId, from, check.target, check.text);
       }
       ctx.handOvers = (ctx.handOvers ?? 0) + 1;
@@ -1313,6 +1315,7 @@ export async function runTool(
           device: ctx.device,
           helper: check.target,
           nested: true,
+          deadline: ctx.deadline,
           history: [
             {
               role: "user",
@@ -1373,6 +1376,8 @@ export async function runChat(options: {
   history: ChatTurn[];
   /** Running a teammate's hand-over: no further hand-overs from here. */
   nested?: boolean;
+  /** When the whole answer must be done by (a hand-over shares its parent's). */
+  deadline?: number;
 }): Promise<{ reply: string; actions: Action[]; speaker: HelperId; segments: Segment[] }> {
   const [profile, notes, briefing, activity] = await Promise.all([
     loadProfile(options.supabase, options.userId),
@@ -1390,6 +1395,9 @@ export async function runChat(options: {
     speaker: undefined as HelperId | undefined,
     nested: options.nested ?? false,
     handOvers: 0,
+    // About 75 seconds for everything, hand-overs included, so Telegram and the
+    // app (which wait two minutes) always get an answer.
+    deadline: options.deadline ?? Date.now() + 75_000,
     lastOwnerText: [...options.history].reverse().find((m) => m.role === "user")?.content ?? "",
   };
   let speaker: HelperId = options.helper;
@@ -1426,9 +1434,8 @@ export async function runChat(options: {
   const rounds = options.nested ? 4 : MAX_ROUNDS;
   // Answer within about a minute and a half: past that, no more tool calls,
   // just a reply from what's been found, so Telegram and the app never time out.
-  const started = Date.now();
   for (let round = 0; round < rounds; round++) {
-    const lastRound = round === rounds - 1 || Date.now() - started > 80_000;
+    const lastRound = round === rounds - 1 || Date.now() > ctx.deadline - 20_000;
     const parsed = (await aiChat(
       options.apiKey,
       {
