@@ -1268,6 +1268,49 @@ UNLOGGED_RE = re.compile(
     r"(?:visits|jobs|hours)\s+(?:still\s+)?(?:to|left to)\s+log)\b", re.IGNORECASE)
 
 
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+AWAY_RE = re.compile(
+    r"^\s*(?:i'?m|i am|we'?re|we are)\s+(?:now\s+|going\s+)?(?:off|away|on holiday|on leave|not working|closed|shut)"
+    r"(?:\s+(?:work|for christmas|for the holidays))?\s+(?:until|till|til|to|through|up to|back on|back)\s+(?P<when>.+?)[.!]*\s*$",
+    re.IGNORECASE)
+BACK_RE = re.compile(r"^\s*(?:i'?m|i am|we'?re)\s+back(?:\s+(?:at work|to work|now))?[.!]*\s*$", re.IGNORECASE)
+
+
+def parse_day(words, today):
+    """'11th Jan 2027', 'January 11', 'the 11th', 'Monday' -> the date (never in the past)."""
+    t = words.lower().replace(",", " ")
+    m = re.search(r"(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3})[a-z]*(?:\s+(\d{4}))?", t) or \
+        re.search(r"([a-z]{3})[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s+(\d{4}))?", t)
+    if m:
+        a, b, year = m.groups()
+        day, mon = (a, b) if a.isdigit() else (b, a)
+        if mon in MONTHS:
+            month = MONTHS.index(mon) + 1
+            try:
+                d = date(int(year) if year else today.year, month, int(day))
+            except ValueError:
+                return None
+            if not year and d < today:
+                d = d.replace(year=d.year + 1)
+            return d if d >= today else None
+    m = re.search(r"\b(" + "|".join(WEEKDAYS) + r")\b", t)
+    if m:
+        ahead = (WEEKDAYS.index(m.group(1)) - today.weekday()) % 7 or 7
+        return today + timedelta(days=ahead)
+    m = re.search(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", t)
+    if m:
+        n = int(m.group(1))
+        for k in range(0, 3):
+            y, mo = today.year + (today.month + k - 1) // 12, (today.month + k - 1) % 12 + 1
+            try:
+                d = date(y, mo, n)
+            except ValueError:
+                continue
+            if d > today:
+                return d
+    return None
+
+
 def bold_html(text):
     """A helper's message as Telegram HTML: escaped, with **bold** shown bold, never as asterisks."""
     out = esc(text)
@@ -1525,6 +1568,9 @@ class Secretary:
     async def handle_text(self, update, context, text):
         msg = update.effective_message
         self.state.kv("owner_chat", str(update.effective_chat.id))
+        # "I'm off until 11 Jan": holiday mode, handled here, not by the team.
+        if await self.handle_away(msg, text):
+            return
         # "Thanks", "cheers", "ok": a 👍 on the message, not a chat with the team.
         if is_acknowledgement(text):
             try:
@@ -1944,6 +1990,78 @@ class Secretary:
 
     # ---- the Secretary team ----
 
+    def away_until(self):
+        """The day the owner's back, while they're off; None otherwise."""
+        raw = self.state.kv("away_until")
+        if not raw:
+            return None
+        back = date.fromisoformat(raw)
+        return back if datetime.now(TZ).date() < back else None
+
+    async def handle_away(self, msg, text):
+        today = datetime.now(TZ).date()
+        if BACK_RE.match(text) and self.state.kv("away_until"):
+            await self.end_away()
+            await msg.reply_text("👋 Welcome back. Morning and evening messages are on again.")
+            return True
+        m = AWAY_RE.match(text)
+        if not m:
+            return False
+        back = parse_day(m.group("when"), today)
+        if not back or back <= today:
+            await msg.reply_text("What day are you back? e.g. \"I'm off until 11 Jan\"")
+            return True
+        self.state.kv("away_until", back.isoformat())
+        # Tell the team, so nobody offers work or dates before then.
+        note = (f"Josh is off until {back:%A %-d %B %Y}. Don't suggest work or book anything before then; "
+                f"offer enquiries dates from {back:%-d %B}.")
+        try:
+            old = self.state.kv("away_note")
+            data = await self.sb.fn("team", {"action": "notes", "op": "save", "content": note, **({"id": old} if old else {})})
+            if not old:
+                mine = [n for n in data.get("notes", []) if n.get("content") == note]
+                if mine:
+                    self.state.kv("away_note", mine[-1]["id"])
+        except Exception:
+            log.warning("Couldn't tell the team about the time off", exc_info=True)
+        self.did(f"Off until {back:%a %-d %b}")
+        await msg.reply_text(
+            f"🌴 Enjoy the time off. You're back {back:%A %-d %B}.\n\n"
+            "Till then:\n"
+            "• No 7am, 6pm or Friday messages\n"
+            "• New enquiries, missed calls, urgent things and your reminders still come through\n"
+            "• The team knows not to book anything before you're back\n"
+            "• Their other updates wait for your first morning back\n\n"
+            "Back early? Just say \"I'm back\".")
+        return True
+
+    async def end_away(self):
+        self.state.kv("away_until", "")
+        note = self.state.kv("away_note")
+        if note:
+            try:
+                await self.sb.fn("team", {"action": "notes", "op": "delete", "id": note})
+            except Exception:
+                log.warning("Couldn't remove the time-off note", exc_info=True)
+            self.state.kv("away_note", "")
+
+    async def answer_later(self, msg, helper, asked):
+        """After a timeout: look for the team's saved answer for a few minutes, and send it."""
+        send = msg.reply_text
+        for _ in range(24):
+            await asyncio.sleep(10)
+            try:
+                rows = (await self.sb.fn("team", {"action": "messages", "helper": helper})).get("messages", [])
+            except Exception:
+                continue
+            fresh = [r for r in rows if r.get("author") == "helper"
+                     and datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")) > asked]
+            if fresh:
+                for r in fresh:
+                    await self.show_row(send, r)
+                return
+        await send("Sorry, that one didn't get an answer. Try asking again, or more simply.")
+
     async def show_unlogged(self, msg, now):
         """Booked jobs in the last 30 days that were never logged, each with a Log button."""
         rows = await self.crm.sb.select("scheduled_jobs", {
@@ -1974,12 +2092,16 @@ class Secretary:
     async def ask_team(self, update, context, text, helper="room"):
         await context.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
         typing = asyncio.create_task(self._keep_typing(context, update.effective_chat.id))
+        asked = datetime.now(timezone.utc)
         try:
             data = await self.sb.fn("team", {"action": "send", "helper": helper, "text": text, "device": {}})
         except httpx.TimeoutException:
-            await update.effective_message.reply_text(
-                "The team's taking too long on that one. Try asking in a simpler way, "
-                "or ask one of them by name (\"Basil, …\").")
+            # The team keeps working and saves its answer; fetch it when it lands.
+            await update.effective_message.reply_text("⏳ Still working on that one. I'll send the answer here when it's ready.")
+            task = asyncio.create_task(self.answer_later(update.effective_message, helper, asked))
+            self._late = getattr(self, "_late", set())
+            self._late.add(task)
+            task.add_done_callback(self._late.discard)
             return
         finally:
             typing.cancel()
@@ -2572,8 +2694,14 @@ class Secretary:
         chat = self.owner_chat()
         if not chat:
             return
+        if self.away_until():
+            return  # off work: no morning message
+        welcome = bool(self.state.kv("away_until"))
+        if welcome:
+            await self.end_away()
         try:
-            parts = ["☀️ Good morning", await self.crm.day_text(now.date(), "Today", self.weather)]
+            parts = ["☀️ Welcome back" if welcome else "☀️ Good morning",
+                     await self.crm.day_text(now.date(), "Today", self.weather)]
             money_lines = []
             unbilled = await self.crm.unbilled_text()
             if not unbilled.startswith("Nothing"):
@@ -2587,7 +2715,7 @@ class Secretary:
                 if goals:
                     parts.append("🎯 This week's goals\n" + "\n".join(goals))
             name = self.persona()
-            if name:
+            if name and not welcome:
                 parts[0] = f"☀️ Good morning from {name}"
             await context.bot.send_message(chat, "\n\n".join(parts))
             await self.flush_updates(context, chat)
@@ -2604,7 +2732,7 @@ async def _tick_end_of_day(self, context):
     if (now.hour, now.minute) < (h, m) or self.state.kv("eod") == now.date().isoformat():
         return
     self.state.kv("eod", now.date().isoformat())
-    if now.hour > h + 4:
+    if now.hour > h + 4 or self.away_until():
         return
     chat = self.owner_chat()
     if not chat:
@@ -2735,7 +2863,7 @@ async def _tick_weekly(self, context):
         return
     self.state.kv("weekly", now.date().isoformat())
     chat = self.owner_chat()
-    if not chat or now.hour > h + 4:
+    if not chat or now.hour > h + 4 or self.away_until():
         return
     try:
         await context.bot.send_message(chat, "📊 " + await self.crm.week_text())

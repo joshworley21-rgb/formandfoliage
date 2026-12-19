@@ -308,6 +308,24 @@ async def main():
     await s.on_text(upd(Msg("Are there any unlogged visits")), ctx)
     assert out and ("not logged yet" in out[0][0] or "Every booked visit" in out[0][0]), out
     show("unlogged visits answered straight from the CRM")
+
+    # time off: parsed, quiet mornings, welcome back
+    today = date(2026, 12, 19)
+    assert J.parse_day("11th Jan 2027", today) == date(2027, 1, 11)
+    assert J.parse_day("January 11", today) == date(2027, 1, 11)
+    assert J.parse_day("monday", today) == date(2026, 12, 21)
+    assert J.parse_day("the 2nd", today) == date(2027, 1, 2)
+    assert J.AWAY_RE.match("I'm now off until 11th Jan 2027") and J.AWAY_RE.match("im on holiday till monday")
+    assert not J.AWAY_RE.match("off to Hazel's now")
+    out.clear()
+    await s.on_text(upd(Msg("I'm now off until 11th Jan 2099")), ctx)
+    assert "Enjoy the time off" in out[-1][0] and s.away_until() == date(2099, 1, 11), out
+    s.state.kv("briefed", ""); sent_before = len(out)
+    await s.tick_briefing(ctx)
+    assert len(out) == sent_before, "no morning message while away"
+    await s.on_text(upd(Msg("I'm back")), ctx)
+    assert "Welcome back" in out[-1][0] and s.away_until() is None
+    show("time off: quiet until back")
     assert J.drop_briefing_repeats("Morning. 1 new enquiry: Jan. 5 emails waiting for a reply. Today: 1 job, first at 13:00. "
                                    "£70.00 overdue on 1 invoice. £1,160.00 of finished work still to invoice.") == \
         "1 new enquiry: Jan. 5 emails waiting for a reply."; show("briefing repeats dropped")
