@@ -590,11 +590,16 @@ async def main():
     DB["clients"][2]["preferred_start"] = "10:30"; await s.refresh_prefs()
     assert s.prefs()["client_time"]["c3"] == (10, 30)
     # remembering now writes to the CRM
-    wd = J.WEEKDAYS[(now + timedelta(days=1)).weekday()]
+    # Any working day will do, but never Sunday: it isn't a working day to start
+    # with (this failed on Saturdays, when "tomorrow" was Sunday).
+    # Nor the day off set up above (two days on), so the two don't clash.
+    day = next(now + timedelta(days=n) for n in range(1, 8)
+               if (now + timedelta(days=n)).weekday() != 6 and str((now + timedelta(days=n)).weekday() + 1) != off_iso)
+    wd, iso = J.WEEKDAYS[day.weekday()], str(day.weekday() + 1)
     await s.on_text(upd(Msg(f"remember I don't work {wd}s")), ctx)
-    assert str((now + timedelta(days=1)).weekday() + 1) not in DB["settings"][0]["working_days"].split(","); show("remember into the CRM")
+    assert iso not in DB["settings"][0]["working_days"].split(","); show("remember into the CRM")
     await s.on_text(upd(Msg(f"forget I don't work {wd}s")), ctx)
-    assert str((now + timedelta(days=1)).weekday() + 1) in DB["settings"][0]["working_days"].split(","); show("forget restores the CRM")
+    assert iso in DB["settings"][0]["working_days"].split(","); show("forget restores the CRM")
     await s.on_text(upd(Msg("remember Tom Fisher likes mornings")), ctx)
     assert DB["clients"][1]["preferred_start"] == "09:00"; out.clear()
     await s.on_text(upd(Msg("forget Tom Fisher likes mornings")), ctx)
