@@ -310,11 +310,11 @@ async def main():
     show("unlogged visits answered straight from the CRM")
 
     # time off: parsed, quiet mornings, welcome back
-    today = date(2026, 12, 19)
-    assert J.parse_day("11th Jan 2027", today) == date(2027, 1, 11)
-    assert J.parse_day("January 11", today) == date(2027, 1, 11)
-    assert J.parse_day("monday", today) == date(2026, 12, 21)
-    assert J.parse_day("the 2nd", today) == date(2027, 1, 2)
+    sat = date(2026, 12, 19)
+    assert J.parse_day("11th Jan 2027", sat) == date(2027, 1, 11)
+    assert J.parse_day("January 11", sat) == date(2027, 1, 11)
+    assert J.parse_day("monday", sat) == date(2026, 12, 21)
+    assert J.parse_day("the 2nd", sat) == date(2027, 1, 2)
     assert J.AWAY_RE.match("I'm now off until 11th Jan 2027") and J.AWAY_RE.match("im on holiday till monday")
     assert not J.AWAY_RE.match("off to Hazel's now")
     out.clear()
