@@ -326,6 +326,30 @@ async def main():
     await s.on_text(upd(Msg("I'm back")), ctx)
     assert "Welcome back" in out[-1][0] and s.away_until() is None
     show("time off: quiet until back")
+
+    # everyday questions answered straight away, without the team
+    asked = []
+    real_fn = s.sb.fn
+    async def no_team(name, body=None, *a, **k):
+        if name == "team" and (body or {}).get("action") == "send":
+            asked.append(body["text"])
+        return await real_fn(name, body, *a, **k)
+    s.sb.fn = no_team
+    for said, expect in [("what's on tomorrow", "Tomorrow"), ("am I free on Thursday", "Thursday"),
+                         ("when's my next free day", "Free working days"), ("who owes me money", "Owed"),
+                         ("what's not invoiced", "invoiced"), ("when am I next at Hazel's", "Hazel Brooks"),
+                         ("Hazel's address", "Oakwood"), ("help", "secretary"), ("what are my reminders", "eminder"),
+                         ("I didn't go to Hazel's today", "missed"), ("chase Tom Fisher", "Tom Fisher"),
+                         ("I start at 8", "Got it")]:
+        out.clear()
+        await s.on_text(upd(Msg(said)), ctx)
+        assert out and expect in out[0][0], (said, out[:1])
+    assert not asked, asked
+    assert J.parse_hours("logged 4 hrs at Sunny today, cut hedges")["who"] == "Sunny"
+    assert J.parse_hours("did 2.5h at Tom's yesterday")["who"] == "Tom"
+    assert J.parse_materials("add £20 green waste to Hazel")["who"] == "Hazel"
+    s.sb.fn = real_fn
+    show("everyday questions answered without the team")
     assert J.drop_briefing_repeats("Morning. 1 new enquiry: Jan. 5 emails waiting for a reply. Today: 1 job, first at 13:00. "
                                    "£70.00 overdue on 1 invoice. £1,160.00 of finished work still to invoice.") == \
         "1 new enquiry: Jan. 5 emails waiting for a reply."; show("briefing repeats dropped")
