@@ -1,6 +1,6 @@
 """Drives the bot against a pretend Supabase and Telegram to check each path."""
 import asyncio, json, os, re, sys, tempfile, uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace as NS
 from urllib.parse import parse_qsl, urlparse
 
