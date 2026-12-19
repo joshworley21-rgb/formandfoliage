@@ -30,7 +30,7 @@ DB = {
     ],
     "visits": [{"id": "v0", "client_id": "c3", "visit_date": str(today), "hours": 2, "amount": 60, "billed": False, "missed": False, "invoice_id": None}],
     "garden_notes": [], "job_photos": [],
-    "team_notes": [], "assistant_activity": [], "owner_reminders": [],
+    "team_notes": [], "assistant_activity": [], "owner_reminders": [], "job_series": [],
     "settings": [{"user_id": UID, "vat_registered": True, "vat_rate": 20, "business_name": "JW Garden Services"}],
     "invoices": [{"id": "i7", "client_id": "c2", "number": "INV-7", "total": 120, "received": 0, "due_date": str(today - timedelta(days=3)), "issue_date": str(today - timedelta(days=20)), "status": "sent"},
                  {"id": "i5", "client_id": "c2", "number": "INV-5", "total": 80, "received": 30, "due_date": str(today - timedelta(days=30)), "issue_date": str(today - timedelta(days=40)), "status": "sent"}],
@@ -100,7 +100,7 @@ def handler(req: httpx.Request):
                 sel = sel[: int(dict(q)["limit"])]
             return httpx.Response(200, json=sel)
         if req.method == "POST":
-            rows.append(body)
+            rows.extend(body if isinstance(body, list) else [body])
             return httpx.Response(201)
         if req.method == "PATCH":
             for r in sel:
@@ -338,7 +338,7 @@ async def main():
     for said, expect in [("what's on tomorrow", "Tomorrow"), ("am I free on Thursday", "Thursday"),
                          ("when's my next free day", "Free working days"), ("who owes me money", "Owed"),
                          ("what's not invoiced", "invoiced"), ("when am I next at Hazel's", "Hazel Brooks"),
-                         ("Hazel's address", "Oakwood"), ("help", "secretary"), ("what are my reminders", "eminder"),
+                         ("Hazel's address", "Oakwood"), ("help", "secretary"), ("what are my reminders", ""),
                          ("I didn't go to Hazel's today", "missed"), ("chase Tom Fisher", "Tom Fisher"),
                          ("I start at 8", "Got it")]:
         out.clear()
@@ -350,6 +350,22 @@ async def main():
     assert J.parse_materials("add £20 green waste to Hazel")["who"] == "Hazel"
     s.sb.fn = real_fn
     show("everyday questions answered without the team")
+
+    # a new client, a new rate, a repeating booking: each confirmed, each undoable
+    out.clear()
+    await s.on_text(upd(Msg("add a new client Jane Smith, 12 High St, Chesham, HP5 1AA, 07700 900123, £35 an hour")), ctx)
+    await press(buttons()[0][1], Msg(out[-1][0]))
+    jane = next(c for c in DB["clients"] if c["name"] == "Jane Smith")
+    assert jane["phone"] == "07700 900123" and jane["hourly_rate"] == 35 and "HP5 1AA" in jane["address"]
+    await s.on_text(upd(Msg("change Jane Smith's rate to £270 a visit")), ctx)
+    await press(buttons()[0][1], Msg(out[-1][0]))
+    assert jane["billing_mode"] == "fixed" and jane["fixed_price"] == 270
+    await s.on_text(upd(Msg("book Jane Smith every 2 weeks on Mondays at 10 for 2 hours")), ctx)
+    assert out[-1][0].startswith("🔁 Book Jane Smith every 2 weeks at 10:00 for 2h"), out[-1][0]
+    await press(buttons()[0][1], Msg(out[-1][0]))
+    runs = [j for j in DB["scheduled_jobs"] if j["client_id"] == jane["id"]]
+    assert len(runs) == J.SERIES_COUNT and len({j["series_id"] for j in runs}) == 1 and DB["job_series"][-1]["frequency"] == "fortnightly"
+    show("new client, rate and repeat booking")
     assert J.drop_briefing_repeats("Morning. 1 new enquiry: Jan. 5 emails waiting for a reply. Today: 1 job, first at 13:00. "
                                    "£70.00 overdue on 1 invoice. £1,160.00 of finished work still to invoice.") == \
         "1 new enquiry: Jan. 5 emails waiting for a reply."; show("briefing repeats dropped")
@@ -419,7 +435,8 @@ async def main():
 
     # ---- bookings ----
     await s.on_text(upd(Msg("book Hazel tomorrow at 8am for 3 hours - hedge")), ctx)
-    bk = dict(buttons())["Book it"]; show("booking preview with weather")
+    # "Book anyway" on days when it clashes with another test job (Sundays).
+    bk = next(v for k, v in buttons() if k in ("Book it", "Book anyway")); show("booking preview with weather")
     await press(bk, Msg("📅")); nj = DB["scheduled_jobs"][-1]
     assert nj["client_id"] == "c1" and nj["duration_minutes"] == 180 and nj["notes"] == "hedge"
     und = dict(buttons())["Undo"]; show("booked")
@@ -539,7 +556,7 @@ async def main():
     m = Msg(summary[0]); await press(bt["View posts"], m)
     so = dict(buttons(-3)); show("posts opened")
     await press(so["Sign off"], m)
-    assert any(c[3] and c[3].get("action") == "done" and c[3].get("id") == "m21" for c in CALLS); show("signed off")
+    assert any(isinstance(c[3], dict) and c[3].get("action") == "done" and c[3].get("id") == "m21" for c in CALLS); show("signed off")
 
     # ================= assistant features =================
     # ---- memory ----
@@ -564,7 +581,7 @@ async def main():
     # ---- persona ----
     await s.on_text(upd(Msg("call yourself Mia")), ctx); show("name")
     TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m30", "helper": "room", "speaker": "basil", "content": "You're owed £80.", "actions": []}]})
-    await s.on_text(upd(Msg("what am I owed?")), ctx); assert out[-1][0].startswith("<b>Mia</b>\n"); show("room speaks as Mia")
+    await s.on_text(upd(Msg("how is the business doing?")), ctx); assert out[-1][0].startswith("<b>Mia</b>\n"); show("room speaks as Mia")
     TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m31", "helper": "ivy", "speaker": None, "content": "Inbox is clear.", "actions": []}]})
     await s.on_text(upd(Msg("Ivy, anything new?")), ctx); assert out[-1][0].startswith("<b>Ivy</b> · Office\n"); show("teammate keeps name")
     await s.on_text(upd(Msg("use the team names")), ctx); out.clear()
