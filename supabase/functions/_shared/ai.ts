@@ -210,7 +210,11 @@ export async function aiChat(
     }
     const detail = (await response.text()).slice(0, 500);
     // A model that won't take a thinking level gets one more try without it.
-    if (response.status === 400 && "reasoning_effort" in base && /reasoning|thinking/i.test(detail)) {
+    if (
+      response.status === 400 &&
+      "reasoning_effort" in base &&
+      /reasoning|thinking/i.test(detail)
+    ) {
       console.error(`${label}: ${model} refused reasoning_effort; trying without it`);
       delete base.reasoning_effort;
       models.splice(index + 1, 0, model);
