@@ -22,10 +22,12 @@ test("the link points at the view function", () => {
 });
 
 test("the business's own address when it's set up", () => {
-  expect(invoiceViewUrl("https://x.supabase.co", "tok", "https://invoice.jwgardenservices.co.uk/")).toBe(
-    "https://invoice.jwgardenservices.co.uk/tok",
+  expect(
+    invoiceViewUrl("https://x.supabase.co", "tok", "https://invoice.jwgardenservices.co.uk/"),
+  ).toBe("https://invoice.jwgardenservices.co.uk/tok");
+  expect(invoiceViewUrl("https://x.supabase.co", "tok", "")).toBe(
+    "https://x.supabase.co/functions/v1/invoice-view?t=tok",
   );
-  expect(invoiceViewUrl("https://x.supabase.co", "tok", "")).toBe("https://x.supabase.co/functions/v1/invoice-view?t=tok");
   expect(invoiceViewUrl("https://x.supabase.co", "tok", "javascript:alert(1)")).toBe(
     "https://x.supabase.co/functions/v1/invoice-view?t=tok",
   );
