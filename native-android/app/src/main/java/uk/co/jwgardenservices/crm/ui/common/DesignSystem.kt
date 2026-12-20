@@ -415,6 +415,7 @@ fun FilterPill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 14.dp,
 ) {
     val palette = JwTheme.colors
     Surface(
@@ -432,10 +433,17 @@ fun FilterPill(
         Box(
             modifier = Modifier
                 .heightIn(min = 34.dp)
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = horizontalPadding),
             contentAlignment = Alignment.Center,
         ) {
-            Text(text = label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp))
+            // A pill is one line: wrapping made "Set price" a two-line blob on narrow screens.
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                maxLines = 1,
+                softWrap = false,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
         }
     }
 }

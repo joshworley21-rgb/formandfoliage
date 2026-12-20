@@ -4,6 +4,7 @@ import {
   isPreviewBot,
   money,
   parseBankDetails,
+  payPageUrl,
   previewText,
   renderInvoicePage,
   ukDate,
@@ -120,4 +121,28 @@ test("paid, part-paid and late invoices", () => {
 
 test("escapes everything", () => {
   expect(escapeHtml(`<a href="x">'&`)).toBe("&lt;a href=&quot;x&quot;&gt;&#39;&amp;");
+});
+
+test("the link opens the PDF, except from the PDF's copy-bank-details button", () => {
+  const html = renderInvoicePage({
+    base: "https://invoice.jw-gardenservices.co.uk",
+    token: "j0eYsfy7QqojfH2x44zkZ3ZG",
+    business: { name: "JW Garden Services", bank: "Sort code: 01-02-03" },
+    clientName: "Sarah Patel",
+    invoice,
+    items: [],
+    today: "2026-12-20",
+    opensPdf: true,
+  });
+  const head = html.slice(0, html.indexOf("</head>"));
+  expect(head).toContain(
+    'if (location.hash !== "#pay") location.replace("https://invoice.jw-gardenservices.co.uk/j0eYsfy7QqojfH2x44zkZ3ZG/pdf")',
+  );
+  expect(head).toContain('property="og:title"'); // previews still get their card
+  expect(html).toContain('<section class="card" id="pay">');
+  expect(payPageUrl("https://invoice.jw-gardenservices.co.uk", "abc")).toBe(
+    "https://invoice.jw-gardenservices.co.uk/abc#pay",
+  );
+  // No saved PDF yet: the page is all there is, so it stays.
+  expect(page()).not.toContain("location.replace");
 });

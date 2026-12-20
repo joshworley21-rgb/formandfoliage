@@ -40,7 +40,18 @@ export type PageData = {
   invoice: PageInvoice;
   items: PageItem[];
   today: string; // YYYY-MM-DD, UK time
+  /**
+   * The PDF is saved, so a person opening the link goes straight to it. The
+   * page stays for link previews (robots don't run scripts) and for the
+   * "copy our bank details" button inside the PDF, which links to #pay.
+   */
+  opensPdf?: boolean;
 };
+
+/** The address the PDF's copy-bank-details button opens. */
+export function payPageUrl(base: string, token: string): string {
+  return `${base}/${token}#pay`;
+}
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? "")
@@ -225,6 +236,11 @@ export function renderInvoicePage(d: PageData): string {
     `<meta name="twitter:card" content="summary_large_image">`,
     `<meta name="description" content="${escapeHtml(preview.description)}">`,
   ].join("\n");
+  // In <head>, so the page never shows before the PDF opens. JSON.stringify
+  // with < escaped keeps the address a plain string inside the script.
+  const toPdf = d.opensPdf
+    ? `\n<script>if (location.hash !== "#pay") location.replace(${JSON.stringify(`${pageUrl}/pdf`).replace(/</g, "\\u003c")});</script>`
+    : "";
 
   const pills: string[] = [];
   if (paid) pills.push(`<span class="pill paid">Paid, thank you</span>`);
@@ -243,7 +259,7 @@ export function renderInvoicePage(d: PageData): string {
   const payCard =
     paid || !bank.length
       ? ""
-      : `<section class="card">
+      : `<section class="card" id="pay">
 <h2>Pay by bank transfer${received > 0 ? ` · ${escapeHtml(money(left))} left to pay` : ""}</h2>
 ${bank.map((r) => copyRow(r.label, r.value)).join("\n")}
 ${copyRow("Reference", inv.number)}
@@ -282,7 +298,7 @@ ${received > 0 ? `<p class="note">${escapeHtml(money(received))} received so far
       ? `mailto:${d.business.email}?subject=${encodeURIComponent(`Invoice ${inv.number}`)}`
       : "";
 
-  return `${head(`${preview.title} · ${d.business.name}`, og)}
+  return `${head(`${preview.title} · ${d.business.name}`, og + toPdf)}
 <body>
 <main>
 <header class="top">
