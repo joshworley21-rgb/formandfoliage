@@ -824,7 +824,7 @@ _HTAIL = r"(?:\s+(?P<day>today|yesterday))?(?:\s*[-,:–]\s*(?P<note>.+))?\s*[.!
 _NUM_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
               "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 HOURS_RE = re.compile(
-    r"^\s*(?:please\s+)?(?:log|add|put|book|did|done|worked)?\s*"
+    r"^\s*(?:please\s+)?(?:i\s+|i'?ve\s+|i\s+have\s+)?(?:log|logged|add|added|put|book|did|done|worked|spent)?\s*"
     r"(?:(?P<half_only>half an? hour)|"
     r"(?P<num>\d+(?:[.,]\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten)"
     r"(?P<and_half>\s+and\s+a\s+half)?\s*"
@@ -862,6 +862,13 @@ def _hours_from(m):
 
 
 def parse_hours(text):
+    h = _parse_hours(text)
+    if h and h.get("who"):
+        h["who"] = re.sub(r"(?:'s|’s|s')$", "", h["who"].strip()).strip() or h["who"]  # "Tom's" -> "Tom"
+    return h
+
+
+def _parse_hours(text):
     m = HOURS_RE.match(text or "")
     if not m:
         for rx in HOURS_LOOSE_RE:
@@ -1137,7 +1144,8 @@ def parse_materials(text):
     rest = re.sub(r"^(?:receipt|spent|paid|bought|got|add|added)\b\s*", "", rest, flags=re.IGNORECASE)
     rest = re.sub(r"^(?:on|of|for)\s+", "", rest, flags=re.IGNORECASE).strip(" ,.")
     who = note = None
-    m = re.match(r"^(?P<note>.+?)\s+(?:for|at)\s+(?P<who>[^,.]+?)\s*[.!]?$", rest, re.IGNORECASE)
+    m = re.match(r"^(?P<note>.+?)\s+(?:for|at|to|on)\s+(?P<who>[^,.]+?)(?:'s)?(?:\s+(?:bill|invoice|visit))?\s*[.!]?$",
+                 rest, re.IGNORECASE)
     if m:
         note, who = m.group("note"), m.group("who")
     else:
@@ -1218,7 +1226,15 @@ HELP = (
     "• remind me at 8 tomorrow to call Hazel\n"
     "• remind me every evening at 6 to charge the batteries\n"
     "• remind me to order bark (no time: it goes on your list)\n"
-    "• what did you do today?\n\n"
+    "• what did you do today?\n"
+    "• what's on tomorrow / this week? · am I free Thursday? · next free day?\n"
+    "• when am I next at Hazel's? · when did I last see Hazel?\n"
+    "• Hazel's phone number / address\n"
+    "• chase Dan and Amy · I didn't get to Sunny today · undo that\n"
+    "• book Hazel every 2 weeks on Tuesdays at 9 for 3 hours\n"
+    "• add a new client Jane Smith, 12 High St, HP5 1AA, 07700 900123, £35 an hour\n"
+    "• change Hazel's rate to £38 an hour\n"
+    "• I'm off until 11 Jan\n\n"
     "Menu: /today  /tomorrow  /owed  /reminders  /done\n\n"
     "Anything else goes to the team. Start with a name (Ivy, Rowan, Fern, Basil, Sage) to ask one of them.\n"
     "Team updates arrive with the morning and evening messages; urgent ones, new enquiries and missed calls straight away.\n\n"
@@ -1309,6 +1325,166 @@ def parse_day(words, today):
             if d > today:
                 return d
     return None
+
+
+_DAYWORD = r"(?P<day>today|tonight|tomorrow|this week|next week|" + "|".join(WEEKDAYS) + r")"
+Q = lambda rx: re.compile(rx, re.IGNORECASE)
+HELP_Q = Q(r"^\s*(?:help|what can you do|what do you do|what can i (?:ask|say)|how do i use (?:you|this)|commands|menu)\s*\??\s*$")
+ON_Q = Q(r"^\s*(?:what'?s|what is|whats|what have i got|what'?ve i got|what am i doing|anything|any jobs|jobs|who'?s|who am i (?:seeing|at)|where am i)"
+         r"(?:\s+(?:on|booked|in|going on|happening|planned))?(?:\s+(?:for|on))?\s+" + _DAYWORD + r"\s*\??\s*$")
+TODAY_Q = Q(r"^\s*(?:what'?s on|whats on|what did i do today|what have i done today|today'?s jobs|my day)\s*\??\s*$")
+NEXT_Q = [Q(r"^\s*when(?:'s| is| am i| do i| are we)?\s+(?:i\s+)?(?:next\s+)?(?:at|seeing|going to|visiting|due at|booked (?:in )?(?:at|with|for))\s+"
+            r"(?P<who>[^?]+?)(?:'s|s')?(?:\s+next)?\s*\??\s*$"),
+          Q(r"^\s*when(?:'s| is)\s+(?P<who>[^?]+?)(?:'s)?\s+next(?:\s+(?:visit|job|booked|due|in))?\s*\??\s*$"),
+          Q(r"^\s*next (?:visit|job) (?:at|for|with)\s+(?P<who>[^?]+?)\s*\??\s*$")]
+LAST_Q = Q(r"^\s*when did (?:i|we) (?:last )?(?:see|go to|visit|do|work (?:at|for)|cut|go round)\s+(?P<who>[^?]+?)(?:'s|s')?(?:\s+last)?\s*\??\s*$")
+FREE_Q = Q(r"^\s*(?:(?:when'?s|when is|what'?s)\s+)?(?:my\s+)?next (?:free|empty) day\s*\??\s*$|^\s*any (?:gaps|free days|space|room|spare days)"
+           r"(?:\s+(?:this|next) week)?\s*\??\s*$|^\s*when am i (?:next )?free\s*\??\s*$")
+FREE_ON_Q = Q(r"^\s*(?:am i|are we) (?:free|busy|working|booked)\s+(?:on\s+)?(?P<day>tomorrow|" + "|".join(WEEKDAYS) + r")\s*\??\s*$")
+OWED_Q = Q(r"^\s*(?:who owes(?: me)?(?: money)?|what am i owed|what'?s owed(?: to me)?|outstanding(?: invoices| money)?|"
+           r"any(?:one)? (?:overdue|late payers?|unpaid invoices)|unpaid invoices)\s*\??\s*$")
+UNBILLED_Q = Q(r"^\s*(?:what'?s |what is |anything )?(?:not (?:yet )?invoiced|unbilled|ready to (?:invoice|bill)|left to invoice|to invoice|"
+               r"still to (?:invoice|bill))(?: yet)?\s*\??\s*$")
+REMINDERS_Q = Q(r"^\s*(?:what are |show |list |any )?(?:my )?reminders\s*\??\s*$")
+CONTACT_Q = [Q(r"^\s*(?:what'?s|whats|what is|give me|send me|get|find)?\s*(?P<who>[^?]+?)(?:'s|’s|s')\s+"
+               r"(?P<what>phone(?: number)?|number|mobile|email(?: address)?|address|postcode)\s*\??\s*$"),
+             Q(r"^\s*(?:what'?s |whats |what is )?(?:the )?(?P<what>phone(?: number)?|number|mobile|email(?: address)?|address|postcode)"
+               r"\s+(?:for|of)\s+(?P<who>[^?]+?)\s*\??\s*$")]
+CHASE_Q = [Q(r"^\s*(?:chase(?: up)?|nudge)\s+(?P<who>[^?]+?)(?:\s+(?:up|about|for|over)(?:\s+(?:payment|paying|the invoice|their invoice|money|the money))?)?\s*[.!]?\s*$"),
+           Q(r"^\s*send\s+(?P<who>[^?]+?)\s+a\s+(?:payment\s+)?reminder\s*[.!]?\s*$"),
+           Q(r"^\s*(?:send|write)\s+(?:a\s+)?(?:payment\s+)?reminder\s+to\s+(?P<who>[^?]+?)\s*[.!]?\s*$")]
+MISSED_Q = [Q(r"^\s*(?:i\s+)?(?:didn'?t|did not|couldn'?t|could not|can'?t|cannot)\s+(?:go to|get to|make it to|do|get round to)\s+"
+              r"(?P<who>.+?)(?:'s|s')?(?:\s+(?P<day>today|yesterday))?\s*[.!]?\s*$"),
+            Q(r"^\s*(?P<who>.+?)(?:'s|s')?\s+(?:was\s+|got\s+)?(?:missed|rained off|called off|didn'?t happen)(?:\s+(?P<day>today|yesterday))?\s*[.!]?\s*$")]
+UNDO_Q = Q(r"^\s*(?:undo|scrap|reverse|take back)(?:\s+(?:that|it|the last(?: one)?|last))?\s*[.!]?\s*$")
+
+
+_PHONE = r"(?:\+44\s?7\d{3}|07\d{3}|0\d{3,4})\s?\d{3}\s?\d{3,4}"
+_EMAIL = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+_POSTCODE = r"\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b"
+_RATE = r"£\s?(?P<amt>\d+(?:\.\d{1,2})?)\s*(?P<per>an? hour|per hour|/\s?h(?:ou)?r?|ph|p/h|hourly|an? visit|per visit|each visit|/\s?visit|a cut|per cut|a time|per time|fixed)?"
+
+
+def _rate_of(m):
+    per = (m.group("per") or "").lower()
+    visit = any(w in per for w in ("visit", "cut", "time", "fixed"))
+    return {"mode": "fixed" if visit else "hourly", "amount": float(m.group("amt"))}
+
+
+def parse_new_client(text):
+    """'add a new client Jane Smith, 12 High St, HP5 1AA, 07700 900123, £35/h' -> fields, or None."""
+    m = re.match(r"^\s*(?:please\s+)?(?:add|new|create|set up)\s+(?:a\s+)?(?:new\s+)?client\s*[:,-]?\s+(?P<rest>.+?)\s*[.!]?\s*$",
+                 text or "", re.IGNORECASE | re.DOTALL)
+    if not m:
+        return None
+    rest = m.group("rest")
+    out = {"name": None, "address": None, "phone": None, "email": None, "rate": None}
+    e = re.search(_EMAIL, rest)
+    if e:
+        out["email"] = e.group(0)
+        rest = rest.replace(e.group(0), " ")
+    ph = re.search(_PHONE, rest)
+    if ph:
+        out["phone"] = re.sub(r"\s+", " ", ph.group(0)).strip()
+        rest = rest.replace(ph.group(0), " ")
+    r = re.search(_RATE, rest, re.IGNORECASE)
+    if r:
+        out["rate"] = _rate_of(r)
+        rest = rest.replace(r.group(0), " ")
+    parts = [x.strip(" .;") for x in re.split(r"[,\n]|\s+-\s+", rest)]
+    parts = [x for x in parts if x and not re.fullmatch(r"(?:phone|mobile|tel|email|rate|at|of|on)\s*:?", x, re.IGNORECASE)]
+    parts = [re.sub(r"^(?:called|named|name|at|lives at|address)\s*:?\s+", "", x, flags=re.IGNORECASE) for x in parts]
+    if not parts:
+        return None
+    out["name"] = parts[0][:80]
+    if len(parts) > 1:
+        out["address"] = ", ".join(parts[1:])[:300]
+    if out["address"]:
+        out["address"] = re.sub(_POSTCODE, lambda x: x.group(0).upper(), out["address"], flags=re.IGNORECASE)
+    return out
+
+
+RATE_RES = [
+    re.compile(r"^\s*(?:change|set|update|make|put)\s+(?P<who>.+?)(?:'s|s')?\s+(?:hourly\s+)?(?:rate|price|charge)\s+(?:to|at|as)\s+" + _RATE + r"\s*[.!]?\s*$", re.IGNORECASE),
+    re.compile(r"^\s*(?P<who>.+?)(?:'s|s')?\s+(?:hourly\s+)?(?:rate|price)\s+(?:is\s+)?(?:now\s+|going up to\s+|goes up to\s+)?" + _RATE + r"\s*[.!]?\s*$", re.IGNORECASE),
+    re.compile(r"^\s*(?:put|move|bump|take)\s+(?P<who>.+?)\s+(?:up|down)\s+to\s+" + _RATE + r"\s*[.!]?\s*$", re.IGNORECASE),
+    re.compile(r"^\s*charge\s+(?P<who>.+?)\s+" + _RATE + r"\s*(?:from now on)?\s*[.!]?\s*$", re.IGNORECASE),
+    re.compile(r"^\s*(?P<who>.+?)\s+(?:is|are)\s+(?:now\s+|going to be\s+)" + _RATE + r"\s*[.!]?\s*$", re.IGNORECASE),
+]
+
+
+def parse_rate_change(text):
+    for rx in RATE_RES:
+        m = rx.match(text or "")
+        if m:
+            return {"who": m.group("who").strip(), **_rate_of(m)}
+    return None
+
+
+REPEAT_BOOK_RE = re.compile(
+    r"\b(?:every|each)\s+(?P<n>other|2|two|3|three|4|four)?\s*(?P<unit>weeks?|fortnight|months?|quarter)\b|\b(?P<adj>weekly|fortnightly|monthly|quarterly)\b",
+    re.IGNORECASE)
+SERIES_COUNT = 12
+
+
+def parse_series(text, now):
+    """'book Hazel every Tuesday 9am for 3 hours', 'put Tom in every 2 weeks on Mondays' -> booking + repeat."""
+    if not re.match(r"^\s*(?:please\s+)?(?:book|put|add|schedule|pencil)\b", text or "", re.IGNORECASE):
+        return None
+    freq, t = None, text
+    m = REPEAT_BOOK_RE.search(t)
+    wd_every = re.search(r"\b(?:every|each)\s+(" + "|".join(WEEKDAYS) + r")s?\b", t, re.IGNORECASE)
+    if m:
+        n = (m.group("n") or "").lower()
+        unit = (m.group("unit") or m.group("adj") or "").lower()
+        if unit.startswith("fortnight"):
+            freq = "fortnightly"
+        elif unit.startswith("quarter"):
+            freq = "quarterly"
+        elif unit.startswith("week"):
+            freq = {"": "weekly", "other": "fortnightly", "2": "fortnightly", "two": "fortnightly",
+                    "4": "four_weekly", "four": "four_weekly"}.get(n)
+        elif unit.startswith("month"):
+            freq = {"": "monthly", "3": "quarterly", "three": "quarterly"}.get(n)
+        t = t[:m.start()] + " " + t[m.end():]
+    elif wd_every:
+        freq = "weekly"
+        t = t[:wd_every.start()] + " " + wd_every.group(1) + " " + t[wd_every.end():]
+    if not freq:
+        return None
+    t = re.sub(r"\b(" + "|".join(WEEKDAYS) + r")s\b", r"\1", t, flags=re.IGNORECASE)
+    # "every month on the 5th": the next 5th, as a date the booking reader knows
+    nth = re.search(r"\b(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)\b", t, re.IGNORECASE)
+    if nth:
+        d = parse_day(nth.group(0), now.date())
+        if d:
+            t = t[:nth.start()] + f" on {d.day} {MONTHS[d.month - 1].title()} " + t[nth.end():]
+    t = re.sub(r"^\s*(?:please\s+)?(?:put|add|schedule|pencil)\b", "book", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s+in\s+(?=on\b|(?:" + "|".join(WEEKDAYS) + r")\b)", " ", t, flags=re.IGNORECASE)
+    b = parse_booking(re.sub(r"\s+", " ", t).strip(), now)
+    if not b or not b.get("who"):
+        return None
+    b["who"] = re.sub(r"\s+in$", "", b["who"].strip(), flags=re.IGNORECASE)
+    return {**b, "repeat": freq}
+
+
+FREQ_WORDS = {"weekly": "every week", "fortnightly": "every 2 weeks", "four_weekly": "every 4 weeks",
+              "monthly": "every month", "quarterly": "every 3 months"}
+
+
+def series_dates(first, freq, count=SERIES_COUNT):
+    """The run's start times: [first] then every week, fortnight, 4 weeks, month or quarter."""
+    out = []
+    for i in range(count):
+        if freq in ("weekly", "fortnightly", "four_weekly"):
+            out.append(first + timedelta(days={"weekly": 7, "fortnightly": 14, "four_weekly": 28}[freq] * i))
+        else:
+            months = i * (3 if freq == "quarterly" else 1)
+            y, mo = first.year + (first.month - 1 + months) // 12, (first.month - 1 + months) % 12 + 1
+            nxt = date(y + (mo // 12), mo % 12 + 1, 1)
+            last = (nxt - timedelta(days=1)).day
+            out.append(first.replace(year=y, month=mo, day=min(first.day, last)))
+    return out
 
 
 def bold_html(text):
@@ -1621,6 +1797,13 @@ class Secretary:
             if fg and await self.forget(msg, fg.group("what")):
                 return
 
+            if await self.quick_answer(update, context, msg, text, now):
+                return
+            # "I don't work Sundays", "I start at 8" without "remember"
+            pref = parse_preference(text)
+            if pref and pref.get("kind") in ("days_off", "start") and await self.remember(msg, text):
+                return
+
             h = parse_hours(text)
             if h and h["who"]:
                 if not h.get("loose"):
@@ -1651,6 +1834,19 @@ class Secretary:
             if r:
                 when, task, repeat = r
                 await self.add_reminder(msg, update.effective_chat.id, task, when, repeat)
+                return
+
+            nc = parse_new_client(text)
+            if nc and nc["name"]:
+                await self.start_new_client(msg, nc)
+                return
+
+            rc = parse_rate_change(text)
+            if rc and await self.start_rate_change(msg, rc):
+                return
+
+            sr = parse_series(text, datetime.now(TZ))
+            if sr and await self.start_booking(msg, sr):
                 return
 
             b = parse_booking(text, datetime.now(TZ))
@@ -1818,7 +2014,13 @@ class Secretary:
             b = {**b, "when": b["when"].replace(hour=h, minute=m)}
             why_time = ("their usual time" if client["id"] in prefs["client_time"] else "your start time")
         clashes = await self.crm.clashes(b["when"], minutes)
-        lines = [f"📅 Book {client['name']} {b['when']:%a %d %b at %H:%M} for {hours_label(minutes / 60)}?"]
+        repeat = b.get("repeat")
+        if repeat:
+            runs = series_dates(b["when"], repeat)
+            lines = [f"🔁 Book {client['name']} {FREQ_WORDS[repeat]} at {b['when']:%H:%M} for {hours_label(minutes / 60)}: "
+                     f"{len(runs)} visits, {runs[0]:%a %-d %b} to {runs[-1]:%a %-d %b %Y}?"]
+        else:
+            lines = [f"📅 Book {client['name']} {b['when']:%a %d %b at %H:%M} for {hours_label(minutes / 60)}?"]
         if why_time:
             lines.append(f"(No time given, so {why_time}.)")
         lines += self.pref_warnings(client, b["when"])
@@ -1833,8 +2035,9 @@ class Secretary:
         warn = await self.weather.for_job(client.get("address"), b["when"], minutes)
         if warn:
             lines.append(warn)
-        key = self.state.put({"t": "book_do", "client": client["id"], "when": b["when"].isoformat(),
-                              "minutes": minutes, "note": b.get("note")})
+        key = self.state.put({"t": "series_do" if repeat else "book_do", "client": client["id"],
+                              "when": b["when"].isoformat(), "minutes": minutes, "note": b.get("note"),
+                              "repeat": repeat})
         cancel = self.state.put({"t": "inv_cancel"})
         await msg.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("Book it" if not clashes else "Book anyway", callback_data=key),
@@ -2061,6 +2264,221 @@ class Secretary:
                     await self.show_row(send, r)
                 return
         await send("Sorry, that one didn't get an answer. Try asking again, or more simply.")
+
+    async def start_new_client(self, msg, nc):
+        same = await self.crm.find_clients(nc["name"], strict=True)
+        rate = nc["rate"]
+        rate_txt = (f"{money(rate['amount'])}/h" if rate["mode"] == "hourly" else f"{money(rate['amount'])} a visit") if rate else "not set"
+        lines = [f"👤 Add client {nc['name']}?",
+                 f"Address: {nc['address'] or '—'}", f"Phone: {nc['phone'] or '—'}", f"Email: {nc['email'] or '—'}",
+                 f"Rate: {rate_txt}"]
+        if same:
+            lines.append(f"⚠️ You already have {', '.join(c['name'] for c in same[:3])}.")
+        if not rate:
+            lines.append("(Set it later: \"change " + nc["name"].split()[0] + "'s rate to £35 an hour\".)")
+        key = self.state.put({"t": "client_add", "c": nc})
+        cancel = self.state.put({"t": "inv_cancel"})
+        await msg.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("Add client", callback_data=key), InlineKeyboardButton("Cancel", callback_data=cancel)]]))
+
+    async def start_rate_change(self, msg, rc, client=None):
+        """False when it doesn't name a client, so it goes to the team."""
+        if not client:
+            found = await self.crm.find_clients(rc["who"])
+            if not found:
+                return False
+            if len(found) > 1:
+                rows = [[InlineKeyboardButton(c["name"], callback_data=self.state.put(
+                    {"t": "rate_pick", "client": c["id"], "rc": rc}))] for c in found]
+                await msg.reply_text("Which client?", reply_markup=InlineKeyboardMarkup(rows))
+                return True
+            client = found[0]
+        old = (f"{money(client.get('fixed_price') or 0)} a visit" if client.get("billing_mode") == "fixed"
+               else f"{money(client.get('hourly_rate') or 0)}/h")
+        new = f"{money(rc['amount'])}/h" if rc["mode"] == "hourly" else f"{money(rc['amount'])} a visit"
+        key = self.state.put({"t": "rate_do", "client": client["id"], "name": client["name"], "rc": rc,
+                              "old": {"billing_mode": client.get("billing_mode"), "hourly_rate": client.get("hourly_rate"),
+                                      "fixed_price": client.get("fixed_price")}})
+        cancel = self.state.put({"t": "inv_cancel"})
+        await msg.reply_text(f"💷 Change {client['name']} from {old} to {new}?\nNew visits use it; ones already logged stay as they are.",
+                             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Change it", callback_data=key),
+                                                                 InlineKeyboardButton("Cancel", callback_data=cancel)]]))
+        return True
+
+    async def one_client(self, who):
+        """The client a name clearly means, or None (no match, or several)."""
+        who = re.sub(r"^(?:the\s+)?", "", (who or "").strip(), flags=re.IGNORECASE)
+        found = await self.crm.find_clients(who, strict=True) if who else []
+        return found[0] if len(found) == 1 else None
+
+    async def quick_answer(self, update, context, msg, text, now):
+        """The everyday questions, answered straight from the CRM in a second,
+        without waiting on the team. False when it isn't one of them."""
+        reply = msg.reply_text
+        today = now.date()
+        if HELP_Q.match(text):
+            await reply(HELP)
+            return True
+        if REMINDERS_Q.match(text):
+            await self.cmd_reminders(update, context)
+            return True
+        if OWED_Q.match(text):
+            await self.cmd_owed(update, context)
+            return True
+        if UNBILLED_Q.match(text):
+            await reply(await self.crm.unbilled_text())
+            return True
+        if UNDO_Q.match(text):
+            with self.state.db() as c:
+                row = c.execute("SELECT * FROM activity WHERE undo IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+            if not row:
+                await reply("There's nothing I've done that I can undo.")
+            else:
+                key = self.state.put(json.loads(row["undo"]))
+                await reply(f"Undo this? {row['text']}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]))
+            return True
+        if BACK_RE.match(text) and not self.state.kv("away_until"):
+            await reply("You weren't marked as off, so everything's running as normal. 👍")
+            return True
+
+        m = ON_Q.match(text)
+        if TODAY_Q.match(text) or m:
+            word = (m.group("day") if m else "today").lower()
+            if word in ("today", "tonight"):
+                await reply(await self.crm.day_text(today, "Today", self.weather))
+            elif word == "tomorrow":
+                await reply(await self.crm.day_text(today + timedelta(days=1), "Tomorrow", self.weather))
+            elif word in WEEKDAYS:
+                d = today + timedelta(days=(WEEKDAYS.index(word) - today.weekday()) % 7 or 7)
+                await reply(await self.crm.day_text(d, f"{d:%A %-d %b}", self.weather))
+            else:
+                start = today if word == "this week" else today + timedelta(days=7 - today.weekday())
+                end = today + timedelta(days=6 - today.weekday()) if word == "this week" else start + timedelta(days=6)
+                days = []
+                d = start
+                while d <= end:
+                    if await self.crm.jobs_on(d):
+                        days.append(await self.crm.day_text(d, f"{d:%A %-d %b}"))
+                    d += timedelta(days=1)
+                await reply("\n\n".join(days) if days else f"Nothing booked {word}.")
+            return True
+
+        m = FREE_ON_Q.match(text)
+        if m:
+            word = m.group("day").lower()
+            d = today + timedelta(days=1) if word == "tomorrow" else \
+                today + timedelta(days=(WEEKDAYS.index(word) - today.weekday()) % 7 or 7)
+            jobs = [j for j in await self.crm.jobs_on(d) if j["status"] == "scheduled"]
+            if not jobs:
+                await reply(f"✓ Nothing booked {d:%A %-d %b}. You're free.")
+            else:
+                await reply(await self.crm.day_text(d, f"{d:%A %-d %b}", self.weather))
+            return True
+        if FREE_Q.match(text):
+            off = self.prefs()["days_off"] | {6}
+            free = []
+            for ahead in range(1, 29):
+                d = today + timedelta(days=ahead)
+                if d.weekday() in off:
+                    continue
+                if not [j for j in await self.crm.jobs_on(d) if j["status"] == "scheduled"]:
+                    free.append(d)
+                if len(free) == 5:
+                    break
+            await reply("Free working days coming up:\n" + "\n".join(f"• {d:%A %-d %b}" for d in free) if free
+                        else "No free working days in the next four weeks.")
+            return True
+
+        for rx in NEXT_Q:
+            m = rx.match(text)
+            client = await self.one_client(m.group("who")) if m else None
+            if client:
+                job = await self.crm.next_job(client["id"])
+                if job:
+                    at = job_start(job).astimezone(TZ)
+                    await reply(f"🗓️ Next at {client['name']}: {at:%A %-d %b at %H:%M} for {hours_label(job['duration_minutes'] / 60)}.")
+                else:
+                    await reply(f"Nothing booked for {client['name']} yet. Some free days:")
+                    await self.offer_slots(reply, client)
+                return True
+        m = LAST_Q.match(text)
+        client = await self.one_client(m.group("who")) if m else None
+        if client:
+            rows = await self.sb.select("visits", {"select": "visit_date,hours,amount,missed", "client_id": f"eq.{client['id']}",
+                                                    "missed": "eq.false", "order": "visit_date.desc", "limit": "1"})
+            if rows:
+                v = rows[0]
+                d = date.fromisoformat(v["visit_date"])
+                ago = (today - d).days
+                await reply(f"Last at {client['name']}: {d:%A %-d %b} ({ago} day{'s' if ago != 1 else ''} ago), "
+                            f"{hours_label(float(v['hours'] or 0))} · {money(v['amount'])}.")
+            else:
+                await reply(f"No visits logged for {client['name']} yet.")
+            return True
+
+        for rx in CONTACT_Q:
+            m = rx.match(text)
+            client = await self.one_client(m.group("who")) if m else None
+            if client:
+                what = m.group("what").lower()
+                if what.startswith(("phone", "number", "mobile")):
+                    val = client.get("phone")
+                elif what.startswith("email"):
+                    val = client.get("email")
+                else:
+                    val = (client.get("address") or "").replace("\n", ", ")
+                    if what == "postcode":
+                        pc = re.search(r"[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}", val.upper())
+                        val = pc.group(0) if pc else val
+                label = "phone" if what.startswith(("phone", "number", "mobile")) else "email" if what.startswith("email") else what
+                await reply(f"{poss(client['name'])} {label}: {val}" if val else
+                            f"There's no {label} saved for {client['name']}. Add it in the app.")
+                return True
+
+        for rx in CHASE_Q:
+            m = rx.match(text)
+            who = m.group("who") if m else ""
+            client = await self.one_client(who) if m and who.lower() not in ("me", "myself") else None
+            if client:
+                await self.chase_client(reply, client)
+                return True
+
+        for rx in MISSED_Q:
+            m = rx.match(text)
+            client = await self.one_client(m.group("who")) if m else None
+            if client:
+                day = today - timedelta(days=1) if (m.group("day") or "").lower() == "yesterday" else today
+                job = await self.crm.next_job(client["id"], day)
+                if not job:
+                    await reply(f"There's no booked job for {client['name']} {('yesterday' if day < today else 'today')}.")
+                    return True
+                miss = self.state.put({"t": "job_missed", "job": job["id"], "client": client["id"], "name": client["name"]})
+                cancel = self.state.put({"t": "inv_cancel"})
+                await reply(f"Mark {poss(client['name'])} job on {job_start(job).astimezone(TZ):%a %-d %b} as missed? "
+                            "Then I'll find a new day for it.",
+                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Mark missed", callback_data=miss),
+                                                                InlineKeyboardButton("Leave it", callback_data=cancel)]]))
+                return True
+        return False
+
+    async def chase_client(self, reply, client):
+        """A polite payment reminder for the client's unpaid invoice, ready to send on WhatsApp."""
+        bills = [b for b in await self.crm.open_invoices(client["id"])
+                 if round_js(float(b["total"]) - float(b.get("received") or 0)) > 0]
+        if not bills:
+            await reply(f"{client['name']} doesn't owe anything right now. 👍")
+            return
+        bills.sort(key=lambda b: b.get("due_date") or "")
+        inv = bills[0]
+        business = await self.crm.business_name()
+        draft = self.crm.chase_text(client, inv, business, await self.crm.invoice_url(inv["id"]))
+        wa = whatsapp_button(client.get("phone"), draft, "💬 Chase on WhatsApp")
+        if wa:
+            await reply(f"{client['name']} · {inv['number']}: tap to open their chat with a polite reminder ready to send.",
+                        reply_markup=InlineKeyboardMarkup([[wa]]))
+        else:
+            await reply(f"No mobile saved for {client['name']}. Here's a reminder to send another way:")
+            await reply(draft)
 
     async def show_unlogged(self, msg, now):
         """Booked jobs in the last 30 days that were never logged, each with a Log button."""
@@ -2569,6 +2987,76 @@ class Secretary:
                 await msg.edit_text(f"🎯 {txt}\n" + ("✓ Reached. Well done!" if data["status"] == "done" else "(dropped)"))
             elif t == "eod_skip":
                 await msg.edit_text(f"{msg.text}\n(left for now)")
+            elif t == "client_add":
+                c = data["c"]
+                rate = c.get("rate") or {}
+                cid = str(uuid.uuid4())
+                await self.sb.rest("POST", "clients", body={
+                    "id": cid, "user_id": self.sb.user_id, "name": c["name"], "address": c.get("address"),
+                    "phone": c.get("phone"), "email": c.get("email"),
+                    "billing_mode": "fixed" if rate.get("mode") == "fixed" else "hourly",
+                    "hourly_rate": rate["amount"] if rate.get("mode") == "hourly" else 0,
+                    "fixed_price": rate["amount"] if rate.get("mode") == "fixed" else 0,
+                }, prefer="return=minimal")
+                self.crm._clients_at = 0  # look again next time
+                self.did(f"Added client {c['name']}", {"t": "client_unadd", "client": cid, "name": c["name"]})
+                await msg.edit_text(f"{msg.text}\n\n✓ Added. They're in the app's Clients now.")
+            elif t == "client_unadd":
+                await self.sb.rest("DELETE", "clients", params={"id": f"eq.{data['client']}"}, prefer="return=minimal")
+                self.crm._clients_at = 0
+                await msg.edit_text(f"{msg.text}\n↩ {data['name']} removed.")
+            elif t == "rate_pick":
+                c = await self.crm.client(data["client"])
+                if c:
+                    await self.start_rate_change(msg, data["rc"], client=c)
+            elif t == "rate_do":
+                rc = data["rc"]
+                body = ({"billing_mode": "hourly", "hourly_rate": rc["amount"]} if rc["mode"] == "hourly"
+                        else {"billing_mode": "fixed", "fixed_price": rc["amount"]})
+                await self.sb.rest("PATCH", "clients", params={"id": f"eq.{data['client']}"}, body=body, prefer="return=minimal")
+                self.crm._clients_at = 0
+                self.did(f"Changed {poss(data['name'])} rate", {"t": "rate_undo", "client": data["client"], "old": data["old"],
+                                                                 "name": data["name"]})
+                await msg.edit_text(f"{msg.text}\n✓ Changed.")
+            elif t == "rate_undo":
+                old = {k: v for k, v in data["old"].items() if v is not None}
+                await self.sb.rest("PATCH", "clients", params={"id": f"eq.{data['client']}"}, body=old, prefer="return=minimal")
+                self.crm._clients_at = 0
+                await msg.edit_text(f"{msg.text}\n↩ {poss(data['name'])} rate put back.")
+            elif t == "series_do":
+                client = await self.crm.client(data["client"])
+                first = datetime.fromisoformat(data["when"])
+                sid = str(uuid.uuid4())
+                await self.sb.rest("POST", "job_series", body={
+                    "id": sid, "user_id": self.sb.user_id, "client_id": data["client"], "frequency": data["repeat"],
+                    "start_date": first.date().isoformat(), "start_time": first.strftime("%H:%M"),
+                    "duration_minutes": data["minutes"], "notes": data.get("note"), "active": True,
+                }, prefer="return=minimal")
+                runs = series_dates(first, data["repeat"])
+                await self.sb.rest("POST", "scheduled_jobs", body=[{
+                    "id": str(uuid.uuid4()), "user_id": self.sb.user_id, "client_id": data["client"], "series_id": sid,
+                    "starts_at": utc(at), "duration_minutes": data["minutes"], "status": "scheduled",
+                    "notes": data.get("note"),
+                } for at in runs], prefer="return=minimal")
+                name = client["name"] if client else "them"
+                self.did(f"Booked {name} {FREQ_WORDS[data['repeat']]} ({len(runs)} visits from {first:%a %-d %b})",
+                         {"t": "series_undo", "series": sid, "name": name})
+                await msg.edit_text(f"{msg.text}\n✓ Booked {len(runs)} visits. Change the whole run in the app's Rota.")
+            elif t == "series_undo":
+                await self.sb.rest("DELETE", "scheduled_jobs", params={
+                    "series_id": f"eq.{data['series']}", "status": "eq.scheduled", "visit_id": "is.null"}, prefer="return=minimal")
+                await self.sb.rest("DELETE", "job_series", params={"id": f"eq.{data['series']}"}, prefer="return=minimal")
+                await msg.edit_text(f"{msg.text}\n↩ {poss(data['name'])} repeat visits removed.")
+            elif t == "job_missed":
+                await self.crm.patch_job(data["job"], {"status": "missed"})
+                self.did(f"Marked {poss(data['name'])} job missed", {"t": "job_unmiss", "job": data["job"]})
+                await msg.edit_text(f"{msg.text}\n✓ Marked missed.")
+                client = await self.crm.client(data["client"])
+                if client:
+                    await self.offer_slots(msg.reply_text, client)
+            elif t == "job_unmiss":
+                await self.crm.patch_job(data["job"], {"status": "scheduled"})
+                await msg.edit_text(f"{msg.text}\n↩ Back on the rota.")
             elif t == "rem_done":
                 await self.sb.fn("team", {"action": "reminders", "op": "done", "id": data["id"]})
                 self.did(f"Ticked off: {data['text']}")
