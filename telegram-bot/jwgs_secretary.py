@@ -10,6 +10,13 @@ the same clients, visits, notes, photos and Team messages.
   - Notes  "note for Hazel: wants the laurel cut back" adds a garden note.
   - Photos sent here are filed on the client's job for that day.
   - Voice  notes are transcribed (if GROQ_API_KEY is set) and handled as text.
+  - Any wording  messages the parsers don't recognise (typos, odd phrasing,
+           several jobs at once) are reworded into the commands here by the
+           bot-route function (free Gemini), then run with the usual
+           confirmations and Undo. Figures questions ("what did I earn in
+           November?") are answered from the CRM, not by the AI.
+  - Checks invoice previews flag double logging, cheap days and booked jobs with
+           no visit; logging a second visit the same day is flagged too.
   - Chat   anything else goes to your Secretary team (the app's Team room), so
            it uses the same tools, notes and free Gemini key as the app.
   - Cards  the team's drafts (replies, quote nudges, posts) arrive as messages
@@ -276,6 +283,19 @@ def hours_label(h):
     if not mins:
         return f"{whole}h"
     return f"{whole}h {mins}m" if whole else f"{mins}m"
+
+
+def period_label(start, end, today):
+    """'this month', 'in November', 'from 3 Nov to 9 Nov' for a reply."""
+    if start == today.replace(day=1) and end == today:
+        return "this month so far"
+    if start.day == 1 and (end + timedelta(days=1)).day == 1 and start.month == end.month:
+        return f"in {start:%B %Y}" if start.year != today.year else f"in {start:%B}"
+    if start == end:
+        return f"on {start:%a %-d %b}"
+    if start.year < 2001:
+        return f"up to {end:%-d %b %Y}"
+    return f"from {start:%-d %b} to {end:%-d %b %Y}"
 
 
 def poss(name):
@@ -677,7 +697,7 @@ class Crm:
 
     async def unbilled_visits(self, client_id, since=None, until=None):
         params = {
-            "select": "id,visit_date,hours,amount,description",
+            "select": "id,visit_date,hours,amount,description,materials_cost",
             "client_id": f"eq.{client_id}", "billed": "eq.false", "missed": "eq.false",
             "invoice_id": "is.null", "order": "visit_date",
         }
@@ -786,6 +806,147 @@ class Crm:
                          + (f"\n   {seen}" if seen else ""))
         return "\n".join(lines)
 
+
+    # -- figures, for questions like "what did I earn in November?" --
+
+    COST_PER_YEAR = {"weekly": 52, "fortnightly": 26, "monthly": 12, "quarterly": 4, "annual": 1, "one_off": 0}
+
+    async def stats_text(self, metric, frm=None, to=None, client_name=None):
+        """One figures question answered from the CRM. Plain sums, no AI."""
+        today = datetime.now(TZ).date()
+        if metric == "owed":
+            return await self.owed_text()
+        if metric == "unbilled":
+            return await self.unbilled_text()
+        client = None
+        if client_name:
+            found = await self.find_clients(client_name)
+            if not found:
+                return f"I can't find a client called “{client_name}”."
+            client = found[0]
+        start = date.fromisoformat(frm) if frm else None
+        end = date.fromisoformat(to) if to else None
+        if not start and not end:
+            start, end = today.replace(day=1), today
+        start = start or date(2000, 1, 1)
+        end = min(end or today, today) if metric != "costs" else (end or today)
+        if end < start:
+            start, end = end, start
+        span = period_label(start, end, today)
+        who = f" at {client['name']}" if client else ""
+
+        if metric in ("earned", "hours", "visits", "materials", "top_clients", "profit"):
+            params = {"select": "client_id,amount,hours,materials_cost", "missed": "eq.false",
+                      "and": f"(visit_date.gte.{start},visit_date.lte.{end})"}
+            if client:
+                params["client_id"] = f"eq.{client['id']}"
+            rows = await self.sb.select("visits", params)
+            earned = round_js(sum(float(r["amount"]) for r in rows))
+            hours = sum(float(r["hours"]) for r in rows)
+            if metric == "earned":
+                mats = sum(float(r["materials_cost"] or 0) for r in rows)
+                extra = f", including {money(mats)} of materials" if mats else ""
+                rate = f" · {money((earned - mats) / hours)}/h on average" if hours and earned > mats else ""
+                return (f"💷 Work done{who} {span}: {money(earned)}{extra}\n"
+                        f"{len(rows)} visit{'s' if len(rows) != 1 else ''} · {hours_label(hours)}{rate}")
+            if metric == "hours":
+                return f"⏱ {hours_label(hours)} worked{who} {span}, over {len(rows)} visit{'s' if len(rows) != 1 else ''}."
+            if metric == "visits":
+                return f"🗓 {len(rows)} visit{'s' if len(rows) != 1 else ''}{who} {span} · {hours_label(hours)} · {money(earned)}"
+            if metric == "materials":
+                mats = sum(float(r["materials_cost"] or 0) for r in rows)
+                return f"🧾 Materials charged{who} {span}: {money(mats)}"
+            if metric == "top_clients":
+                by = {}
+                for r in rows:
+                    h, a = by.get(r["client_id"], (0.0, 0.0))
+                    by[r["client_id"]] = (h + float(r["hours"]), a + float(r["amount"]))
+                if not by:
+                    return f"No work logged {span}."
+                lines = [f"🏆 Clients by work done {span}:"]
+                for cid, (h, a) in sorted(by.items(), key=lambda x: -x[1][1])[:8]:
+                    c = await self.client(cid)
+                    lines.append(f"• {c['name'] if c else '?'}: {money(a)} · {hours_label(h)}")
+                return "\n".join(lines)
+            costs = await self.costs_between(start, end)
+            mats = sum(float(r["materials_cost"] or 0) for r in rows)
+            return (f"📈 {span.capitalize()}: work done {money(earned)}, running costs about {money(costs)}"
+                    f" → {money(earned - costs)} before tax"
+                    + (f" (materials you charged, {money(mats)}, are in the work done)" if mats else "") + ".")
+        if metric == "costs":
+            costs = await self.costs_between(start, end)
+            return f"🔧 Running costs {span}: about {money(costs)}, from what's in the app's Business page."
+        if metric == "invoiced":
+            params = {"select": "total", "status": "neq.draft",
+                      "and": f"(issue_date.gte.{start},issue_date.lte.{end})"}
+            if client:
+                params["client_id"] = f"eq.{client['id']}"
+            rows = await self.sb.select("invoices", params)
+            total = sum(float(r["total"]) for r in rows)
+            return f"📄 Invoiced{who} {span}: {money(total)} on {len(rows)} invoice{'s' if len(rows) != 1 else ''}."
+        if metric == "received":
+            params = {"select": "received,total,status,paid_at",
+                      "and": f"(paid_at.gte.{start}T00:00:00Z,paid_at.lt.{end + timedelta(days=1)}T00:00:00Z)"}
+            if client:
+                params["client_id"] = f"eq.{client['id']}"
+            rows = await self.sb.select("invoices", params)
+            got = sum(float(r.get("received") or r["total"]) for r in rows)
+            return f"✅ Paid to you{who} {span}: {money(got)} on {len(rows)} invoice{'s' if len(rows) != 1 else ''}."
+        return "I can't work that one out yet."
+
+    async def costs_between(self, start, end):
+        rows = await self.sb.select("running_costs", {"select": "amount,frequency"})
+        days = (end - start).days + 1
+        per_year = sum(float(r["amount"]) * self.COST_PER_YEAR.get((r.get("frequency") or "monthly").lower(), 12)
+                       for r in rows)
+        return round_js(per_year * days / 365)
+
+    # -- checks, so mistakes are caught before a client sees them --
+
+    async def same_day_visits(self, client_id, day, exclude=None):
+        rows = await self.sb.select("visits", {
+            "select": "id,amount,hours", "client_id": f"eq.{client_id}",
+            "visit_date": f"eq.{day.isoformat()}", "missed": "eq.false",
+        })
+        # A materials-only visit (no hours) sits beside the work legitimately.
+        return [r for r in rows if r["id"] != exclude and float(r.get("hours") or 0) > 0]
+
+    async def invoice_checks(self, client, visits):
+        """Warnings for a draft invoice: double logging, unpriced work, cheap
+        days, and booked jobs that never got a visit."""
+        notes = []
+        by_day = {}
+        for v in visits:
+            if float(v.get("hours") or 0) > 0:
+                by_day.setdefault(v["visit_date"], []).append(v)
+        for day, vs in sorted(by_day.items()):
+            if len(vs) > 1:
+                notes.append(f"⚠️ {len(vs)} visits on {date.fromisoformat(day):%-d %b}: double logged?")
+        rate = float(client.get("hourly_rate") or 0) if client.get("billing_mode") == "hourly" else 0
+        for v in visits:
+            d = f"{date.fromisoformat(v['visit_date']):%-d %b}"
+            hours = float(v.get("hours") or 0)
+            work = round_js(float(v["amount"]) - float(v.get("materials_cost") or 0))
+            if hours > 0 and work <= 0:
+                notes.append(f"⚠️ {d}: {hours_label(hours)} logged but nothing charged for the work.")
+            elif rate and hours > 0 and work < rate * hours * 0.75:
+                notes.append(f"ℹ️ {d}: {money(work)} for {hours_label(hours)}. At {money(rate)}/h that's "
+                             f"{money(rate * hours)}.")
+        if visits:
+            first = min(v["visit_date"] for v in visits)
+            since = (date.fromisoformat(first) - timedelta(days=28)).isoformat()
+            today = datetime.now(TZ).date()
+            jobs = await self.sb.select("scheduled_jobs", {
+                "select": "starts_at,status,visit_id", "client_id": f"eq.{client['id']}",
+                "status": "eq.scheduled", "visit_id": "is.null",
+                "and": f"(starts_at.gte.{since}T00:00:00Z,starts_at.lt.{today.isoformat()}T00:00:00Z)",
+            })
+            logged = {v["visit_date"] for v in visits}
+            for j in jobs:
+                day = datetime.fromisoformat(j["starts_at"].replace("Z", "+00:00")).astimezone(TZ).date()
+                if day.isoformat() not in logged:
+                    notes.append(f"⚠️ Booked on {day:%a %-d %b} but no visit logged. Not on this invoice.")
+        return notes[:6]
 
 # ======================================================================
 # Weather for job addresses (free: postcodes.io and Open-Meteo, no keys)
@@ -950,6 +1111,23 @@ INVOICE_RE = re.compile(
     r"(?:\s+(?:for\s+)?(?P<period>this month|last month|everything|all))?\s*[.!?]?\s*$",
     re.IGNORECASE,
 )
+
+
+# "log 3 hours at Hazel and invoice Sunny", "Tom paid. Also chase Peter": two or
+# more jobs in one message, which the interpreter splits before the parsers run.
+_VERBS = r"(?:log|logged|invoice|bill|book|move|cancel|remind|note|chase|mark|add|record|paid|change|put)"
+MULTI_RE = re.compile(
+    rf"(?:\b(?:and(?:\s+then)?|then|also|plus)\s+(?:can you\s+|please\s+)?{_VERBS}\b|[.;\n]\s*(?:and\s+|also\s+|then\s+)?{_VERBS}\b)",
+    re.IGNORECASE,
+)
+
+
+def looks_multi(text):
+    t = text.strip().rstrip(".!?")
+    # A note or a reminder carries its own "and add mulch": that's one job.
+    if NOTE_RE.match(t) or NOTE_ALT_RE.match(t) or re.match(r"^\s*(?:please\s+)?remind\b", t, re.IGNORECASE):
+        return False
+    return bool(MULTI_RE.search(t))
 
 
 def month_range(which, today):
@@ -1265,7 +1443,8 @@ class State:
 # ======================================================================
 
 HELP = (
-    "I'm your secretary, linked to the CRM. Just talk to me, or send a voice note or photo.\n\n"
+    "I'm your secretary, linked to the CRM. Just talk to me, or send a voice note or photo.\n"
+    "Say it however you like, typos and all, and put several jobs in one message if you want.\n\n"
     "Things you can say:\n"
     "• log 3 hours at Hazel's\n"
     "• book Hazel Tuesday 9am for 3 hours\n"
@@ -1283,7 +1462,9 @@ HELP = (
     "• book Hazel every 2 weeks on Tuesdays at 9 for 3 hours\n"
     "• add a new client Jane Smith, 12 High St, HP5 1AA, 07700 900123, £35 an hour\n"
     "• change Hazel's rate to £38 an hour\n"
-    "• I'm off until 11 Jan\n\n"
+    "• I'm off until 11 Jan\n"
+    "• how much did I earn in November? · hours at Hazel's this month? · best clients this year?\n"
+    "• log 3 hours at Hazel's and invoice Sunny\n\n"
     "Menu: /today  /tomorrow  /owed  /reminders  /done\n\n"
     "Anything else goes to the team. Start with a name (Ivy, Rowan, Fern, Basil, Sage) to ask one of them.\n"
     "Team updates arrive with the morning and evening messages; urgent ones, new enquiries and missed calls straight away.\n\n"
@@ -1892,117 +2073,183 @@ class Secretary:
                 if await self.photo_for_name(msg, waiting, text):
                     return
 
-            now = datetime.now(TZ)
-            if UNLOGGED_RE.search(text):
-                await self.show_unlogged(msg, now)
-                return
             # "Ivy, any emails?" goes straight to Ivy's own thread.
             mate = TEAMMATE_RE.match(text)
             if mate and mate.group("rest").strip():
                 await self.ask_team(update, context, mate.group("rest").strip(), helper=mate.group("name").lower())
                 return
 
-            if NAME_OFF_RE.match(text):
-                self.state.kv("persona", "")
-                await msg.reply_text("Back to the team's own names.")
+            recent = self.recent_said(text)
+            # Several jobs in one message: the interpreter splits them first, as the
+            # parsers below would read "log 3h at Hazel and invoice Sunny" as one.
+            if looks_multi(text) and await self.route_with_ai(update, context, msg, text, recent):
                 return
-            nm = NAME_RE.match(text)
-            if nm:
-                await self.set_persona(msg, nm.group("name"))
+            if await self.try_known(update, context, msg, text):
                 return
-            dn = DONE_RE.match(text)
-            if dn:
-                await self.show_done(msg.reply_text, (dn.group("day") or "today").lower())
+            # Not a phrasing the parsers know: have it reworded into one, or answered
+            # from the figures, before handing it to the team.
+            if await self.route_with_ai(update, context, msg, text, recent):
                 return
-            gl = GOAL_RE.match(text)
-            if gl and (gl.group("g") or gl.group("g2") or "").strip():
-                await self.set_goal(msg, (gl.group("g") or gl.group("g2")).strip())
-                return
-            rm = REMEMBER_RE.match(text)
-            if rm and re.match(r"^to\s", rm.group("fact").strip(), re.IGNORECASE):
-                text = "remind me " + rm.group("fact").strip()  # "remember to call Hazel at 3" is a reminder
-            elif rm and await self.remember(msg, rm.group("fact")):
-                return
-            fg = FORGET_RE.match(text)
-            if fg and await self.forget(msg, fg.group("what")):
-                return
-
-            if await self.quick_answer(update, context, msg, text, now):
-                return
-            # "I don't work Sundays", "I start at 8" without "remember"
-            pref = parse_preference(text)
-            if pref and pref.get("kind") in ("days_off", "start") and await self.remember(msg, text):
-                return
-
-            h = parse_hours(text)
-            if h and h["who"]:
-                if not h.get("loose"):
-                    await self.log_hours(msg, h)
-                    return
-                # A loose phrasing only counts when it clearly names a client.
-                found = await self.crm.find_clients(h["who"], strict=True)
-                if len(found) == 1:
-                    await self.log_hours(msg, h, client=found[0])
-                    return
-                if len(found) > 1:
-                    await self.log_hours(msg, h)
-                    return
-
-            mv = parse_move(text, now)
-            if mv and mv["who"] and await self.start_move(msg, mv):
-                return
-
-            cx = parse_cancel(text, now)
-            if cx and cx["who"] and await self.start_cancel(msg, cx):
-                return
-
-            p = parse_payment(text)
-            if p and await self.start_payment(msg, p["who"], p["amount"]):
-                return
-
-            r = parse_reminder(text, datetime.now(TZ))
-            if r:
-                when, task, repeat = r
-                await self.add_reminder(msg, update.effective_chat.id, task, when, repeat)
-                return
-
-            nc = parse_new_client(text)
-            if nc and nc["name"]:
-                await self.start_new_client(msg, nc)
-                return
-
-            rc = parse_rate_change(text)
-            if rc and await self.start_rate_change(msg, rc):
-                return
-
-            pv = parse_priced_visit(text, datetime.now(TZ).date())
-            if pv and await self.log_priced_visit(msg, pv):
-                return
-
-            sr = parse_series(text, datetime.now(TZ))
-            if sr and await self.start_booking(msg, sr):
-                return
-
-            b = parse_booking(text, datetime.now(TZ))
-            if b and b["who"] and await self.start_booking(msg, b):
-                return
-
-            n = NOTE_RE.match(text) or NOTE_ALT_RE.match(text)
-            if n and (NOTE_RE.match(text) or await self.crm.find_clients(n.group("who"), strict=True)):
-                await self.add_note(msg, n.group("who"), n.group("note").strip())
-                return
-
-            inv = INVOICE_RE.match(text)
-            if inv and await self.start_invoice(msg, inv.group("who"), (inv.group("period") or "").lower()):
-                return
-
-            mat = parse_materials(text)
-            if mat and mat["who"] and await self.start_materials(msg, mat):
-                return
-
             await self.ask_team(update, context, text)
         except Exception as e:
             await self.fail(update, e)
+
+    def recent_said(self, text):
+        """The owner's last few messages before this one (for "and her too"), and this one saved."""
+        try:
+            recent = json.loads(self.state.kv("recent_said") or "[]")
+        except ValueError:
+            recent = []
+        self.state.kv("recent_said", json.dumps((recent + [text[:300]])[-4:]))
+        return recent
+
+    async def route_with_ai(self, update, context, msg, text, recent):
+        """The interpreter (the bot-route function): any wording into this bot's own
+        commands, run one by one through the same parsers, confirmations and Undo.
+        False when it has nothing for the bot, so the team gets the message."""
+        if len(text.strip()) < 4:
+            return False
+        try:
+            names = [c["name"] for c in await self.crm.clients() if c.get("active", True)]
+            route = await asyncio.wait_for(self.sb.fn("bot-route", {
+                "text": text, "today": datetime.now(TZ).date().isoformat(),
+                "clients": names, "recent": recent,
+            }), timeout=25)
+        except Exception:
+            log.warning("Interpreter unavailable", exc_info=True)
+            return False
+        question = (route.get("question") or "").strip()
+        if question:
+            await msg.reply_text(question)
+            return True
+        steps = [st for st in route.get("steps") or [] if isinstance(st, dict)][:6]
+        commands = [st["command"].strip() for st in steps if isinstance(st.get("command"), str) and st["command"].strip()]
+        # Rewording a message into itself would only fail the same way again.
+        if not steps or (len(steps) == 1 and commands and norm(commands[0]) == norm(text)):
+            return False
+        if commands:
+            await msg.reply_text("🧠 Reading that as:\n" + "\n".join(f"• {c}" for c in commands))
+        done = 0
+        for st in steps:
+            if isinstance(st.get("stats"), dict):
+                q = st["stats"]
+                await msg.reply_text(await self.crm.stats_text(
+                    q.get("metric"), q.get("from"), q.get("to"), q.get("client")))
+                done += 1
+            elif isinstance(st.get("command"), str) and st["command"].strip():
+                if await self.try_known(update, context, msg, st["command"].strip()):
+                    done += 1
+                else:
+                    await msg.reply_text(f"I couldn't do “{st['command'].strip()}”. Try it in other words?")
+        return done > 0
+
+    async def try_known(self, update, context, msg, text):
+        """The phrasings this bot knows, each with its own confirmations and Undo.
+        True when one of them took the message."""
+        now = datetime.now(TZ)
+        if UNLOGGED_RE.search(text):
+            await self.show_unlogged(msg, now)
+            return True
+
+        if NAME_OFF_RE.match(text):
+            self.state.kv("persona", "")
+            await msg.reply_text("Back to the team's own names.")
+            return True
+        nm = NAME_RE.match(text)
+        if nm:
+            await self.set_persona(msg, nm.group("name"))
+            return True
+        dn = DONE_RE.match(text)
+        if dn:
+            await self.show_done(msg.reply_text, (dn.group("day") or "today").lower())
+            return True
+        gl = GOAL_RE.match(text)
+        if gl and (gl.group("g") or gl.group("g2") or "").strip():
+            await self.set_goal(msg, (gl.group("g") or gl.group("g2")).strip())
+            return True
+        rm = REMEMBER_RE.match(text)
+        if rm and re.match(r"^to\s", rm.group("fact").strip(), re.IGNORECASE):
+            text = "remind me " + rm.group("fact").strip()  # "remember to call Hazel at 3" is a reminder
+        elif rm and await self.remember(msg, rm.group("fact")):
+            return True
+        fg = FORGET_RE.match(text)
+        if fg and await self.forget(msg, fg.group("what")):
+            return True
+
+        if await self.quick_answer(update, context, msg, text, now):
+            return True
+        # "I don't work Sundays", "I start at 8" without "remember"
+        pref = parse_preference(text)
+        if pref and pref.get("kind") in ("days_off", "start") and await self.remember(msg, text):
+            return True
+
+        h = parse_hours(text)
+        if h and h["who"]:
+            if not h.get("loose"):
+                await self.log_hours(msg, h)
+                return True
+            # A loose phrasing only counts when it clearly names a client.
+            found = await self.crm.find_clients(h["who"], strict=True)
+            if len(found) == 1:
+                await self.log_hours(msg, h, client=found[0])
+                return True
+            if len(found) > 1:
+                await self.log_hours(msg, h)
+                return True
+
+        mv = parse_move(text, now)
+        if mv and mv["who"] and await self.start_move(msg, mv):
+            return True
+
+        cx = parse_cancel(text, now)
+        if cx and cx["who"] and await self.start_cancel(msg, cx):
+            return True
+
+        p = parse_payment(text)
+        if p and await self.start_payment(msg, p["who"], p["amount"]):
+            return True
+
+        r = parse_reminder(text, datetime.now(TZ))
+        if r:
+            when, task, repeat = r
+            await self.add_reminder(msg, update.effective_chat.id, task, when, repeat)
+            return True
+
+        nc = parse_new_client(text)
+        if nc and nc["name"]:
+            await self.start_new_client(msg, nc)
+            return True
+
+        rc = parse_rate_change(text)
+        if rc and await self.start_rate_change(msg, rc):
+            return True
+
+        pv = parse_priced_visit(text, datetime.now(TZ).date())
+        if pv and await self.log_priced_visit(msg, pv):
+            return True
+
+        sr = parse_series(text, datetime.now(TZ))
+        if sr and await self.start_booking(msg, sr):
+            return True
+
+        b = parse_booking(text, datetime.now(TZ))
+        if b and b["who"] and await self.start_booking(msg, b):
+            return True
+
+        n = NOTE_RE.match(text) or NOTE_ALT_RE.match(text)
+        if n and (NOTE_RE.match(text) or await self.crm.find_clients(n.group("who"), strict=True)):
+            await self.add_note(msg, n.group("who"), n.group("note").strip())
+            return True
+
+        inv = INVOICE_RE.match(text)
+        if inv and await self.start_invoice(msg, inv.group("who"), (inv.group("period") or "").lower()):
+            return True
+
+        mat = parse_materials(text)
+        if mat and mat["who"] and await self.start_materials(msg, mat):
+            return True
+
+        return False
 
     async def log_hours(self, msg, h, client=None):
         if not 0 < h["hours"] <= 16:
@@ -2023,6 +2270,7 @@ class Secretary:
         visit_id, amount, job_id = await self.crm.log_visit(client, h["hours"], h["day"], h["note"])
         when = "" if h["day"] == datetime.now(TZ).date() else f" on {h['day']:%a %d %b}"
         extra = " · closed the booked job" if job_id else ""
+        extra += await self.double_note(client, h["day"], visit_id)
         key = self.state.put({"t": "undo", "visit": visit_id, "job": job_id})
         self.did(f"Logged {hours_label(h['hours'])} at {client['name']}{when} · {money(amount)}",
                  {"t": "undo", "visit": visit_id, "job": job_id})
@@ -2030,6 +2278,19 @@ class Secretary:
             f"✓ Logged {hours_label(h['hours'])} at {client['name']}{when} · {money(amount)}{extra}",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]),
         )
+
+    async def double_note(self, client, day, visit_id):
+        """A warning when the client already had a visit logged that day."""
+        try:
+            others = await self.crm.same_day_visits(client["id"], day, exclude=visit_id)
+        except Exception:
+            log.debug("Same-day check failed", exc_info=True)
+            return ""
+        if not others:
+            return ""
+        total = sum(float(o["amount"]) for o in others)
+        return (f"\n⚠️ There was already a visit logged that day ({money(total)}). "
+                "If this one's a double, tap Undo.")
 
     async def log_priced_visit(self, msg, pv, client=None):
         """Work done at a price given in the message, with any extras (waste, materials) on the same visit."""
@@ -2056,6 +2317,9 @@ class Secretary:
             lines.append(f"Total {money(amount + extra)}, ready to invoice.")
         if job_id:
             lines.append("Closed the booked job.")
+        double = await self.double_note(client, pv["day"], visit_id)
+        if double:
+            lines.append(double.strip())
         undo = {"t": "undo", "visit": visit_id, "job": job_id}
         self.did(f"Logged {client['name']} {when} · {money(amount + extra)}", undo)
         await msg.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[
@@ -2347,6 +2611,9 @@ class Secretary:
             f"{len(visits)} visit{'s' if len(visits) != 1 else ''}: {day_list}",
             f"{hours_label(hours)} · {money(subtotal)}" + (f" + VAT {money(vat)} = {money(total)}" if vat else ""),
         ]
+        checks = await self.crm.invoice_checks(client, visits)
+        if checks:
+            lines += ["", "Worth a look first:", *checks]
         if not client.get("email"):
             lines.append("⚠️ No email address on this client, so you'll need to add one in the app before sending.")
         key = self.state.put({"t": "inv_make", "client": client["id"], "visits": [v["id"] for v in visits],
