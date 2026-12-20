@@ -158,6 +158,7 @@ export async function aiChat(
   body: Record<string, unknown>,
   label = "AI",
   tier: AiTier = "fast",
+  options: { deadline?: number } = {},
 ): Promise<{ choices?: { message?: Record<string, unknown> & { content?: string | null } }[] }> {
   const provider = aiProvider();
   const config = PROVIDERS[provider];
@@ -173,20 +174,29 @@ export async function aiChat(
 
   const models = modelsFor(provider, tier);
   let last: { status: number; detail: string } | null = null;
+  let timedOut = false;
   for (const [index, model] of models.entries()) {
+    // One slow reply mustn't hold up the whole answer: each try gets up to 45s,
+    // less if the caller's deadline is nearer. With under 8s left, a next model
+    // has no real chance, so stop there.
+    const left = options.deadline ? options.deadline - Date.now() : 45_000;
+    if (index > 0 && left < 8_000) break;
     let response: Response;
     try {
       response = await fetch(config.url, {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({ ...base, model }),
-        // One slow reply mustn't hold up the whole answer.
-        signal: AbortSignal.timeout(45_000),
+        signal: AbortSignal.timeout(Math.max(5_000, Math.min(45_000, left))),
       });
     } catch (error) {
-      console.error(`${label}: could not reach ${provider}`, error);
+      console.error(`${label}: could not reach ${provider} ${model}`, error);
       if (error instanceof DOMException && error.name === "TimeoutError") {
-        throw new AiError("The AI took too long to answer. Try again in a moment.", 504);
+        // A slow model is often slow for a few minutes: rest it briefly and
+        // let the next (lighter, faster) one answer instead of giving up.
+        timedOut = true;
+        resting.set(model, Date.now() + 120_000);
+        continue;
       }
       throw new AiError("Couldn't reach the AI service. Try again shortly.", 502);
     }
@@ -199,6 +209,7 @@ export async function aiChat(
     const detail = (await response.text()).slice(0, 500);
     console.error(`${label}: ${provider} ${model} HTTP ${response.status}`, detail);
     last = { status: response.status, detail };
+    timedOut = false;
     if (!tryNext(response.status, detail)) break;
     // A daily cap rests the model for an hour; a per-minute one, a minute.
     if (response.status === 429) {
@@ -207,7 +218,10 @@ export async function aiChat(
       resting.set(model, Date.now() + 3_600_000);
     }
   }
-  throw new AiError(friendlyFailure(last?.status ?? 502, provider, last?.detail ?? ""), 502);
+  if (timedOut || !last) {
+    throw new AiError("The AI took too long to answer. Try again in a moment.", 504);
+  }
+  throw new AiError(friendlyFailure(last.status, provider, last.detail), 502);
 }
 
 /** Parse model output as JSON, tolerating a ```json fence around it. */

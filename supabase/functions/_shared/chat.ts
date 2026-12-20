@@ -1447,6 +1447,9 @@ export async function runChat(options: {
       },
       "Team chat",
       "smart",
+      // A little past the soft deadline (which only stops tool calls), so the
+      // whole turn still ends well inside the bot's 120s wait.
+      { deadline: ctx.deadline + 20_000 },
     )) as { choices?: { message?: AssistantMessage }[] };
     const message = parsed.choices?.[0]?.message;
     if (!message) throw new Error("The team returned nothing");

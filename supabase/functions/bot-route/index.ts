@@ -86,6 +86,7 @@ Deno.serve(
       today,
       clients: list(body.clients, 400, 80),
       recent: list(body.recent, 4, 300),
+      lastAnswer: typeof body.last_answer === "string" ? body.last_answer.slice(0, 1200) : "",
       examples: examples(body.examples),
     });
     const reply = await aiChat(

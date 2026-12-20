@@ -417,7 +417,22 @@ def norm(s):
     return re.sub(r"[^a-z0-9 ]", "", s).strip()
 
 
+def _remembered(fn):
+    """Keeps the answer as the CRM's last list, so "raise them all" next can
+    see who "them" is."""
+    async def wrapper(self, *args, **kwargs):
+        text = await fn(self, *args, **kwargs)
+        if isinstance(text, str):
+            self.last_list = (time.time(), text[:1200])
+        return text
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
+
+
 class Crm:
+    last_list = (0.0, "")
+
     def __init__(self, sb: Supabase):
         self.sb = sb
         self._clients = []
@@ -787,6 +802,7 @@ class Crm:
             lines.append(f"• {c['name'] if c else '?'}: {hours_label(h)} · {money(a)}")
         return "\n".join(lines)
 
+    @_remembered
     async def unbilled_text(self):
         rows = await self.sb.select("visits", {
             "select": "client_id,amount", "billed": "eq.false", "missed": "eq.false",
@@ -803,6 +819,7 @@ class Crm:
             lines.append(f"• {c['name'] if c else '?'}: {money(a)}")
         return "\n".join(lines)
 
+    @_remembered
     async def owed_text(self):
         rows = await self.sb.select("invoices", {
             "select": f"client_id,number,total,due_date,issue_date,{SEEN_FIELDS}", "status": "eq.sent",
@@ -829,6 +846,7 @@ class Crm:
 
     COST_PER_YEAR = {"weekly": 52, "fortnightly": 26, "monthly": 12, "quarterly": 4, "annual": 1, "one_off": 0}
 
+    @_remembered
     async def stats_text(self, metric, frm=None, to=None, client_name=None):
         """One figures question answered from the CRM. Plain sums, no AI."""
         today = datetime.now(TZ).date()
@@ -2347,6 +2365,11 @@ class Secretary:
         self.state.kv("recent_said", json.dumps((recent + [text[:300]])[-4:]))
         return recent
 
+    def last_answer(self):
+        """The bot's last list of clients or figures, if under half an hour old."""
+        at, text = self.crm.last_list
+        return text if time.time() - at < 1800 else ""
+
     # -- learning his wordings --
 
     def learned(self):
@@ -2385,6 +2408,7 @@ class Secretary:
                 route = await asyncio.wait_for(self.sb.fn("bot-route", {
                     "text": text, "today": datetime.now(TZ).date().isoformat(),
                     "clients": names, "recent": recent, "examples": self.learned()[-25:],
+                    "last_answer": self.last_answer(),
                 }), timeout=25)
             except Exception:
                 log.warning("Interpreter unavailable", exc_info=True)

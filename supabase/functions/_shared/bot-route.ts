@@ -51,6 +51,7 @@ export type RouteInput = {
   today: string; // YYYY-MM-DD, UK
   clients: string[];
   recent: string[]; // the owner's last few messages, oldest first
+  lastAnswer?: string; // the bot's last answer to him, if any
   examples?: Example[]; // his own wordings, confirmed, newest last
 };
 
@@ -126,7 +127,9 @@ Rules:
 - Keep every number, price, time and date he gave. Turn words into the
   command's wording ("a full day" stays "full day"; "half three" is 3:30pm).
   Write dates as he said them, or as "on 4 Dec" style.
-- "it", "her", "them", "same again" refer to his recent messages.
+- "it", "her", "them", "all", "those", "same again" refer first to the
+  bot's last answer (when given), then to his recent messages. "Raise them
+  all" after a list of clients means one step per client in that list.
 - If nothing above fits (an email to draft, an enquiry, advice, chat, a
   question about something other than his own figures), return
   {"steps": [], "question": null, "team": true}.
@@ -143,7 +146,7 @@ Rules:
   const user = `Today is ${input.today}.
 ${learned}
 Clients: ${input.clients.slice(0, 400).join("; ") || "(none)"}
-${input.recent.length ? `His recent messages, oldest first:\n${input.recent.map((r) => `- ${r}`).join("\n")}\n` : ""}
+${input.lastAnswer ? `The bot's last answer to him:\n${input.lastAnswer}\n` : ""}${input.recent.length ? `His recent messages, oldest first:\n${input.recent.map((r) => `- ${r}`).join("\n")}\n` : ""}
 Message: ${input.text}`;
   return { system, user };
 }
