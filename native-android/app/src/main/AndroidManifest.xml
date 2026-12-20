@@ -141,6 +141,13 @@
             </intent-filter>
         </receiver>
 
+        <!-- "Hey Secretary": the offline wake-word listener. Off until switched
+             on in Settings; starts a Secretary call when it hears the phrase. -->
+        <service
+            android:name=".voice.WakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <!-- "Call office" quick-settings tile: one swipe and tap from the lock
              screen starts or resumes an assistant call. -->
         <service

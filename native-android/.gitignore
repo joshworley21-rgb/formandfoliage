@@ -21,3 +21,6 @@ captures/
 
 # Local build secrets.
 apikeys.properties
+# Wake-word model, fetched by :app:downloadKws; keywords.txt is ours and committed.
+app/src/main/assets/kws-zipformer-gigaspeech-3.3M/*.onnx
+app/src/main/assets/kws-zipformer-gigaspeech-3.3M/tokens.txt

@@ -33,6 +33,9 @@ class MainActivity : FragmentActivity() {
         releaseJob?.cancel()
         AppLock.onForeground()
         uk.co.jwgardenservices.crm.voice.OpenFromCall.appVisible = true
+        // Android won't start a listening service from the background (after a
+        // reboot, or if it was cleared away), so opening the app brings it back.
+        uk.co.jwgardenservices.crm.voice.WakeWord.startIfEnabled(this)
     }
 
     override fun onStop() {

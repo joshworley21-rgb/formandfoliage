@@ -412,6 +412,10 @@ fun SettingsScreen(
         }
 
         if (group == SettingsGroup.ASSISTANT) item {
+            HeySecretaryCard()
+        }
+
+        if (group == SettingsGroup.ASSISTANT) item {
             SectionCard(
                 title = "Secretary",
                 subtitle = "Voice, personality and local models.",
@@ -1385,4 +1389,81 @@ private fun BusinessKnowledgeDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+}
+
+
+/**
+ * The "Hey Secretary" switch: asks for the microphone if needed, then starts
+ * or stops the offline wake-word listener.
+ */
+@Composable
+private fun HeySecretaryCard() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(uk.co.jwgardenservices.crm.voice.WakeWord.isEnabled(context)) }
+    fun apply(enabled: Boolean) {
+        uk.co.jwgardenservices.crm.voice.WakeWord.setEnabled(context, enabled)
+        on = enabled
+        if (enabled) {
+            uk.co.jwgardenservices.crm.voice.WakeWord.startIfEnabled(context)
+        } else {
+            uk.co.jwgardenservices.crm.voice.WakeWord.stop(context)
+        }
+    }
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            apply(true)
+        } else {
+            Toast.makeText(context, "\"Hey Secretary\" needs the microphone.", Toast.LENGTH_LONG).show()
+        }
+    }
+    SectionCard(
+        title = "Hey Secretary",
+        subtitle = "Start a call hands-free, even from the lock screen.",
+        leadingIcon = Icons.Outlined.Mic,
+    ) {
+        Column(
+            modifier = Modifier.padding(JwTokens.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SettingSwitchRow(
+                title = "Listen for \"Hey Secretary\"",
+                description = "Say it, wait for the buzz and the pickup, then speak. Runs offline: " +
+                    "no sound leaves the phone until you're in a call. Works best when it's quiet; " +
+                    "next to a running engine it may need saying twice.",
+                checked = on,
+                onCheckedChange = { checked ->
+                    if (!checked) {
+                        apply(false)
+                    } else if (androidx.core.content.ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.RECORD_AUDIO,
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        apply(true)
+                    } else {
+                        askMic.launch(android.Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+            )
+            if (on) {
+                Text(
+                    text = "Samsung and some other phones stop background listening to save battery. " +
+                        "If it stops hearing you, set this app's battery use to Unrestricted.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.fromParts("package", context.packageName, null),
+                            ),
+                        )
+                    }
+                }) {
+                    Text("Battery settings")
+                }
+            }
+        }
+    }
 }

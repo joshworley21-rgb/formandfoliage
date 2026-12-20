@@ -355,6 +355,58 @@ val downloadKokoro by tasks.registering(Exec::class) {
 }
 
 
+// --- "Hey Secretary" wake word ------------------------------------------------
+// sherpa-onnx's 3.3M-parameter English keyword spotter (Apache 2.0), int8:
+// about 5 MB in the APK. Only the int8 model and tokens are extracted; the
+// wake phrase itself is our own keywords.txt, committed beside them.
+val kwsDir = "src/main/assets/kws-zipformer-gigaspeech-3.3M"
+val kwsArchiveSha = "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
+val kwsFiles: Map<String, String> = mapOf(
+    "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx" to "1e721676515bcd42a186979733981213c66c80db680e1cc582dfedf3be76e678",
+    "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx" to "e40ff43297abe815e8898494c17e71bba2152d9d40fa3eb803f75d0f7533329a",
+    "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx" to "eae9da0c7e1e6c6a3f4cc42d167899c388f6c6701b94cb96320e4f55df79624c",
+    "tokens.txt" to "fd2ded4050a55d2b1578870ba8697d02371980217806b7558bd0a5cc60f3ba53",
+)
+
+val downloadKwsArchive by tasks.registering {
+    group = "build"
+    description = "Downloads the wake-word keyword spotter archive."
+    val archive = layout.buildDirectory.file("downloads/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2")
+    outputs.file(archive)
+    doLast {
+        val target = archive.get().asFile
+        if (target.isFile && sha256(target) == kwsArchiveSha) return@doLast
+        download(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+            target,
+            kwsArchiveSha,
+        )
+    }
+}
+
+val downloadKws by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Extracts the wake-word model into assets."
+    dependsOn(downloadKwsArchive)
+    val root = layout.projectDirectory.dir(kwsDir).asFile
+    val archive = layout.buildDirectory.file("downloads/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2")
+    inputs.file(archive)
+
+    fun complete(): Boolean = kwsFiles.all { (name, sha) -> File(root, name).let { it.isFile && sha256(it) == sha } }
+
+    onlyIf { !complete() }
+    doFirst { root.mkdirs() }
+    commandLine(
+        listOf("tar", "-xjf", archive.get().asFile.absolutePath, "-C", root.absolutePath, "--strip-components=1") +
+            kwsFiles.keys.map { "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/$it" },
+    )
+    doLast {
+        kwsFiles.forEach { (name, sha) ->
+            check(sha256(File(root, name)) == sha) { "Checksum mismatch after extracting $name" }
+        }
+    }
+}
+
 // The voice only speaks English with the US lexicon (KokoroTts), so espeak's
 // dictionaries for every other language (about 34 MB) and the unused GB
 // lexicon (6 MB) are removed from the assets. Runs on every build, because CI
@@ -495,6 +547,7 @@ afterEvaluate {
     tasks.named("preBuild") {
         dependsOn(downloadSherpa)
         dependsOn(downloadKokoro)
+        dependsOn(downloadKws)
         dependsOn(trimKokoro)
     }
 }
