@@ -149,7 +149,8 @@ def handler(req: httpx.Request):
         return httpx.Response(200, json={"remaining": inv["total"] - inv["received"]})
     if u.path == "/functions/v1/create-invoice":
         vs = [v for v in DB["visits"] if v["id"] in body["visitIds"] and not v["billed"]]
-        sub = round(sum(v["amount"] for v in vs), 2); tot = round(sub * 1.2, 2)
+        sub = round(sum(v["amount"] for v in vs) + sum(round(ln["quantity"] * ln["unitPrice"], 2) for ln in body.get("lines") or []), 2)
+        tot = round(sub * 1.2, 2)
         if tot != body["expectedTotal"]:
             return httpx.Response(500, json={"error": "Invoice total changed. Check the draft before billing."})
         for v in vs: v["billed"] = True; v["invoice_id"] = body["requestId"]
@@ -818,6 +819,32 @@ async def main():
     assert qt["number"] == "Q-0007" and qt["client_id"] == "c1" and qt["status"] == "draft" and qt["subtotal"] == 226, qt
     assert [i["unit_price"] for i in DB["quote_items"]] == [0, 6.5, 200.0] and "Saved as draft quote Q-0007" in out[-1][0]
     show("quote drafted and saved")
+
+    # ---- a one-off invoice for someone new, from the message itself ----
+    text = "Can you add a invoice for Jo Euston Moore, Bunstrux, Tring.\n4 hours at £30 per hour over 2 visits General maintenance"
+    ROUTE.append({"steps": [{"one_off": {"client": "Jo Euston Moore", "address": "Bunstrux, Tring", "lines": [
+        {"description": "General maintenance (2 visits)", "quantity": 4, "unit_price": 30, "date": None}]}}],
+        "question": None, "team": False})
+    n_clients = len(DB["clients"])
+    await s.on_text(upd(Msg(text)), ctx)
+    pv = out[-1][0]
+    assert "One-off invoice for Jo Euston Moore" in pv and "Not a client yet" in pv and "Bunstrux, Tring" in pv, pv
+    assert "General maintenance (2 visits): 4 × £30.00 = £120.00" in pv and "Total £144.00 incl. VAT £24.00" in pv, pv
+    await press(dict(buttons())["Create draft"], Msg(pv))
+    jo = DB["clients"][-1]
+    assert len(DB["clients"]) == n_clients + 1 and jo["name"] == "Jo Euston Moore" and jo["hourly_rate"] == 30, jo
+    made = INVOICES[-1]
+    assert made["clientId"] == jo["id"] and made["visitIds"] == [] and made["expectedTotal"] == 144, made
+    assert made["lines"] == [{"description": "General maintenance (2 visits)", "quantity": 4.0, "unitPrice": 30.0, "date": None}]
+    assert "Draft invoice INV-8 made. Jo Euston Moore is in Clients now." in out[-1][0], out[-1]
+    show("one-off invoice for someone new")
+    # "invoice Tom Hale, £250 for the fence": an existing client, but not his logged visits.
+    assert J.INVOICE_RE.match("invoice Tom Hale £250 for the fence")
+    ROUTE.append({"steps": [{"one_off": {"client": "Tom Hale", "address": None, "lines": [
+        {"description": "Fence", "quantity": 1, "unit_price": 250, "date": None}]}}]})
+    await s.on_text(upd(Msg("invoice Tom Hale £250 for the fence")), ctx)
+    assert "One-off invoice for Tom Hale" in out[-1][0] and "Not a client yet" not in out[-1][0], out[-1]
+    out.clear()
 
     # ---- receipts: a photo with no caption is read, then he picks the client ----
     ROUTE.append({"receipt": True, "total": 42.5, "what": "bark mulch", "supplier": "B&Q"})

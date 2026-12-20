@@ -1580,6 +1580,7 @@ HELP = (
     "• how much did I earn in November? · hours at Hazel's this month? · best clients this year?\n"
     "• log 3 hours at Hazel's and invoice Sunny\n"
     "• quote Hazel for 20m² turf and a day's labour\n"
+    "• invoice Jo Smith, 4 hours at £30, general maintenance (a one-off)\n"
     "• a photo of a receipt, no caption: I'll read it\n\n"
     "Menu: /today  /tomorrow  /owed  /reminders  /done  /month\n\n"
     "Anything else goes to the team. Start with a name (Ivy, Rowan, Fern, Basil, Sage) to ask one of them.\n"
@@ -2296,6 +2297,9 @@ class Secretary:
             elif isinstance(st.get("quote"), dict):
                 await self.start_quote(msg, st["quote"])
                 done += 1
+            elif isinstance(st.get("one_off"), dict):
+                await self.start_one_off(msg, st["one_off"])
+                done += 1
         if not commands:
             return done > 0
 
@@ -2334,6 +2338,59 @@ class Secretary:
                 await msg.reply_text(f"I couldn't do “{c}”. Try it in other words?")
         if ran and len(ran) == len(data["commands"]):
             self.learn(data["text"], ran)
+
+    # -- one-off invoices: work spelled out in the message, not logged visits --
+
+    async def start_one_off(self, msg, o):
+        found = await self.crm.find_clients(o.get("client") or "", strict=True)
+        client = found[0] if found else None
+        name = client["name"] if client else (o.get("client") or "").strip()
+        lines = [{"description": ln["description"], "quantity": float(ln["quantity"]),
+                  "unitPrice": float(ln["unit_price"]), "date": ln.get("date")} for ln in o.get("lines") or []]
+        if not name or not lines:
+            await msg.reply_text("Who's it for, and what's the work and price?")
+            return
+        vat_rate = await self.crm.vat_rate()
+        subtotal = round_js(sum(round_js(ln["quantity"] * ln["unitPrice"]) for ln in lines))
+        vat = round_js(subtotal * (vat_rate / 100))
+        total = round_js(subtotal + vat)
+        head = f"📄 One-off invoice for {name}"
+        if not client:
+            where = f": {o['address']}" if o.get("address") else ""
+            head += f"\n🆕 Not a client yet, so I'll add them{where}"
+        body = [head]
+        for ln in lines:
+            qty = f"{ln['quantity']:g}"
+            body.append(f"• {ln['description']}: {qty} × {money(ln['unitPrice'])} = "
+                        f"{money(ln['quantity'] * ln['unitPrice'])}"
+                        + (f" ({date.fromisoformat(ln['date']):%-d %b})" if ln.get("date") else ""))
+        body.append(f"Total {money(total)}" + (f" incl. VAT {money(vat)}" if vat else ""))
+        hourly = next((ln["unitPrice"] for ln in lines if ln["quantity"] > 1), 0)
+        key = self.state.put({"t": "oneoff_make", "client": client["id"] if client else None, "name": name,
+                              "address": o.get("address"), "rate": hourly, "lines": lines, "total": total,
+                              "request": str(uuid.uuid4())})
+        cancel = self.state.put({"t": "inv_cancel"})
+        await msg.reply_text("\n".join(body), reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("Create draft", callback_data=key),
+            InlineKeyboardButton("Cancel", callback_data=cancel)]]))
+
+    async def make_one_off(self, msg, data):
+        cid = data.get("client")
+        if not cid:
+            cid = str(uuid.uuid4())
+            await self.sb.rest("POST", "clients", body={
+                "id": cid, "user_id": self.sb.user_id, "name": data["name"], "address": data.get("address"),
+                "billing_mode": "hourly", "hourly_rate": data.get("rate") or 0, "fixed_price": 0,
+            }, prefer="return=minimal")
+            self.crm._clients_at = 0
+        r = await self.sb.fn("create-invoice", {
+            "clientId": cid, "visitIds": [], "lines": data["lines"],
+            "expectedTotal": data["total"], "requestId": data["request"],
+        })
+        self.did(f"Draft invoice {r.get('number', '')} for {data['name']} · {money(r.get('total'))}")
+        added = "" if data.get("client") else f" {data['name']} is in Clients now."
+        await msg.edit_text(f"{msg.text}\n✓ Draft invoice {r.get('number', '')} made.{added} "
+                            "Check it and send it from Billing in the app.")
 
     # -- quotes --
 
@@ -2484,6 +2541,10 @@ class Secretary:
             return True
 
         inv = INVOICE_RE.match(text)
+        # "invoice Jo, 4 hours at £30": the work is spelled out, so it's a one-off
+        # for the interpreter, not this client's logged visits.
+        if inv and re.search(r"£|\d", inv.group("who")):
+            inv = None
         if inv and await self.start_invoice(msg, inv.group("who"), (inv.group("period") or "").lower()):
             return True
 
@@ -3519,6 +3580,8 @@ class Secretary:
                 self.state.kv("correcting", data["text"])
                 await msg.reply_text("What did you mean? Say it the usual way, e.g. “log 3 hours at Hazel”, "
                                      "and I'll remember it for next time.")
+            elif t == "oneoff_make":
+                await self.make_one_off(msg, data)
             elif t == "quote_save":
                 r = await self.crm.save_quote(data)
                 self.did(f"Draft quote {r['number']} for {data['name']} · {money(r['total'])}")

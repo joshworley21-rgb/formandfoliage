@@ -31,7 +31,15 @@ export type QuoteItem = {
 export type RouteStep =
   | { command: string }
   | { stats: { metric: Metric; from: string | null; to: string | null; client: string | null } }
-  | { quote: { client: string; items: QuoteItem[]; notes: string | null } };
+  | { quote: { client: string; items: QuoteItem[]; notes: string | null } }
+  | { one_off: OneOff };
+
+/** An invoice typed out in the message, for work that was never logged as visits. */
+export type OneOff = {
+  client: string;
+  address: string | null;
+  lines: { description: string; quantity: number; unit_price: number; date: string | null }[];
+};
 
 /** A wording he's used before and the commands he confirmed it meant. */
 export type Example = { text: string; commands: string[] };
@@ -92,7 +100,14 @@ or, for a question about the business's figures,
 metric is one of: ${METRICS.join(", ")}.
 or, for a quote he wants drafted ("quote Hazel for 20m2 turf and two days' labour"),
   {"quote": {"client": "<client or person's name>", "items": [{"description": "Turf", "quantity": 20, "unit": "item", "unit_price": null, "labour": false}], "notes": null}}
-unit is "hour", "day" or "item" (anything counted: m², bags, metres, each; put
+or, for an invoice he spells out himself (the work and its price, e.g. "invoice
+Jo Smith, 4 hours at £30 general maintenance" or "bill Tom £250 for the fence"),
+which is never "invoice Hazel" on its own,
+  {"one_off": {"client": "<name>", "address": "<address he gave, or null>", "lines": [{"description": "General maintenance (2 visits)", "quantity": 4, "unit_price": 30, "date": null}]}}
+quantity is hours when he priced by the hour, else 1 with the whole price;
+date (YYYY-MM-DD) only when he gave the day. Every line needs the price he
+gave: if he gave none, ask him for it in "question" instead.
+For a quote, unit is "hour", "day" or "item" (anything counted: m², bags, metres, each; put
 the measure in the description, e.g. "Turf (m²)"). unit_price only when he
 gave a price for one unit, otherwise null: never guess a price. labour is true
 for his own time.
@@ -148,6 +163,11 @@ export function cleanRoute(raw: unknown): Route {
       steps.push({ command });
       continue;
     }
+    const oneOff = cleanOneOff(step.one_off);
+    if (oneOff) {
+      steps.push({ one_off: oneOff });
+      continue;
+    }
     const quote = cleanQuote(step.quote);
     if (quote) {
       steps.push({ quote });
@@ -170,6 +190,32 @@ export function cleanRoute(raw: unknown): Route {
   }
   const question = steps.length ? null : text(body.question, 300) || null;
   return { steps, question, team: !steps.length && !question };
+}
+
+function cleanOneOff(raw: unknown): OneOff | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const client = text(o.client, 80);
+  const lines: OneOff["lines"] = [];
+  for (const it of Array.isArray(o.lines) ? o.lines.slice(0, 20) : []) {
+    if (!it || typeof it !== "object") continue;
+    const line = it as Record<string, unknown>;
+    const description = text(line.description, 160);
+    const quantity = Number(line.quantity ?? 1);
+    const price = Number(line.unit_price);
+    const date = text(line.date, 10);
+    if (!description || !Number.isFinite(quantity) || quantity <= 0 || quantity > 10000) continue;
+    if (line.unit_price === null || !Number.isFinite(price) || price <= 0 || price > 100000)
+      continue;
+    lines.push({
+      description,
+      quantity: Math.round(quantity * 100) / 100,
+      unit_price: Math.round(price * 100) / 100,
+      date: ISO.test(date) ? date : null,
+    });
+  }
+  if (!client || !lines.length) return null;
+  return { client, address: text(o.address, 200) || null, lines };
 }
 
 function cleanQuote(

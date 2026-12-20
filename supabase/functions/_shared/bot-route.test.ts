@@ -107,3 +107,44 @@ test("receipts: a readable total, or nothing", () => {
   });
   expect(cleanReceipt("garden").receipt).toBe(false);
 });
+
+test("a one-off invoice needs a name and a price on every line", () => {
+  const route = cleanRoute({
+    steps: [
+      {
+        one_off: {
+          client: "Jo Euston Moore",
+          address: "Bunstrux, Tring",
+          lines: [
+            {
+              description: "General maintenance (2 visits)",
+              quantity: 4,
+              unit_price: 30,
+              date: null,
+            },
+            { description: "Skip hire", quantity: 1, unit_price: null },
+            { description: "Bad date", quantity: 1, unit_price: 10, date: "4th Dec" },
+          ],
+        },
+      },
+      { one_off: { client: "Nobody", lines: [{ description: "x", unit_price: null }] } },
+    ],
+  });
+  expect(route.steps).toEqual([
+    {
+      one_off: {
+        client: "Jo Euston Moore",
+        address: "Bunstrux, Tring",
+        lines: [
+          {
+            description: "General maintenance (2 visits)",
+            quantity: 4,
+            unit_price: 30,
+            date: null,
+          },
+          { description: "Bad date", quantity: 1, unit_price: 10, date: null },
+        ],
+      },
+    },
+  ]);
+});
