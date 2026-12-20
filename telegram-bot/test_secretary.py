@@ -88,6 +88,9 @@ def handler(req: httpx.Request):
     if u.path == "/auth/v1/verify":
         return httpx.Response(200, json={"access_token": "tok", "refresh_token": "r", "expires_in": 3600, "user": {"id": UID}})
     assert req.headers["authorization"] == "Bearer tok", req.headers
+    if u.path == "/rest/v1/rpc/next_quote_number":
+        assert body == {"_user_id": UID}, body
+        return httpx.Response(200, json="Q-0007")
     if u.path.startswith("/rest/v1/"):
         t = u.path.split("/")[-1]
         rows = DB[t]
@@ -708,17 +711,49 @@ async def main():
     ROUTE.append({"steps": [{"command": "log 2 hours at Hazel Brooks"}, {"command": "invoice Tom Fisher"}],
                   "question": None, "team": False})
     await s.on_text(upd(Msg("did 2hrs at hazels and then invoice tom fisher pls")), ctx)
+    assert out[-1][0].startswith("🧠 Reading that as:") and "• invoice Tom Fisher" in out[-1][0], out
+    # A guess that would change the CRM waits for Do it.
+    assert len(DB["visits"]) == before and [b[0] for b in buttons()] == ["✓ Do it", "✗ Not that"], out
+    await press(dict(buttons())["✓ Do it"], Msg(out[-1][0]))
     texts = [o[0] for o in out]
-    assert texts[0].startswith("🧠 Reading that as:") and "• invoice Tom Fisher" in texts[0], texts
     assert len(DB["visits"]) == before + 1 and any("Logged 2h" in t or "Logged 2 h" in t for t in texts), texts
     assert any("Draft invoice for Tom Fisher" in t or "Tom Fisher has no work" in t for t in texts), texts
     sent = [c for c in CALLS if c[1] == "/functions/v1/bot-route"][-1][3]
     assert "Hazel Brooks" in sent["clients"] and sent["today"] == today.isoformat(), sent
-    show("two jobs in one message, reworded and run")
+    show("two jobs in one message, reworded, confirmed and run")
+    # Confirmed once: the same wording runs straight away, without asking the model.
+    assert s.learned_for("did 2hrs at hazels and then invoice tom fisher pls") == ["log 2 hours at Hazel Brooks", "invoice Tom Fisher"]
+    calls = len([c for c in CALLS if c[1] == "/functions/v1/bot-route"])
+    await s.on_text(upd(Msg("Did 2hrs at Hazels and then invoice Tom Fisher pls")), ctx)
+    assert out[0][0].startswith("🧠 Like last time:") and len(DB["visits"]) == before + 2, out
+    assert len([c for c in CALLS if c[1] == "/functions/v1/bot-route"]) == calls  # no model call
+    DB["visits"].pop(); show("learned wording runs straight away")
+    # The interpreter is shown what he's taught it.
+    ROUTE.append({"steps": [], "question": None, "team": True})
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": []})
+    await s.on_text(upd(Msg("something else entirely")), ctx)
+    sent = [c for c in CALLS if c[1] == "/functions/v1/bot-route"][-1][3]
+    assert sent["examples"][-1]["text"].startswith("did 2hrs"), sent; out.clear()
+
+    # Not that: what he says next, the usual way, is learned for that wording.
+    ROUTE.append({"steps": [{"command": "log 4 hours at Tom Fisher"}], "question": None, "team": False})
+    await s.on_text(upd(Msg("tom 4")), ctx)
+    await press(dict(buttons())["✗ Not that"], Msg(out[-1][0]))
+    assert "What did you mean?" in out[-1][0]; n = len(DB["visits"])
+    await s.on_text(upd(Msg("log 4 hours at Tom Hale")), ctx)
+    assert len(DB["visits"]) == n + 1 and DB["visits"][-1]["client_id"] == "c3", DB["visits"][-1]
+    assert "Next time “tom 4” means that" in out[-1][0] and s.learned_for("tom 4") == ["log 4 hours at Tom Hale"]
+    DB["visits"].pop(); show("corrected and learned")
+
+    # Read-only or self-confirming commands don't need Do it.
+    assert not J.needs_ok("invoice Sunny") and not J.needs_ok("Tom paid £120") and not J.needs_ok("what's on tomorrow")
+    assert not J.needs_ok("who owes me") and not J.needs_ok("Hazel's phone number") and not J.needs_ok("chase Peter")
+    assert J.needs_ok("log 3 hours at Hazel") and J.needs_ok("book Hazel Tuesday 9am for 3 hours") and J.needs_ok("Hazel cancelled")
 
     # A double: the same client again that day is flagged, with Undo to hand.
     ROUTE.append({"steps": [{"command": "log 2 hours at Hazel Brooks"}], "question": None, "team": False})
     await s.on_text(upd(Msg("hazel again 2hrs")), ctx)
+    await press(dict(buttons())["✓ Do it"], Msg(out[-1][0]))
     assert any("already a visit logged that day" in o[0] for o in out), out; show("double logging flagged")
 
     # A figures question: answered from the CRM, not by the model.
@@ -766,6 +801,57 @@ async def main():
     assert any("2 visits on" in n for n in notes) and any("At £25.00/h" in n for n in notes)
     assert any("no visit logged" in n for n in notes), notes
     show("invoice checks")
+
+    # ---- quotes: priced from his rate, never invented, saved as a draft ----
+    DB.setdefault("quotes", []); DB.setdefault("quote_items", [])
+    ROUTE.append({"steps": [{"quote": {"client": "Hazel Brooks", "notes": None, "items": [
+        {"description": "Turf (m²)", "quantity": 20, "unit": "item", "unit_price": None, "labour": False},
+        {"description": "Topsoil bags", "quantity": 4, "unit": "item", "unit_price": 6.5, "labour": False},
+        {"description": "Labour", "quantity": 1, "unit": "day", "unit_price": None, "labour": True}]}}],
+        "question": None, "team": False})
+    await s.on_text(upd(Msg("quote hazel for 20 sq m turf, 4 bags topsoil at 6.50 and a days labour")), ctx)
+    q = out[-1][0]
+    assert "Turf (m²) × 20: price?" in q and "Topsoil bags × 4 at £6.50 = £26.00" in q, q
+    assert "Labour (days) × 1 at £200.00 (8 h at £25.00) = £200.00" in q and "No price yet for: Turf (m²)" in q, q
+    await press(dict(buttons())["Save draft"], Msg(q))
+    qt = DB["quotes"][-1]
+    assert qt["number"] == "Q-0007" and qt["client_id"] == "c1" and qt["status"] == "draft" and qt["subtotal"] == 226, qt
+    assert [i["unit_price"] for i in DB["quote_items"]] == [0, 6.5, 200.0] and "Saved as draft quote Q-0007" in out[-1][0]
+    show("quote drafted and saved")
+
+    # ---- receipts: a photo with no caption is read, then he picks the client ----
+    ROUTE.append({"receipt": True, "total": 42.5, "what": "bark mulch", "supplier": "B&Q"})
+    mats_before = sum(float(v.get("materials_cost") or 0) for v in DB["visits"] if v["client_id"] == "c1")
+    await s.on_photo(upd(Msg(photo=[NS(file_id="rc1")])), ctx)
+    assert "Looks like a receipt: £42.50 for bark mulch (B&Q)" in out[-1][0], out[-1]
+    assert "Not a receipt, just a photo" in dict(buttons())
+    await s.on_text(upd(Msg("Hazel")), ctx)  # typed instead of tapped
+    mats_after = sum(float(v.get("materials_cost") or 0) for v in DB["visits"] if v["client_id"] == "c1")
+    assert round(mats_after - mats_before, 2) == 42.5 and "Added £42.50 of bark mulch" in out[-1][0], out
+    show("receipt read and added")
+    ROUTE.append({"receipt": True, "total": 9.99, "what": "gloves", "supplier": None})
+    await s.on_photo(upd(Msg(photo=[NS(file_id="rc2")])), ctx)
+    await press(dict(buttons())["Not a receipt, just a photo"], Msg(out[-1][0]))
+    assert out[-2][0] == "EDIT Just a photo, then." and out[-1][0].startswith("Which client is this for?"), out
+    s.state.kv("photo_waiting", ""); show("not a receipt after all")
+
+    # ---- the monthly money check-in ----
+    text = await s.crm.month_text(today, 26)
+    print("   ", text.replace("\n", "\n    "))
+    assert "£-" not in text and text.startswith("📅 ") and "Work done:" in text and "Still to invoice:" in text and "Running costs" in text
+    await s.cmd_month(upd(Msg("/month")), ctx); assert out[-1][0].startswith("📅 "); out.clear()
+    s.monthly = "08:00"; s.state.kv("monthly", "")
+    class FirstOfMonth(J.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return J.datetime(2027, 1, 1, 9, 0, tzinfo=tz)
+    real = J.datetime; J.datetime = FirstOfMonth
+    try:
+        await s.tick_monthly(ctx); await s.tick_monthly(ctx)
+    finally:
+        J.datetime = real
+    pushed = [o for o in out if o[0].startswith("PUSH") and "December 2026 in money" in o[0]]
+    assert len(pushed) == 1, out; show("monthly check-in, once")
 
     print("\nALL CHECKS PASSED")
 

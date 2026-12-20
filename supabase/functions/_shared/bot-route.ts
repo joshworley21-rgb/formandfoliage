@@ -20,9 +20,21 @@ export const METRICS = [
 ] as const;
 export type Metric = (typeof METRICS)[number];
 
+export type QuoteItem = {
+  description: string;
+  quantity: number;
+  unit: "hour" | "day" | "item";
+  unit_price: number | null; // only when he said a price
+  labour: boolean;
+};
+
 export type RouteStep =
   | { command: string }
-  | { stats: { metric: Metric; from: string | null; to: string | null; client: string | null } };
+  | { stats: { metric: Metric; from: string | null; to: string | null; client: string | null } }
+  | { quote: { client: string; items: QuoteItem[]; notes: string | null } };
+
+/** A wording he's used before and the commands he confirmed it meant. */
+export type Example = { text: string; commands: string[] };
 
 export type Route = { steps: RouteStep[]; question: string | null; team: boolean };
 
@@ -31,6 +43,7 @@ export type RouteInput = {
   today: string; // YYYY-MM-DD, UK
   clients: string[];
   recent: string[]; // the owner's last few messages, oldest first
+  examples?: Example[]; // his own wordings, confirmed, newest last
 };
 
 const COMMANDS = `log 3 hours at Hazel
@@ -77,6 +90,12 @@ Each step is either
 or, for a question about the business's figures,
   {"stats": {"metric": "<metric>", "from": "YYYY-MM-DD" or null, "to": "YYYY-MM-DD" or null, "client": "<client name>" or null}}
 metric is one of: ${METRICS.join(", ")}.
+or, for a quote he wants drafted ("quote Hazel for 20m2 turf and two days' labour"),
+  {"quote": {"client": "<client or person's name>", "items": [{"description": "Turf", "quantity": 20, "unit": "item", "unit_price": null, "labour": false}], "notes": null}}
+unit is "hour", "day" or "item" (anything counted: m², bags, metres, each; put
+the measure in the description, e.g. "Turf (m²)"). unit_price only when he
+gave a price for one unit, otherwise null: never guess a price. labour is true
+for his own time.
 "to" is inclusive. "this month", "last month", "this year" (the UK tax year
 runs 6 April to 5 April: say so only if he says "tax year"), "November",
 "last week" become dates using today's date. No period means from/to null.
@@ -97,7 +116,14 @@ Rules:
   many hours), return no steps and put one short question for him in
   "question", in plain British English.`;
 
+  const examples = (input.examples ?? []).slice(-25);
+  const learned = examples.length
+    ? `How he has worded things before, and what he confirmed he meant (follow these):\n${examples
+        .map((e) => `- "${e.text}" → ${e.commands.map((c) => `"${c}"`).join(", ")}`)
+        .join("\n")}\n`
+    : "";
   const user = `Today is ${input.today}.
+${learned}
 Clients: ${input.clients.slice(0, 400).join("; ") || "(none)"}
 ${input.recent.length ? `His recent messages, oldest first:\n${input.recent.map((r) => `- ${r}`).join("\n")}\n` : ""}
 Message: ${input.text}`;
@@ -122,6 +148,11 @@ export function cleanRoute(raw: unknown): Route {
       steps.push({ command });
       continue;
     }
+    const quote = cleanQuote(step.quote);
+    if (quote) {
+      steps.push({ quote });
+      continue;
+    }
     const stats = step.stats as Record<string, unknown> | undefined;
     const metric = text(stats?.metric, 20) as Metric;
     if (stats && (METRICS as readonly string[]).includes(metric)) {
@@ -139,4 +170,65 @@ export function cleanRoute(raw: unknown): Route {
   }
   const question = steps.length ? null : text(body.question, 300) || null;
   return { steps, question, team: !steps.length && !question };
+}
+
+function cleanQuote(
+  raw: unknown,
+): { client: string; items: QuoteItem[]; notes: string | null } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const q = raw as Record<string, unknown>;
+  const client = text(q.client, 80);
+  const items: QuoteItem[] = [];
+  for (const it of Array.isArray(q.items) ? q.items.slice(0, 20) : []) {
+    if (!it || typeof it !== "object") continue;
+    const item = it as Record<string, unknown>;
+    const description = text(item.description, 160);
+    const quantity = Number(item.quantity);
+    const price =
+      item.unit_price === null || item.unit_price === undefined ? null : Number(item.unit_price);
+    if (!description || !Number.isFinite(quantity) || quantity <= 0 || quantity > 100000) continue;
+    const unit = item.unit === "hour" || item.unit === "day" ? item.unit : "item";
+    items.push({
+      description,
+      quantity: Math.round(quantity * 100) / 100,
+      unit,
+      unit_price:
+        price !== null && Number.isFinite(price) && price >= 0
+          ? Math.round(price * 100) / 100
+          : null,
+      labour: item.labour === true || unit !== "item",
+    });
+  }
+  if (!client || !items.length) return null;
+  return { client, items, notes: text(q.notes, 400) || null };
+}
+
+// ---------------------------------------------------------------------------
+// Receipts: a photo sent with no caption, read for its total.
+// ---------------------------------------------------------------------------
+
+export type Receipt = {
+  receipt: boolean;
+  total: number | null;
+  what: string | null;
+  supplier: string | null;
+};
+
+export const RECEIPT_PROMPT = `Is this photo a shop receipt or a supplier invoice? Reply with JSON only:
+{"receipt": true or false, "total": <the amount paid, in pounds, as a number, or null>,
+ "what": "<two to four words for what was bought, e.g. 'bark mulch' or 'hedge trimmer blades'>",
+ "supplier": "<the shop's name, or null>"}
+A photo of a garden, a person or anything else is {"receipt": false, "total": null, "what": null, "supplier": null}.
+Never guess a total you can't read.`;
+
+export function cleanReceipt(raw: unknown): Receipt {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const total = Number(r.total);
+  const ok = r.receipt === true && Number.isFinite(total) && total > 0 && total < 100000;
+  return {
+    receipt: ok,
+    total: ok ? Math.round(total * 100) / 100 : null,
+    what: ok ? text(r.what, 60) || "materials" : null,
+    supplier: ok ? text(r.supplier, 60) || null : null,
+  };
 }
