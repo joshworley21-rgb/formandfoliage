@@ -313,7 +313,8 @@ async def main():
     before = len(DB["visits"])
     await s.on_text(upd(Msg("Can you add a hedge cutting visit for Tom Hale, Full day £350. Plus waste removed at £60. 4th December")), ctx)
     v = DB["visits"][-1]
-    assert len(DB["visits"]) == before + 1 and v["amount"] == 350 and v["materials_cost"] == 60, v
+    assert len(DB["visits"]) == before + 1 and v["amount"] == 410 and v["materials_cost"] == 60, v  # amount is work + materials
+    assert "Work: £350.00" in out[0][0], out
     assert v["materials_note"] == "Waste removed" and v["hours"] == 8 and v["visit_date"].endswith("-12-04"), v
     assert v["description"] == "Hedge cutting, full day" and "Total £410.00" in out[0][0], out
     show("priced visit with waste")
@@ -397,6 +398,10 @@ async def main():
     assert len(sent) == 1 and "every day" in sent[0][0], out; show("shared reminder sent once")
 
     # invoices
+    for t in ["Invoice all visits to Tom Hale", "invoice everything for Tom Hale", "bill all the work for Tom Hale"]:
+        m = J.INVOICE_RE.match(t)
+        assert m and m.group("who") == "Tom Hale", (t, m and m.groupdict())
+    show("'invoice all visits to X' is an invoice, not a question for the team")
     for t in ["invoice Tom Hale", "can you make an invoice for Tom Hale for last month", "invoice Zebedee",
               "invoice Tom was paid?"]:
         print("   ", t, "->", J.INVOICE_RE.match(t) and J.INVOICE_RE.match(t).groupdict())

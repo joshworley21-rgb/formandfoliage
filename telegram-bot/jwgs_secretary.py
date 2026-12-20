@@ -457,7 +457,10 @@ class Crm:
 
     async def log_visit(self, client, hours, d: date, description=None, amount=None, materials=0.0, materials_note=None):
         """Same as the app's Log it card: a visit priced from the client (or at the price given), closing that day's job."""
+        # amount is the work alone; the visit stores work PLUS materials, which is what
+        # the app and invoice-lines.ts expect (they take materials back off for the work line).
         amount = self.amount_for(client, hours) if amount is None else round_js(amount)
+        materials = round_js(materials or 0)
         visit_id = str(uuid.uuid4())
         await self.sb.rest("POST", "visits", body={
             "id": visit_id,
@@ -466,9 +469,9 @@ class Crm:
             "visit_date": d.isoformat(),
             "hours": hours,
             "description": (description or "").strip() or None,
-            "materials_cost": round_js(materials or 0),
+            "materials_cost": materials,
             "materials_note": (materials_note or "").strip() or None,
-            "amount": amount,
+            "amount": round_js(amount + materials),
             "billed": False,
             "missed": False,
         }, prefer="return=minimal")
@@ -941,7 +944,9 @@ NOTE_RE = re.compile(
 
 INVOICE_RE = re.compile(
     r"^\s*(?:please\s+)?(?:(?:can you\s+)?(?:make|create|draft|do|raise|send|prepare)\s+)?(?:an?\s+|the\s+)?"
-    r"(?:invoice|bill)\s+(?:for\s+|to\s+)?(?P<who>.+?)"
+    r"(?:invoice|bill)\s+"
+    r"(?:(?:all|everything)(?:\s+(?:of\s+)?the)?(?:\s+(?:unbilled|outstanding|uninvoiced))?(?:\s+(?:visits?|work|jobs?))?\s+)?"
+    r"(?:for\s+|to\s+)?(?P<who>.+?)"
     r"(?:\s+(?:for\s+)?(?P<period>this month|last month|everything|all))?\s*[.!?]?\s*$",
     re.IGNORECASE,
 )

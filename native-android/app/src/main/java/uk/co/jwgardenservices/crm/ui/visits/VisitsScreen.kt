@@ -703,9 +703,11 @@ private fun VisitEditorDialog(
                     }
 
                     if (!locked) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterPill(
-                                label = "Hourly rate",
+                                label = "Hourly",
+                                modifier = Modifier.weight(1f),
+                                horizontalPadding = 8.dp,
                                 selected = payMode == PayMode.HOURLY,
                                 onClick = {
                                     payMode = PayMode.HOURLY
@@ -714,6 +716,8 @@ private fun VisitEditorDialog(
                             )
                             FilterPill(
                                 label = "Day rate",
+                                modifier = Modifier.weight(1f),
+                                horizontalPadding = 8.dp,
                                 selected = payMode == PayMode.DAY,
                                 onClick = {
                                     payMode = PayMode.DAY
@@ -722,6 +726,8 @@ private fun VisitEditorDialog(
                             )
                             FilterPill(
                                 label = "Set price",
+                                modifier = Modifier.weight(1f),
+                                horizontalPadding = 8.dp,
                                 selected = payMode == PayMode.SET_PRICE,
                                 onClick = {
                                     if (payMode != PayMode.SET_PRICE) {
@@ -861,7 +867,7 @@ private fun VisitEditorDialog(
                             )
                         },
                     ) {
-                        Text(if (existing == null) "Save visit" else "Save changes")
+                        Text(if (existing == null) "Save visit" else "Save", maxLines = 1, softWrap = false)
                     }
                 }
     }
