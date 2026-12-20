@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checkSelection, paymentDays } from "./invoice-policy.ts";
+import { checkSelection, dueDaysFromTerms, paymentDays } from "./invoice-policy.ts";
 
 test("receipt terms and missing terms are distinct", () => {
   expect(paymentDays(0)).toBe(0);
@@ -15,4 +15,12 @@ test("accept every selected visit exactly once, regardless of result order", () 
   expect(() => checkSelection(["a", "b"], [{ id: "a" }])).toThrow("changed");
   expect(() => checkSelection(["a", "a"], [{ id: "a" }])).toThrow("changed");
   expect(() => checkSelection(["a"], [{ id: "b" }])).toThrow("changed");
+});
+
+test("payment terms set the due date when none is asked for, as in the app", () => {
+  expect(dueDaysFromTerms("Payment due within 7 days.")).toBe(7);
+  expect(dueDaysFromTerms("30 days net")).toBe(30);
+  expect(dueDaysFromTerms("Due on receipt")).toBe(0);
+  expect(dueDaysFromTerms("Thanks!")).toBeNull();
+  expect(dueDaysFromTerms(null)).toBeNull();
 });

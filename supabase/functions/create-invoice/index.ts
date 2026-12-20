@@ -1,4 +1,4 @@
-import { checkSelection, paymentDays } from "../_shared/invoice-policy.ts";
+import { checkSelection, dueDaysFromTerms, paymentDays } from "../_shared/invoice-policy.ts";
 // Builds an invoice from selected visits, a retainer amount, and/or typed
 // one-off lines (a fencing job, a delivery: work that was never a visit).
 //
@@ -41,7 +41,11 @@ function validate(input: CreateInvoiceInput) {
     retainerDescription: input.retainerDescription ?? null,
     retainerAmount: Number(input.retainerAmount ?? 0) || 0,
     notes: input.notes ?? null,
-    dueInDays: paymentDays(input.dueInDays),
+    // Not given (the Telegram assistant): the business's payment terms decide, as in the app.
+    dueInDays:
+      input.dueInDays === undefined || input.dueInDays === null
+        ? null
+        : paymentDays(input.dueInDays),
     dueDate,
     lines: typedLines(input.lines),
   };
@@ -128,7 +132,9 @@ Deno.serve(
     ].sort();
     // Dated by the UK calendar, not UTC: just after midnight in summer is today here.
     const issueDay = ukDate();
-    const dueDate = data.dueDate ?? addDays(issueDay, data.dueInDays);
+    const dueDate =
+      data.dueDate ??
+      addDays(issueDay, data.dueInDays ?? dueDaysFromTerms(settings?.payment_terms) ?? 14);
 
     const header = {
       client_id: data.clientId,
