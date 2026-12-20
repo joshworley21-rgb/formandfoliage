@@ -40,6 +40,7 @@ UPLOADS = []
 TEAM_REPLY = {}
 WAITING = []
 INVOICES = []
+ROUTE = []  # what the interpreter (bot-route) answers next; empty = unavailable
 
 
 def match(row, k, v):
@@ -132,6 +133,10 @@ def handler(req: httpx.Request):
             elif body.get("op") == "done":
                 next(r for r in rows if r["id"] == body["id"])["done_at"] = "2026-12-18T00:00:00+00:00"
             return httpx.Response(200, json={"reminders": [r for r in rows if not r.get("done_at")]})
+    if u.path == "/functions/v1/bot-route":
+        if not ROUTE:
+            return httpx.Response(503, json={"error": "AI not set up"})
+        return httpx.Response(200, json=ROUTE.pop(0))
     if u.path == "/functions/v1/invoice-payments":
         inv = next(i for i in DB["invoices"] if i["id"] == body["invoiceId"])
         if round((inv["total"] - inv["received"]) * 100) != body["expectedPence"]:
@@ -694,6 +699,73 @@ async def main():
     assert DB["clients"][1]["preferred_start"] == "09:00"; out.clear()
     await s.on_text(upd(Msg("forget Tom Fisher likes mornings")), ctx)
     assert DB["clients"][1]["preferred_start"] == ""; out.clear()
+
+    # ---- the interpreter: any wording, several jobs, figures, and checks ----
+    DB.setdefault("running_costs", []).append({"id": "rc1", "amount": 30, "frequency": "monthly"})
+    for v in DB["visits"]:
+        v.setdefault("materials_cost", 0); v.setdefault("missed", False)
+    out.clear(); before = len(DB["visits"])
+    ROUTE.append({"steps": [{"command": "log 2 hours at Hazel Brooks"}, {"command": "invoice Tom Fisher"}],
+                  "question": None, "team": False})
+    await s.on_text(upd(Msg("did 2hrs at hazels and then invoice tom fisher pls")), ctx)
+    texts = [o[0] for o in out]
+    assert texts[0].startswith("🧠 Reading that as:") and "• invoice Tom Fisher" in texts[0], texts
+    assert len(DB["visits"]) == before + 1 and any("Logged 2h" in t or "Logged 2 h" in t for t in texts), texts
+    assert any("Draft invoice for Tom Fisher" in t or "Tom Fisher has no work" in t for t in texts), texts
+    sent = [c for c in CALLS if c[1] == "/functions/v1/bot-route"][-1][3]
+    assert "Hazel Brooks" in sent["clients"] and sent["today"] == today.isoformat(), sent
+    show("two jobs in one message, reworded and run")
+
+    # A double: the same client again that day is flagged, with Undo to hand.
+    ROUTE.append({"steps": [{"command": "log 2 hours at Hazel Brooks"}], "question": None, "team": False})
+    await s.on_text(upd(Msg("hazel again 2hrs")), ctx)
+    assert any("already a visit logged that day" in o[0] for o in out), out; show("double logging flagged")
+
+    # A figures question: answered from the CRM, not by the model.
+    ROUTE.append({"steps": [{"stats": {"metric": "earned", "from": None, "to": None, "client": "Hazel Brooks"}}],
+                  "question": None, "team": False})
+    await s.on_text(upd(Msg("how much have i made at hazels this month")), ctx)
+    assert "Work done at Hazel Brooks this month so far" in out[-1][0], out[-1]; show("earned at a client")
+    first = today.replace(day=1)
+    for metric in ("hours", "visits", "top_clients", "profit", "costs", "invoiced", "received", "owed", "unbilled"):
+        ROUTE.append({"steps": [{"stats": {"metric": metric, "from": str(first), "to": str(today), "client": None}}]})
+        await s.on_text(upd(Msg(f"tell me {metric} please")), ctx)
+        assert out[-1][0] and "can't work" not in out[-1][0], (metric, out[-1])
+    print("   ", out[-4][0].splitlines()[0])
+    show("every figures question answers")
+
+    # Something essential missing: the interpreter's question goes back.
+    ROUTE.append({"steps": [], "question": "How many hours at Hazel's?", "team": False})
+    out.clear(); await s.on_text(upd(Msg("sort hazel out for today")), ctx)
+    assert out[-1][0] == "How many hours at Hazel's?"; out.clear()
+
+    # Not for the bot (or the interpreter is down): the team gets it, as before.
+    TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m10", "speaker": "ivy", "content": "Drafted.", "actions": []}]})
+    ROUTE.append({"steps": [], "question": None, "team": True})
+    await s.on_text(upd(Msg("draft a nice reply to the new enquiry")), ctx)
+    assert [c for c in CALLS if c[1] == "/functions/v1/team"][-1][3]["text"] == "draft a nice reply to the new enquiry"
+    await s.on_text(upd(Msg("write me a poem about hedges")), ctx)  # ROUTE empty: interpreter down
+    assert [c for c in CALLS if c[1] == "/functions/v1/team"][-1][3]["text"] == "write me a poem about hedges"
+    show("chat still reaches the team")
+    assert J.looks_multi("log 3 hours at Hazel and invoice Sunny") and J.looks_multi("Tom paid £120. Also chase Peter")
+    assert not J.looks_multi("Can you add a hedge cutting visit for sunny, Full day £350. Plus waste removed at £60. 4th December")
+    assert not J.looks_multi("note for Hazel: cut back the laurel and add mulch")
+
+    # Invoice checks: two visits the same day, cheap work, and a booked day never logged.
+    out.clear()
+    hz = next(c for c in DB["clients"] if c["id"] == "c1")
+    day = (today - timedelta(days=3)).isoformat()
+    for vid in ("chk1", "chk2"):
+        DB["visits"].append({"id": vid, "user_id": UID, "client_id": "c1", "visit_date": day, "hours": 4,
+                             "description": None, "materials_cost": 0, "amount": 40, "billed": False,
+                             "invoice_id": None, "missed": False})
+    DB["scheduled_jobs"].append({"id": "jchk", "client_id": "c1", "starts_at": J.utc(now - timedelta(days=5)),
+                                 "duration_minutes": 120, "status": "scheduled", "notes": None, "visit_id": None})
+    notes = await s.crm.invoice_checks(hz, [v for v in DB["visits"] if v["id"] in ("chk1", "chk2")])
+    print("   ", notes)
+    assert any("2 visits on" in n for n in notes) and any("At £25.00/h" in n for n in notes)
+    assert any("no visit logged" in n for n in notes), notes
+    show("invoice checks")
 
     print("\nALL CHECKS PASSED")
 

@@ -40,6 +40,11 @@ verify_jwt = true
 [functions.voice-route]
 verify_jwt = true
 
+# The Telegram bot's interpreter: rewrites a message into the bot's own
+# commands. Signed in only: it spends tokens.
+[functions.bot-route]
+verify_jwt = true
+
 # Reads the owner's website and distils a compact business profile. Signed in
 # only: it spends tokens and fetches a URL on the owner's behalf.
 [functions.business-profile]
