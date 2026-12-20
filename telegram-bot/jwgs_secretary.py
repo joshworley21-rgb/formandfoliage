@@ -15,6 +15,15 @@ the same clients, visits, notes, photos and Team messages.
            bot-route function (free Gemini), then run with the usual
            confirmations and Undo. Figures questions ("what did I earn in
            November?") are answered from the CRM, not by the AI.
+  - Learns when it guessed, it shows what it read with Do it / Not that. Do it
+           (or saying it the usual way after Not that) teaches it the wording,
+           which then runs straight away next time.
+  - Quotes "quote Hazel for 20m2 turf and a day's labour" drafts a quote priced
+           from her rate (no prices invented), saved as a draft for the app.
+  - Receipts a photo with no caption is read for a total; you pick the client.
+  - Monthly on the 1st (MONTHLY_SUMMARY_TIME, default 08:00, "off"): last month's
+           money against the month before and a year ago, and the tax to put
+           aside (TAX_RESERVE_PERCENT, default 26). Also /month.
   - Checks invoice previews flag double logging, cheap days and booked jobs with
            no visit; logging a second visit the same day is flagged too.
   - Chat   anything else goes to your Secretary team (the app's Team room), so
@@ -271,7 +280,8 @@ def round_js(x):
 
 
 def money(x):
-    return f"£{float(x or 0):,.2f}"
+    x = float(x or 0)
+    return f"-£{-x:,.2f}" if x < -0.004 else f"£{abs(x):,.2f}"
 
 
 def hours_label(h):
@@ -901,6 +911,96 @@ class Crm:
                        for r in rows)
         return round_js(per_year * days / 365)
 
+    # -- quotes --
+
+    async def save_quote(self, d):
+        """A draft quote in the app, numbered like the app's own. Items with no
+        price go in at £0 for him to fill in before sending."""
+        number = await self.sb.rest("POST", "rpc/next_quote_number", body={"_user_id": self.sb.user_id})
+        settings = (await self.sb.select("settings", {
+            "select": "quote_validity_days,quote_terms", "user_id": f"eq.{self.sb.user_id}"}) or [{}])[0]
+        client = await self.client(d["client"]) if d.get("client") else None
+        items = d["items"]
+        subtotal = round_js(sum(i["quantity"] * (i["unit_price"] or 0) for i in items))
+        vat = round_js(subtotal * float(d.get("vat_rate") or 0) / 100)
+        today = datetime.now(TZ).date()
+        quote_id = str(uuid.uuid4())
+        await self.sb.rest("POST", "quotes", body={
+            "id": quote_id, "user_id": self.sb.user_id, "client_id": client["id"] if client else None,
+            "number": number, "contact_name": client["name"] if client else d["name"],
+            "contact_email": (client or {}).get("email"), "contact_phone": (client or {}).get("phone"),
+            "contact_address": (client or {}).get("address"),
+            "issue_date": today.isoformat(),
+            "valid_until": (today + timedelta(days=int(settings.get("quote_validity_days") or 30))).isoformat(),
+            "subtotal": subtotal, "vat_amount": vat, "total": round_js(subtotal + vat), "status": "draft",
+            "notes": d.get("notes") or None, "terms": settings.get("quote_terms"),
+        }, prefer="return=minimal")
+        await self.sb.rest("POST", "quote_items", body=[{
+            "id": str(uuid.uuid4()), "user_id": self.sb.user_id, "quote_id": quote_id,
+            "description": i["description"], "quantity": i["quantity"], "unit_price": i["unit_price"] or 0,
+            "amount": round_js(i["quantity"] * (i["unit_price"] or 0)), "sort_order": n,
+        } for n, i in enumerate(items)], prefer="return=minimal")
+        return {"number": number, "total": round_js(subtotal + vat)}
+
+    # -- the monthly money check-in --
+
+    async def month_figures(self, start, end):
+        visits = await self.sb.select("visits", {
+            "select": "amount,hours,materials_cost", "missed": "eq.false",
+            "and": f"(visit_date.gte.{start},visit_date.lte.{end})"})
+        invoiced = await self.sb.select("invoices", {
+            "select": "subtotal,total", "status": "neq.draft",
+            "and": f"(issue_date.gte.{start},issue_date.lte.{end})"})
+        paid = await self.sb.select("invoices", {
+            "select": "received,total",
+            "and": f"(paid_at.gte.{start}T00:00:00Z,paid_at.lt.{end + timedelta(days=1)}T00:00:00Z)"})
+        return {
+            "work": round_js(sum(float(v["amount"]) for v in visits)),
+            "hours": sum(float(v["hours"]) for v in visits),
+            "visits": len(visits),
+            "net_invoiced": round_js(sum(float(i.get("subtotal") or i["total"]) for i in invoiced)),
+            "paid": round_js(sum(float(i.get("received") or i["total"]) for i in paid)),
+            "costs": await self.costs_between(start, end),
+        }
+
+    async def month_text(self, today, tax_percent):
+        """Last month's money, against the month before and a year before."""
+        end = today.replace(day=1) - timedelta(days=1)
+        start = end.replace(day=1)
+        prev_end = start - timedelta(days=1)
+        prev_start = prev_end.replace(day=1)
+        try:
+            ly_start = start.replace(year=start.year - 1)
+        except ValueError:
+            ly_start = start.replace(year=start.year - 1, day=28)
+        ly_end = (ly_start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        now, prev, ly = (await self.month_figures(start, end), await self.month_figures(prev_start, prev_end),
+                         await self.month_figures(ly_start, ly_end))
+
+        def vs(a, b, label):
+            if not b:
+                return ""
+            change = (a - b) / b * 100
+            return f" ({'+' if change >= 0 else ''}{change:.0f}% on {label})"
+
+        lines = [f"📅 {start:%B %Y} in money",
+                 f"💷 Work done: {money(now['work'])}{vs(now['work'], prev['work'], f'{prev_start:%B}')}"
+                 + (vs(now['work'], ly['work'], f'{ly_start:%b %Y}') if ly["work"] else ""),
+                 f"⏱ {hours_label(now['hours'])} over {now['visits']} visit{'s' if now['visits'] != 1 else ''}"
+                 + (f" · {money(now['work'] / now['hours'])}/h" if now["hours"] else ""),
+                 f"✅ Paid to you: {money(now['paid'])}",
+                 f"🔧 Running costs: about {money(now['costs'])} → {money(now['work'] - now['costs'])} before tax"]
+        if tax_percent > 0 and now["net_invoiced"] > 0:
+            lines.append(f"🏦 Put aside for tax: about {money(now['net_invoiced'] * tax_percent / 100)} "
+                         f"({tax_percent:g}% of the {money(now['net_invoiced'])} invoiced, before VAT)")
+        unbilled = await self.sb.select("visits", {
+            "select": "amount", "billed": "eq.false", "missed": "eq.false", "invoice_id": "is.null"})
+        owed = await self.sb.select("invoices", {"select": "total,received", "status": "eq.sent"})
+        lines.append("")
+        lines.append(f"Still to invoice: {money(sum(float(v['amount']) for v in unbilled))} · "
+                     f"Owed to you: {money(sum(float(i['total']) - float(i.get('received') or 0) for i in owed))}")
+        return "\n".join(lines)
+
     # -- checks, so mistakes are caught before a client sees them --
 
     async def same_day_visits(self, client_id, day, exclude=None):
@@ -1128,6 +1228,20 @@ def looks_multi(text):
     if NOTE_RE.match(t) or NOTE_ALT_RE.match(t) or re.match(r"^\s*(?:please\s+)?remind\b", t, re.IGNORECASE):
         return False
     return bool(MULTI_RE.search(t))
+
+
+# Commands that confirm themselves (an invoice preview, a payment check), only
+# read, or undo: these run straight away even when the interpreter guessed.
+# Anything else that would change the CRM waits for a Do it tap.
+_SAFE_RE = re.compile(
+    r"^\s*(?:what|who|when|where|which|how|am i|is|are|any|show|list|invoice|bill|chase|undo)\b"
+    r"|\bpaid\b|\?\s*$|\b(?:phone|number|address)\s*$",
+    re.IGNORECASE,
+)
+
+
+def needs_ok(command):
+    return not _SAFE_RE.search(command)
 
 
 def month_range(which, today):
@@ -1464,8 +1578,10 @@ HELP = (
     "• change Hazel's rate to £38 an hour\n"
     "• I'm off until 11 Jan\n"
     "• how much did I earn in November? · hours at Hazel's this month? · best clients this year?\n"
-    "• log 3 hours at Hazel's and invoice Sunny\n\n"
-    "Menu: /today  /tomorrow  /owed  /reminders  /done\n\n"
+    "• log 3 hours at Hazel's and invoice Sunny\n"
+    "• quote Hazel for 20m² turf and a day's labour\n"
+    "• a photo of a receipt, no caption: I'll read it\n\n"
+    "Menu: /today  /tomorrow  /owed  /reminders  /done  /month\n\n"
     "Anything else goes to the team. Start with a name (Ivy, Rowan, Fern, Basil, Sage) to ask one of them.\n"
     "Team updates arrive with the morning and evening messages; urgent ones, new enquiries and missed calls straight away.\n\n"
     "Also: /week  /unbilled  /memory  /goals  /disk  /update"
@@ -1838,6 +1954,12 @@ class Secretary:
         self.briefing = env("BRIEFING_TIME", "07:00")
         self.eod = env("END_OF_DAY_TIME", "18:00")
         self.weekly = env("WEEKLY_SUMMARY_TIME", "17:00")
+        self.monthly = env("MONTHLY_SUMMARY_TIME", "08:00")
+        # As the app's tax pot: 20% income tax + 6% Class 4, always enough.
+        try:
+            self.tax_percent = float(env("TAX_RESERVE_PERCENT", "26") or 0)
+        except ValueError:
+            self.tax_percent = 26.0
         self.chase_after = env("CHASE_AFTER_DAYS", "7")
         self.weather = Weather(self.sb.http, self.state, env("HOME_POSTCODE"))
         self.crm_failures = 0
@@ -2079,6 +2201,15 @@ class Secretary:
                 await self.ask_team(update, context, mate.group("rest").strip(), helper=mate.group("name").lower())
                 return
 
+            # After "Not that": what he says next, if it's a known wording, is what he meant.
+            correcting = self.state.kv("correcting")
+            if correcting:
+                self.state.kv("correcting", "")
+                if await self.try_known(update, context, msg, text):
+                    self.learn(correcting, [text])
+                    await msg.reply_text(f"🧠 Got it. Next time “{correcting}” means that.")
+                    return
+
             recent = self.recent_said(text)
             # Several jobs in one message: the interpreter splits them first, as the
             # parsers below would read "log 3h at Hazel and invoice Sunny" as one.
@@ -2103,21 +2234,48 @@ class Secretary:
         self.state.kv("recent_said", json.dumps((recent + [text[:300]])[-4:]))
         return recent
 
+    # -- learning his wordings --
+
+    def learned(self):
+        try:
+            return json.loads(self.state.kv("route_examples") or "[]")
+        except ValueError:
+            return []
+
+    def learn(self, text, commands):
+        """Remember that this wording meant these commands (he confirmed it)."""
+        key = norm(text)
+        if not key or not commands:
+            return
+        kept = [e for e in self.learned() if norm(e["text"]) != key]
+        kept.append({"text": text.strip()[:300], "commands": [c[:300] for c in commands][:6]})
+        self.state.kv("route_examples", json.dumps(kept[-60:]))
+
+    def learned_for(self, text):
+        key = norm(text)
+        return next((e["commands"] for e in reversed(self.learned()) if norm(e["text"]) == key), None)
+
     async def route_with_ai(self, update, context, msg, text, recent):
         """The interpreter (the bot-route function): any wording into this bot's own
         commands, run one by one through the same parsers, confirmations and Undo.
-        False when it has nothing for the bot, so the team gets the message."""
+        Anything that would change the CRM waits for a Do it tap, unless he's
+        confirmed that wording before. False when it has nothing for the bot, so
+        the team gets the message."""
         if len(text.strip()) < 4:
             return False
-        try:
-            names = [c["name"] for c in await self.crm.clients() if c.get("active", True)]
-            route = await asyncio.wait_for(self.sb.fn("bot-route", {
-                "text": text, "today": datetime.now(TZ).date().isoformat(),
-                "clients": names, "recent": recent,
-            }), timeout=25)
-        except Exception:
-            log.warning("Interpreter unavailable", exc_info=True)
-            return False
+        known = self.learned_for(text)
+        if known:
+            route = {"steps": [{"command": c} for c in known]}
+        else:
+            try:
+                names = [c["name"] for c in await self.crm.clients() if c.get("active", True)]
+                route = await asyncio.wait_for(self.sb.fn("bot-route", {
+                    "text": text, "today": datetime.now(TZ).date().isoformat(),
+                    "clients": names, "recent": recent, "examples": self.learned()[-25:],
+                }), timeout=25)
+            except Exception:
+                log.warning("Interpreter unavailable", exc_info=True)
+                return False
         question = (route.get("question") or "").strip()
         if question:
             await msg.reply_text(question)
@@ -2127,8 +2285,7 @@ class Secretary:
         # Rewording a message into itself would only fail the same way again.
         if not steps or (len(steps) == 1 and commands and norm(commands[0]) == norm(text)):
             return False
-        if commands:
-            await msg.reply_text("🧠 Reading that as:\n" + "\n".join(f"• {c}" for c in commands))
+
         done = 0
         for st in steps:
             if isinstance(st.get("stats"), dict):
@@ -2136,12 +2293,97 @@ class Secretary:
                 await msg.reply_text(await self.crm.stats_text(
                     q.get("metric"), q.get("from"), q.get("to"), q.get("client")))
                 done += 1
-            elif isinstance(st.get("command"), str) and st["command"].strip():
-                if await self.try_known(update, context, msg, st["command"].strip()):
+            elif isinstance(st.get("quote"), dict):
+                await self.start_quote(msg, st["quote"])
+                done += 1
+        if not commands:
+            return done > 0
+
+        listing = "\n".join(f"• {c}" for c in commands)
+        if known or not any(needs_ok(c) for c in commands):
+            await msg.reply_text(("🧠 Like last time:\n" if known else "🧠 Reading that as:\n") + listing)
+            for c in commands:
+                if await self.try_known(update, context, msg, c):
                     done += 1
                 else:
-                    await msg.reply_text(f"I couldn't do “{st['command'].strip()}”. Try it in other words?")
-        return done > 0
+                    await msg.reply_text(f"I couldn't do “{c}”. Try it in other words?")
+            return True
+        go = self.state.put({"t": "route_do", "text": text, "commands": commands})
+        nope = self.state.put({"t": "route_no", "text": text})
+        await msg.reply_text("🧠 Reading that as:\n" + listing, reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("✓ Do it", callback_data=go),
+            InlineKeyboardButton("✗ Not that", callback_data=nope)]]))
+        return True
+
+    async def cmd_month(self, update, context):
+        if not self.ok(update):
+            return
+        try:
+            await update.message.reply_text(await self.crm.month_text(datetime.now(TZ).date(), self.tax_percent))
+        except Exception as e:
+            await self.fail(update, e)
+
+    async def run_routed(self, update, context, msg, data):
+        """Do it: run what the interpreter read, and remember the wording."""
+        await msg.edit_text(f"{msg.text}\n✓ Doing it")
+        ran = []
+        for c in data["commands"]:
+            if await self.try_known(update, context, msg, c):
+                ran.append(c)
+            else:
+                await msg.reply_text(f"I couldn't do “{c}”. Try it in other words?")
+        if ran and len(ran) == len(data["commands"]):
+            self.learn(data["text"], ran)
+
+    # -- quotes --
+
+    async def start_quote(self, msg, q):
+        """A quote read from a message, priced from his rates, to save as a draft."""
+        found = await self.crm.find_clients(q.get("client") or "")
+        client = found[0] if found else None
+        name = client["name"] if client else (q.get("client") or "").strip().title()
+        rate = float(client.get("hourly_rate") or 0) if client else 0.0
+        items, missing = [], []
+        for it in q.get("items") or []:
+            price = it.get("unit_price")
+            how = ""
+            if price is None and it.get("unit") == "hour" and rate:
+                price = rate
+            elif price is None and it.get("unit") == "day" and rate:
+                price, how = round_js(rate * 8), f" (8 h at {money(rate)})"
+            desc = it["description"]
+            if it.get("unit") in ("hour", "day") and not re.search(r"\b(hour|day)s?\b", desc, re.IGNORECASE):
+                desc = f"{desc} ({it['unit']}s)"
+            items.append({"description": desc, "quantity": float(it["quantity"]),
+                          "unit_price": None if price is None else float(price), "how": how})
+            if price is None:
+                missing.append(desc)
+        if not items:
+            await msg.reply_text("What should the quote include?")
+            return
+        vat_rate = await self.crm.vat_rate()
+        subtotal = round_js(sum(i["quantity"] * (i["unit_price"] or 0) for i in items))
+        vat = round_js(subtotal * vat_rate / 100)
+        lines = [f"📝 Draft quote for {name}" + ("" if client else " (not a client yet)")]
+        for i in items:
+            qty = f"{i['quantity']:g}"
+            if i["unit_price"] is None:
+                lines.append(f"• {i['description']} × {qty}: price?")
+            else:
+                lines.append(f"• {i['description']} × {qty} at {money(i['unit_price'])}{i['how']} = "
+                             f"{money(i['quantity'] * i['unit_price'])}")
+        lines.append(f"Total {money(subtotal + vat)}" + (f" incl. VAT {money(vat)}" if vat else ""))
+        if missing:
+            lines.append("⚠️ No price yet for: " + ", ".join(missing) + ". Add it in the app before sending.")
+        if q.get("notes"):
+            lines.append(f"Notes: {q['notes']}")
+        key = self.state.put({"t": "quote_save", "client": client["id"] if client else None, "name": name,
+                              "items": [{k: v for k, v in i.items() if k != "how"} for i in items],
+                              "notes": q.get("notes"), "vat_rate": vat_rate})
+        cancel = self.state.put({"t": "inv_cancel"})
+        await msg.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("Save draft", callback_data=key),
+            InlineKeyboardButton("Cancel", callback_data=cancel)]]))
 
     async def try_known(self, update, context, msg, text):
         """The phrasings this bot knows, each with its own confirmations and Undo.
@@ -3078,24 +3320,60 @@ class Secretary:
                     pending["caption"] = who[1] if len(who) > 1 else ""
                     await self.file_photo(msg, pending, found[0])
                     return
-            today = datetime.now(TZ).date()
-            jobs = [j for j in await self.crm.jobs_on(today) if j["status"] != "cancelled"]
-            key = self.state.put(pending)
-            if len(jobs) == 1:
-                c = await self.crm.client(jobs[0]["client_id"])
-                await self.file_photo(msg, self.state.get(key, pop=True), c)
-                return
-            rows = []
-            for j in jobs:
-                c = await self.crm.client(j["client_id"])
-                if c:
-                    rows.append([InlineKeyboardButton(c["name"], callback_data=self.state.put(
-                        {"t": "photo_pick", "photo": key, "client": c["id"]}))])
-            self.state.kv("photo_waiting", key)
-            text = "Which client is this for? Tap one, or type their name." if rows else "Which client is this for? Type their name."
-            await msg.reply_text(text, reply_markup=InlineKeyboardMarkup(rows) if rows else None)
+            elif not caption:
+                # No caption: a receipt? Read its total, then ask who it's for.
+                read = await self.read_receipt(msg, file_id, mime)
+                if read:
+                    pending["receipt"] = {"amount": read["total"], "note": read["what"], "who": None}
+                    pending["caption"] = f"Receipt: £{read['total']:.2f} {read['what']}"
+                    pending["read"] = read
+            await self.ask_photo_client(msg, pending)
         except Exception as e:
             await self.fail(update, e)
+
+    async def read_receipt(self, msg, file_id, mime):
+        """The receipt's total and what it was for, read by the interpreter; None if
+        it isn't a receipt or can't be read."""
+        try:
+            f = await msg.get_bot().get_file(file_id)
+            content = bytes(await f.download_as_bytearray())
+            if len(content) > 6_000_000:
+                return None
+            r = await asyncio.wait_for(self.sb.fn("bot-route", {
+                "mode": "receipt", "image": base64.b64encode(content).decode(), "mime": mime}), timeout=30)
+        except Exception:
+            log.warning("Couldn't read the photo for a receipt", exc_info=True)
+            return None
+        return r if r.get("receipt") and r.get("total") else None
+
+    async def ask_photo_client(self, msg, pending):
+        """File the photo on the day's only job, or ask which client it's for. A
+        receipt read from the photo always asks, as it adds money to a visit."""
+        today = datetime.now(TZ).date()
+        jobs = [j for j in await self.crm.jobs_on(today) if j["status"] != "cancelled"]
+        read = pending.get("read")
+        key = self.state.put(pending)
+        if len(jobs) == 1 and not read:
+            c = await self.crm.client(jobs[0]["client_id"])
+            await self.file_photo(msg, self.state.get(key, pop=True), c)
+            return
+        rows, seen = [], set()
+        for j in jobs:
+            c = await self.crm.client(j["client_id"])
+            if c and c["id"] not in seen:
+                seen.add(c["id"])
+                rows.append([InlineKeyboardButton(c["name"], callback_data=self.state.put(
+                    {"t": "photo_pick", "photo": key, "client": c["id"]}))])
+        self.state.kv("photo_waiting", key)
+        if read:
+            where = f" ({read['supplier']})" if read.get("supplier") else ""
+            rows.append([InlineKeyboardButton("Not a receipt, just a photo",
+                                              callback_data=self.state.put({"t": "rcpt_no", "photo": key}))])
+            text = (f"🧾 Looks like a receipt: {money(read['total'])} for {read['what']}{where}.\n"
+                    "Which client is it for? Tap one or type their name, and it goes on their visit today as materials.")
+        else:
+            text = "Which client is this for? Tap one, or type their name." if rows else "Which client is this for? Type their name."
+        await msg.reply_text(text, reply_markup=InlineKeyboardMarkup(rows) if rows else None)
 
     async def photo_for_name(self, msg, key, text):
         pending = self.state.get(key)
@@ -3234,6 +3512,29 @@ class Secretary:
                 await self.crm.add_garden_note(c, data["note"])
                 self.did(f"Garden note for {c['name']}: {data['note'][:60]}")
                 await msg.edit_text(f"📝 Noted on {poss(c['name'])} garden.")
+            elif t == "route_do":
+                await self.run_routed(update, context, msg, data)
+            elif t == "route_no":
+                await msg.edit_text(f"{msg.text}\n✗ Not that")
+                self.state.kv("correcting", data["text"])
+                await msg.reply_text("What did you mean? Say it the usual way, e.g. “log 3 hours at Hazel”, "
+                                     "and I'll remember it for next time.")
+            elif t == "quote_save":
+                r = await self.crm.save_quote(data)
+                self.did(f"Draft quote {r['number']} for {data['name']} · {money(r['total'])}")
+                await msg.edit_text(f"{msg.text}\n✓ Saved as draft quote {r['number']}. "
+                                    "Check it and send it from Quotes in the app.")
+            elif t == "rcpt_no":
+                pending = self.state.get(data["photo"], pop=True)
+                self.state.kv("photo_waiting", "")
+                if not pending:
+                    await msg.edit_text("That photo has already been filed.")
+                    return
+                pending.pop("receipt", None)
+                pending.pop("read", None)
+                pending["caption"] = ""
+                await msg.edit_text("Just a photo, then.")
+                await self.ask_photo_client(msg, pending)
             elif t == "photo_pick":
                 pending = self.state.get(data["photo"], pop=True)
                 self.state.kv("photo_waiting", "")
@@ -3821,6 +4122,25 @@ async def _tick_weekly(self, context):
         log.exception("Weekly summary failed")
 
 
+async def _tick_monthly(self, context):
+    """The 1st of the month, after the briefing: last month's money, compared."""
+    if (self.monthly or "").lower() == "off":
+        return
+    now = datetime.now(TZ)
+    h, m = (int(x) for x in (self.monthly or "08:00").split(":"))
+    month = now.strftime("%Y-%m")
+    if now.day != 1 or (now.hour, now.minute) < (h, m) or self.state.kv("monthly") == month:
+        return
+    self.state.kv("monthly", month)
+    chat = self.owner_chat()
+    if not chat or now.hour > h + 6:
+        return
+    try:
+        await context.bot.send_message(chat, await self.crm.month_text(now.date(), self.tax_percent))
+    except Exception:
+        log.exception("Monthly check-in failed")
+
+
 async def _tick_chasers(self, context):
     """Once a day after the briefing: a polite reminder, ready to send, for invoices 7+ days overdue."""
     now = datetime.now(TZ)
@@ -3978,7 +4298,7 @@ async def _tick_backup(self, context):
 
 
 MENU = [("today", "Today's jobs"), ("tomorrow", "Tomorrow's jobs"), ("owed", "Who owes you"),
-        ("reminders", "Your reminders"), ("done", "What I changed today, with Undo"), ("help", "What I can do")]
+        ("reminders", "Your reminders"), ("done", "What I changed today, with Undo"), ("month", "Last month in money"), ("help", "What I can do")]
 
 
 async def _post_init(self, app):
@@ -4000,6 +4320,7 @@ async def _post_init(self, app):
 
 Secretary.tick_weekly = _tick_weekly
 Secretary.tick_chasers = _tick_chasers
+Secretary.tick_monthly = _tick_monthly
 Secretary.cmd_update = _cmd_update
 Secretary.tick_auto_update = _tick_auto_update
 Secretary.tick_backup = _tick_backup
@@ -4637,6 +4958,7 @@ def main():
     app.add_handler(CommandHandler("update", s.cmd_update))
     app.add_handler(CommandHandler("memory", s.cmd_memory))
     app.add_handler(CommandHandler("done", s.cmd_done))
+    app.add_handler(CommandHandler("month", s.cmd_month))
     app.add_handler(CommandHandler("goals", s.cmd_goals))
     app.add_handler(CommandHandler("disk", s.cmd_disk))
     app.add_handler(CallbackQueryHandler(s.on_button))
@@ -4654,6 +4976,7 @@ def main():
     app.job_queue.run_repeating(s.tick_disk, interval=3600, first=60)
     app.job_queue.run_repeating(lambda ctx: s.refresh_prefs(), interval=300, first=3)
     app.job_queue.run_repeating(s.tick_weekly, interval=60, first=25)
+    app.job_queue.run_repeating(s.tick_monthly, interval=60, first=35)
     app.job_queue.run_repeating(s.tick_chasers, interval=60, first=35)
     app.job_queue.run_repeating(s.tick_auto_update, interval=600, first=120)
     app.job_queue.run_repeating(s.tick_backup, interval=900, first=90)

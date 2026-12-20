@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { buildPrompt, cleanRoute } from "./bot-route.ts";
+import { buildPrompt, cleanReceipt, cleanRoute } from "./bot-route.ts";
 
 test("commands and figures questions come through; junk doesn't", () => {
   const route = cleanRoute({
@@ -43,4 +43,67 @@ test("the prompt carries today, the client list and recent messages", () => {
   expect(user).toContain("Clients: Sunny; Hazel Brooks");
   expect(user).toContain("- log 3 hours at Hazel");
   expect(user).toContain("Message: invoice all visits to sunny");
+});
+
+test("a quote keeps only what he said; no invented prices", () => {
+  const route = cleanRoute({
+    steps: [
+      {
+        quote: {
+          client: "Hazel Brooks",
+          items: [
+            { description: "Turf (m²)", quantity: 20, unit: "item", unit_price: null },
+            { description: "Labour", quantity: 2, unit: "day", unit_price: null, labour: true },
+            { description: "Skip", quantity: 1, unit: "weird", unit_price: "180" },
+            { description: "", quantity: 3 },
+            { description: "Bad", quantity: -1 },
+          ],
+          notes: "",
+        },
+      },
+      { quote: { client: "", items: [{ description: "x", quantity: 1 }] } },
+    ],
+  });
+  expect(route.steps).toEqual([
+    {
+      quote: {
+        client: "Hazel Brooks",
+        items: [
+          { description: "Turf (m²)", quantity: 20, unit: "item", unit_price: null, labour: false },
+          { description: "Labour", quantity: 2, unit: "day", unit_price: null, labour: true },
+          { description: "Skip", quantity: 1, unit: "item", unit_price: 180, labour: false },
+        ],
+        notes: null,
+      },
+    },
+  ]);
+});
+
+test("his confirmed wordings are taught to the model", () => {
+  const { user } = buildPrompt({
+    text: "sunny 8",
+    today: "2026-12-20",
+    clients: ["Sunny"],
+    recent: [],
+    examples: [{ text: "hazel 3", commands: ["log 3 hours at Hazel Brooks"] }],
+  });
+  expect(user).toContain('- "hazel 3" → "log 3 hours at Hazel Brooks"');
+});
+
+test("receipts: a readable total, or nothing", () => {
+  expect(
+    cleanReceipt({ receipt: true, total: "42.5", what: "bark mulch", supplier: "B&Q" }),
+  ).toEqual({
+    receipt: true,
+    total: 42.5,
+    what: "bark mulch",
+    supplier: "B&Q",
+  });
+  expect(cleanReceipt({ receipt: true, total: null })).toEqual({
+    receipt: false,
+    total: null,
+    what: null,
+    supplier: null,
+  });
+  expect(cleanReceipt("garden").receipt).toBe(false);
 });
