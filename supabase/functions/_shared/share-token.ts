@@ -13,6 +13,13 @@ export function cleanShareToken(value: string | null): string | null {
   return value && /^[A-Za-z0-9_-]{20,64}$/.test(value) ? value : null;
 }
 
-export function invoiceViewUrl(baseUrl: string, token: string): string {
+/**
+ * The link a client gets. With INVOICE_LINK_BASE set (the business's own
+ * address, e.g. https://invoice.jwgardenservices.co.uk, served by the owner's
+ * server) it's that address and the token; otherwise the Supabase address.
+ */
+export function invoiceViewUrl(baseUrl: string, token: string, brandedBase?: string): string {
+  const branded = (brandedBase ?? "").trim().replace(/\/+$/, "");
+  if (/^https:\/\/[a-z0-9.-]+$/i.test(branded)) return `${branded}/${token}`;
   return `${baseUrl.replace(/\/+$/, "")}/functions/v1/invoice-view?t=${token}`;
 }

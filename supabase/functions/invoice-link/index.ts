@@ -42,6 +42,8 @@ Deno.serve(
         .eq("id", invoice.id);
       if (saveError) throw new Error("Couldn't make the invoice link");
     }
-    return json({ url: invoiceViewUrl(Deno.env.get("SUPABASE_URL") ?? "", token) });
+    return json({
+      url: invoiceViewUrl(Deno.env.get("SUPABASE_URL") ?? "", token, Deno.env.get("INVOICE_LINK_BASE")),
+    });
   }),
 );
