@@ -58,8 +58,9 @@ export function escapeHtml(value: unknown): string {
 export function isPreviewBot(userAgent: string | null | undefined): boolean {
   const ua = (userAgent ?? "").trim();
   if (!ua) return true;
-  return /whatsapp|facebookexternalhit|facebot|meta-externalagent|telegrambot|twitterbot|slackbot|discordbot|linkedinbot|skypeuripreview|pinterest|embedly|googlebot|google-inspectiontool|bingbot|applebot|yandex|duckduckbot|baiduspider|\bbot\b|crawler|spider|preview|headless|curl\/|wget\/|python-|go-http|okhttp|java\//i
-    .test(ua);
+  return /whatsapp|facebookexternalhit|facebot|meta-externalagent|telegrambot|twitterbot|slackbot|discordbot|linkedinbot|skypeuripreview|pinterest|embedly|googlebot|google-inspectiontool|bingbot|applebot|yandex|duckduckbot|baiduspider|\bbot\b|crawler|spider|preview|headless|curl\/|wget\/|python-|go-http|okhttp|java\//i.test(
+    ua,
+  );
 }
 
 function num(value: number | string | null | undefined): number {
@@ -72,7 +73,20 @@ export function money(value: number | string | null | undefined): string {
   return "£" + n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 
 function parts(iso: string | null | undefined): [number, number, number] | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "");
@@ -88,7 +102,9 @@ export function ukDate(iso: string | null | undefined, long = false): string {
 }
 
 /** "Label: value" lines from Settings → bank details, as rows to copy. */
-export function parseBankDetails(text: string | null | undefined): { label: string; value: string }[] {
+export function parseBankDetails(
+  text: string | null | undefined,
+): { label: string; value: string }[] {
   return (text ?? "")
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -102,7 +118,10 @@ export function parseBankDetails(text: string | null | undefined): { label: stri
 }
 
 /** The title and line WhatsApp shows under the preview picture. */
-export function previewText(invoice: PageInvoice, clientName: string): { title: string; description: string } {
+export function previewText(
+  invoice: PageInvoice,
+  clientName: string,
+): { title: string; description: string } {
   const title = `Invoice ${invoice.number} · ${money(invoice.total)}`;
   const month = parts(invoice.period_start)?.[1];
   const what = month ? `${MONTHS[month - 1]} garden services` : "Garden services";
@@ -210,15 +229,21 @@ export function renderInvoicePage(d: PageData): string {
   const pills: string[] = [];
   if (paid) pills.push(`<span class="pill paid">Paid, thank you</span>`);
   else if (inv.due_date) {
-    pills.push(`<span class="pill ${late ? "late" : "due"}">${late ? "Was due" : "Due"} ${escapeHtml(ukDate(inv.due_date))}</span>`);
+    pills.push(
+      `<span class="pill ${late ? "late" : "due"}">${late ? "Was due" : "Due"} ${escapeHtml(ukDate(inv.due_date))}</span>`,
+    );
   }
-  if (inv.issue_date) pills.push(`<span class="pill">Issued ${escapeHtml(ukDate(inv.issue_date))}</span>`);
+  if (inv.issue_date)
+    pills.push(`<span class="pill">Issued ${escapeHtml(ukDate(inv.issue_date))}</span>`);
 
   const bank = parseBankDetails(d.business.bank);
   const copyRow = (label: string, value: string) =>
     `<div class="row"><div><div class="label">${escapeHtml(label)}</div><div class="value">${escapeHtml(value)}</div></div>` +
     `<button class="copy" type="button" data-copy="${escapeHtml(value)}" aria-label="Copy ${escapeHtml(label || value)}">Copy</button></div>`;
-  const payCard = paid || !bank.length ? "" : `<section class="card">
+  const payCard =
+    paid || !bank.length
+      ? ""
+      : `<section class="card">
 <h2>Pay by bank transfer${received > 0 ? ` · ${escapeHtml(money(left))} left to pay` : ""}</h2>
 ${bank.map((r) => copyRow(r.label, r.value)).join("\n")}
 ${copyRow("Reference", inv.number)}
@@ -227,15 +252,26 @@ ${received > 0 ? `<p class="note">${escapeHtml(money(received))} received so far
 
   const vat = num(inv.vat_amount);
   const lines = d.items.map((it) => {
-    const when = !it.grouped && it.item_date ? `<span class="sub">${escapeHtml(ukDate(it.item_date))}</span>` : "";
+    const when =
+      !it.grouped && it.item_date
+        ? `<span class="sub">${escapeHtml(ukDate(it.item_date))}</span>`
+        : "";
     return `<div class="line"><span>${escapeHtml(it.description)}${when}</span><span class="amt">${escapeHtml(money(it.amount))}</span></div>`;
   });
   if (vat > 0) {
-    lines.push(`<div class="line total"><span>Subtotal</span><span class="amt">${escapeHtml(money(inv.subtotal))}</span></div>`);
-    lines.push(`<div class="line"><span>VAT</span><span class="amt">${escapeHtml(money(vat))}</span></div>`);
-    lines.push(`<div class="line"><span><b>Total</b></span><span class="amt">${escapeHtml(money(total))}</span></div>`);
+    lines.push(
+      `<div class="line total"><span>Subtotal</span><span class="amt">${escapeHtml(money(inv.subtotal))}</span></div>`,
+    );
+    lines.push(
+      `<div class="line"><span>VAT</span><span class="amt">${escapeHtml(money(vat))}</span></div>`,
+    );
+    lines.push(
+      `<div class="line"><span><b>Total</b></span><span class="amt">${escapeHtml(money(total))}</span></div>`,
+    );
   } else {
-    lines.push(`<div class="line total"><span>Total</span><span class="amt">${escapeHtml(money(total))}</span></div>`);
+    lines.push(
+      `<div class="line total"><span>Total</span><span class="amt">${escapeHtml(money(total))}</span></div>`,
+    );
   }
 
   const wa = whatsAppNumber(d.business.phone);
@@ -243,8 +279,8 @@ ${received > 0 ? `<p class="note">${escapeHtml(money(received))} received so far
   const contact = wa
     ? `https://wa.me/${wa}?text=${encodeURIComponent(ask)}`
     : d.business.email
-    ? `mailto:${d.business.email}?subject=${encodeURIComponent(`Invoice ${inv.number}`)}`
-    : "";
+      ? `mailto:${d.business.email}?subject=${encodeURIComponent(`Invoice ${inv.number}`)}`
+      : "";
 
   return `${head(`${preview.title} · ${d.business.name}`, og)}
 <body>

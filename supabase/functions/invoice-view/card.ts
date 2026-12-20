@@ -218,6 +218,6 @@ const B64 =
   "QWABUIPAAqAGgQVADQILgBoEFgA1CCwAahBYANQgsACoQWABUIPAAqAGgQVADQILgBoEFgA1CCwAahBYANQgsACoQWABUIPAAqAG" +
   "gQVADQILgBoEFgA1CCwAahBYANQgsACoQWABUIPAAqAGgQVADQILgBoEFgA1CCwAahBYANT4fz0+QKMaAe7LAAAAAElFTkSuQmCC";
 
-export function invoiceCardPng(): Uint8Array {
+export function invoiceCardPng(): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(B64), (c) => c.charCodeAt(0));
 }

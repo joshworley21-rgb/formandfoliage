@@ -46,15 +46,24 @@ test("link previews by apps don't count as the client opening it", () => {
   expect(isPreviewBot("TelegramBot (like TwitterBot)")).toBe(true);
   expect(isPreviewBot("")).toBe(true);
   expect(isPreviewBot("curl/8.5.0")).toBe(true);
-  expect(isPreviewBot(
-    "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
-  )).toBe(false);
-  expect(isPreviewBot("Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"))
-    .toBe(false);
+  expect(
+    isPreviewBot(
+      "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+    ),
+  ).toBe(false);
+  expect(
+    isPreviewBot(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+    ),
+  ).toBe(false);
 });
 
 test("bank details as rows to copy", () => {
-  expect(parseBankDetails("Account name: Joshua Worley\nSort code: 04-00-03\n\nAccount number: 64775630")).toEqual([
+  expect(
+    parseBankDetails(
+      "Account name: Joshua Worley\nSort code: 04-00-03\n\nAccount number: 64775630",
+    ),
+  ).toEqual([
     { label: "Account name", value: "Joshua Worley" },
     { label: "Sort code", value: "04-00-03" },
     { label: "Account number", value: "64775630" },
@@ -89,7 +98,9 @@ test("the page has the preview tags, bank details and PDF button", () => {
   expect(html).toContain('content="https://invoice.jw-gardenservices.co.uk/card.png"');
   expect(html).toContain('data-copy="01-02-03"');
   expect(html).toContain('data-copy="JW-0142"');
-  expect(html).toContain('href="https://invoice.jw-gardenservices.co.uk/j0eYsfy7QqojfH2x44zkZ3ZG/pdf"');
+  expect(html).toContain(
+    'href="https://invoice.jw-gardenservices.co.uk/j0eYsfy7QqojfH2x44zkZ3ZG/pdf"',
+  );
   expect(html).toContain("https://wa.me/447700900123?text=");
   expect(html).toContain('href="https://jw-gardenservices.co.uk"');
   expect(html).toContain("Due 3 Jan 2027");

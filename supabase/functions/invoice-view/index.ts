@@ -21,13 +21,13 @@ import { invoiceCardPng } from "./card.ts";
 function notFound(page: boolean): Response {
   return page
     ? new Response(notFoundPage(), {
-      status: 404,
-      headers: { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex" },
-    })
+        status: 404,
+        headers: { "Content-Type": "text/html; charset=utf-8", "X-Robots-Tag": "noindex" },
+      })
     : new Response("This invoice link isn't working. Please ask for a new one.", {
-      status: 404,
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
-    });
+        status: 404,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
 }
 
 function ukToday(): string {
@@ -36,7 +36,8 @@ function ukToday(): string {
 
 Deno.serve(async (request) => {
   const url = new URL(request.url);
-  const wantsPage = request.headers.get("x-invoice-page") === "1" && url.searchParams.get("pdf") !== "1";
+  const wantsPage =
+    request.headers.get("x-invoice-page") === "1" && url.searchParams.get("pdf") !== "1";
   if (request.method !== "GET" && request.method !== "HEAD") return notFound(wantsPage);
 
   if (url.searchParams.get("og") === "1") {
@@ -51,7 +52,9 @@ Deno.serve(async (request) => {
   const admin = adminClient();
   const { data: invoice } = await admin
     .from("invoices")
-    .select("id, user_id, client_id, number, total, received, subtotal, vat_amount, status, issue_date, due_date, period_start")
+    .select(
+      "id, user_id, client_id, number, total, received, subtotal, vat_amount, status, issue_date, due_date, period_start",
+    )
     .eq("share_token", token)
     .maybeSingle();
   if (!invoice) return notFound(wantsPage);
@@ -59,20 +62,27 @@ Deno.serve(async (request) => {
   const counts = request.method === "GET" && !isPreviewBot(request.headers.get("user-agent"));
   const record = (view: boolean, pdf: boolean) =>
     counts
-      ? admin.rpc("invoice_link_opened", { _id: invoice.id, _view: view, _pdf: pdf }).then(
-        ({ error }) => error && console.error("invoice_link_opened", error.message),
-      )
+      ? admin
+          .rpc("invoice_link_opened", { _id: invoice.id, _view: view, _pdf: pdf })
+          .then(({ error }) => error && console.error("invoice_link_opened", error.message))
       : Promise.resolve();
 
   if (wantsPage) {
     const [{ data: items }, { data: client }, { data: settings }] = await Promise.all([
-      admin.from("invoice_items").select("description, item_date, amount, grouped").eq("invoice_id", invoice.id)
+      admin
+        .from("invoice_items")
+        .select("description, item_date, amount, grouped")
+        .eq("invoice_id", invoice.id)
         .order("item_date", { ascending: true, nullsFirst: false }),
       admin.from("clients").select("name").eq("id", invoice.client_id).maybeSingle(),
-      admin.from("settings").select("business_name, phone, email, bank_details").eq("user_id", invoice.user_id)
+      admin
+        .from("settings")
+        .select("business_name, phone, email, bank_details")
+        .eq("user_id", invoice.user_id)
         .maybeSingle(),
     ]);
-    const base = (Deno.env.get("INVOICE_LINK_BASE") ?? "").trim().replace(/\/+$/, "") ||
+    const base =
+      (Deno.env.get("INVOICE_LINK_BASE") ?? "").trim().replace(/\/+$/, "") ||
       `https://${request.headers.get("x-forwarded-host") ?? url.host}`;
     const html = renderInvoicePage({
       base,
