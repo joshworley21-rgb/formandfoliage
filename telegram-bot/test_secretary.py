@@ -528,6 +528,22 @@ async def main():
     assert wa and wa[0].startswith("https://wa.me/447700900123?text=Hi%20Tommy")
     s.state.kv("chased", ""); await s.tick_chasers(ctx); assert not out  # not again within a week
 
+    # ---- sent as a link days ago and never opened: one nudge ----
+    utc = J.timezone.utc
+    DB["invoices"].append({"id": "i10", "client_id": "c3", "number": "INV-10", "total": 60, "received": 0,
+                           "due_date": str(today + timedelta(days=9)), "issue_date": str(today - timedelta(days=5)),
+                           "status": "sent", "sent_at": (datetime.now(utc) - timedelta(days=5)).isoformat(),
+                           "link_created": True, "link_opened_at": None})
+    s.state.kv("chased", ""); await s.tick_chasers(ctx)
+    assert any("haven't opened the link" in t for t, _ in out), out
+    show("unopened nudge")
+    s.state.kv("chased", ""); await s.tick_chasers(ctx); assert not out  # only once
+    seen_at = (datetime.now(utc) - timedelta(hours=2, minutes=5)).isoformat()
+    assert J.seen_label({"link_created": True, "link_last_opened_at": seen_at, "link_open_count": 2}) == \
+        "👀 seen 2h ago, opened 2 times"
+    assert J.seen_label({"link_created": True}) == "📭 not opened yet"
+    assert J.seen_label({"link_created": False}) == ""
+
     # ---- tidy post ideas ----
     post = J.social_post_html("Instagram", {"title": "Garden tidy up", "caption": "Cleared a garden in Bierton.\n\nThanks Josh",
                                             "hashtags": ["#bierton", "gardener"], "photoIdea": "Bags of leaves <ready>"}, 2, 3)

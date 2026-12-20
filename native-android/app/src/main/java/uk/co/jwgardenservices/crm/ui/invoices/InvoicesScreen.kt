@@ -1032,6 +1032,14 @@ internal fun InvoiceCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
             )
+            uk.co.jwgardenservices.crm.domain.linkSeen(invoice)?.let { seen ->
+                Text(
+                    text = if (seen.seen) "👀 ${seen.label}" else "📭 ${seen.label}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (seen.seen) MaterialTheme.colorScheme.primary else warning,
+                )
+            }
             taxLine?.let {
                 Text(
                     text = it,

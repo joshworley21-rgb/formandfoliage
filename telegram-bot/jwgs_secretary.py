@@ -339,6 +339,36 @@ def job_start(job):
     return datetime.fromisoformat(job["starts_at"].replace("Z", "+00:00")).astimezone(TZ)
 
 
+def ago(delta):
+    """'just now', '20 min ago', '3h ago', 'yesterday', '4 days ago'."""
+    mins = max(0, int(delta.total_seconds() // 60))
+    if mins < 5:
+        return "just now"
+    if mins < 60:
+        return f"{mins} min ago"
+    if mins < 24 * 60:
+        return f"{mins // 60}h ago"
+    days = mins // (24 * 60)
+    return "yesterday" if days == 1 else f"{days} days ago"
+
+
+SEEN_FIELDS = "link_created,link_opened_at,link_last_opened_at,link_open_count,link_pdf_at"
+
+
+def seen_label(inv, now=None):
+    """How far the client got with the invoice link: '👀 seen 2h ago', '📭 not opened yet', or ''."""
+    if not inv.get("link_created"):
+        return ""
+    last = inv.get("link_last_opened_at")
+    if not last:
+        return "📭 not opened yet"
+    when = datetime.fromisoformat(str(last).replace("Z", "+00:00"))
+    label = "👀 seen " + ago((now or datetime.now(timezone.utc)) - when)
+    if int(inv.get("link_open_count") or 0) > 1:
+        label += f", opened {inv['link_open_count']} times"
+    return label
+
+
 def first_name(client):
     return (client.get("greeting_name") or client["name"]).split()[0]
 
@@ -604,8 +634,18 @@ class Crm:
     async def overdue_invoices(self, days_late=7):
         cutoff = (datetime.now(TZ).date() - timedelta(days=days_late)).isoformat()
         rows = await self.sb.select("invoices", {
-            "select": "id,client_id,number,total,received,due_date",
+            "select": f"id,client_id,number,total,received,due_date,{SEEN_FIELDS}",
             "status": "eq.sent", "due_date": f"lte.{cutoff}", "order": "due_date",
+        })
+        return [r for r in rows if round_js(float(r["total"]) - float(r.get("received") or 0)) > 0]
+
+    async def unopened_invoices(self, days=3):
+        """Unpaid invoices sent as a link at least `days` ago that the client hasn't opened."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        rows = await self.sb.select("invoices", {
+            "select": f"id,client_id,number,total,received,due_date,sent_at,{SEEN_FIELDS}",
+            "status": "eq.sent", "link_created": "eq.true", "link_opened_at": "is.null",
+            "sent_at": f"lte.{cutoff}", "order": "sent_at",
         })
         return [r for r in rows if round_js(float(r["total"]) - float(r.get("received") or 0)) > 0]
 
@@ -723,7 +763,8 @@ class Crm:
 
     async def owed_text(self):
         rows = await self.sb.select("invoices", {
-            "select": "client_id,number,total,due_date,issue_date", "status": "eq.sent", "order": "issue_date",
+            "select": f"client_id,number,total,due_date,issue_date,{SEEN_FIELDS}", "status": "eq.sent",
+            "order": "issue_date",
         })
         if not rows:
             return "Nobody owes you anything. 🎉"
@@ -736,7 +777,9 @@ class Crm:
         for r in rows:
             c = await self.client(r["client_id"])
             late = " ⚠️ overdue" if r in overdue else ""
-            lines.append(f"• {c['name'] if c else '?'} · {r['number']}: {money(r['total'])}{late}")
+            seen = seen_label(r)
+            lines.append(f"• {c['name'] if c else '?'} · {r['number']}: {money(r['total'])}{late}"
+                         + (f"\n   {seen}" if seen else ""))
         return "\n".join(lines)
 
 
@@ -3409,6 +3452,9 @@ async def _tick_chasers(self, context):
             draft = self.crm.chase_text(c, inv, business, await self.crm.invoice_url(inv["id"]))
             days = (now.date() - due).days
             head = f"⏳ {c['name']} · {inv['number']}\n{money(balance)}, {days} days overdue."
+            seen = seen_label(inv)
+            if seen:
+                head += f"\n{seen}"
             wa = whatsapp_button(c.get("phone"), draft, "💬 Chase on WhatsApp")
             if wa:
                 await context.bot.send_message(chat, head + "\n\nTap to open their chat with a polite reminder ready to send:",
@@ -3418,6 +3464,30 @@ async def _tick_chasers(self, context):
                 await context.bot.send_message(chat, f"{head}\n{extra}\n\nA reminder to send:")
                 await context.bot.send_message(chat, draft)
             self.state.kv(f"chase:{inv['id']}", now.date().isoformat())
+        # Sent a few days ago and never opened: maybe it didn't reach them.
+        for inv in await self.crm.unopened_invoices(3):
+            if self.state.kv(f"unseen:{inv['id']}") or self.state.kv(f"chase:{inv['id']}") == now.date().isoformat():
+                continue
+            c = await self.crm.client(inv["client_id"])
+            if not c:
+                continue
+            self.state.kv(f"unseen:{inv['id']}", now.date().isoformat())
+            balance = round_js(float(inv["total"]) - float(inv.get("received") or 0))
+            sent = datetime.fromisoformat(str(inv["sent_at"]).replace("Z", "+00:00"))
+            days = max(1, (now - sent).days)
+            business = business or await self.crm.business_name()
+            url = await self.crm.invoice_url(inv["id"])
+            draft = (f"Hi {first_name(c)}, just checking my invoice for {money(balance)} reached you OK"
+                     + (f": {url}" if url else ".") + f" Thanks, {business}")
+            head = (f"📭 {c['name']} · {inv['number']}\n{money(balance)}, sent {days} days ago, "
+                    "and they haven't opened the link yet.")
+            wa = whatsapp_button(c.get("phone"), draft, "💬 Send a quick nudge")
+            if wa:
+                await context.bot.send_message(chat, head + "\n\nIt may not have reached them. Tap to check:",
+                                               reply_markup=InlineKeyboardMarkup([[wa]]))
+            else:
+                await context.bot.send_message(chat, f"{head}\n\nNo mobile on file. A nudge to send another way:")
+                await context.bot.send_message(chat, draft)
     except Exception:
         log.exception("Chasers failed")
 

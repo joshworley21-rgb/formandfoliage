@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Invoice links on your own web address, e.g.
 #   https://invoice.jw-gardenservices.co.uk/j0eYsfy7QqojfH2x44zkZ3ZG
-# This server answers on that address (Caddy, free HTTPS) and fetches the PDF
-# from Supabase. Only well-formed invoice links are passed on; anything else on
-# that address goes to your website.
+# This server answers on that address (Caddy, free HTTPS) and fetches the
+# invoice page, its PDF and its preview picture from Supabase. Only
+# well-formed invoice links are passed on; anything else on that address goes
+# to your website.
 #
 # First add a DNS record where your domain is managed:
 #   type A,  name: invoice,  value: this server's IP address
@@ -39,14 +40,36 @@ say "Setting up https://$HOST"
 CADDYFILE=/etc/caddy/Caddyfile
 SITE=/etc/caddy/formandfoliage-invoices.caddy
 MARK="# formandfoliage-invoices"
+CSP="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 cat > "$SITE" <<EOF
 $MARK
 $HOST {
+	# The picture shown above the link in WhatsApp.
+	@card path /card.png
+	handle @card {
+		rewrite * /functions/v1/invoice-view?og=1
+		reverse_proxy $SUPA {
+			header_up Host $SUPA_HOST
+		}
+	}
+	# The PDF.
+	@pdf path_regexp pdf ^/([A-Za-z0-9_-]{20,64})/pdf/?$
+	handle @pdf {
+		rewrite * /functions/v1/invoice-view?t={re.pdf.1}&pdf=1
+		reverse_proxy $SUPA {
+			header_up Host $SUPA_HOST
+		}
+	}
+	# The invoice page. Supabase serves pages as plain text, so the type is set here.
 	@invoice path_regexp token ^/([A-Za-z0-9_-]{20,64})/?$
 	handle @invoice {
 		rewrite * /functions/v1/invoice-view?t={re.token.1}
 		reverse_proxy $SUPA {
 			header_up Host $SUPA_HOST
+			header_up X-Invoice-Page 1
+			header_down Content-Type "text/html; charset=utf-8"
+			header_down Content-Security-Policy "$CSP"
+			header_down X-Content-Type-Options nosniff
 		}
 	}
 	handle {
@@ -78,6 +101,8 @@ for _ in $(seq 1 30); do
   sleep 5
 done
 [ -n "$ok" ] || die "https://$HOST isn't answering yet. Check with: journalctl -u caddy -n 30"
+curl -fsS --max-time 20 -o /dev/null -w '%{content_type}' "https://$HOST/card.png" 2>/dev/null | grep -q image/png \
+  || echo "(The link preview picture isn't showing yet. It appears once the latest version is released.)"
 
 cat <<EOF
 
@@ -88,5 +113,6 @@ Last step, in Supabase: Project → Edge Functions → Secrets → Add new secre
   INVOICE_LINK_BASE   https://$HOST
 
 From then on, invoices you send by WhatsApp (and the chase buttons) use the new
-address. Links you've already sent keep working.
+address and open a page with the amount, bank details and the PDF. Links
+you've already sent keep working. It's safe to run this again any time.
 EOF
