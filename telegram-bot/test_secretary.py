@@ -1,5 +1,5 @@
 """Drives the bot against a pretend Supabase and Telegram to check each path."""
-import asyncio, json, os, re, sys, tempfile, uuid
+import asyncio, base64, json, os, re, sys, tempfile, uuid
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace as NS
 from urllib.parse import parse_qsl, urlparse
@@ -62,6 +62,8 @@ def match(row, k, v):
         return str(cell) <= val
     if op == "neq":
         return str(cell) != val
+    if op == "in":
+        return str(cell) in val.strip("()").split(",")
     raise ValueError(op)
 
 
@@ -149,12 +151,26 @@ def handler(req: httpx.Request):
         return httpx.Response(200, json={"remaining": inv["total"] - inv["received"]})
     if u.path == "/functions/v1/create-invoice":
         vs = [v for v in DB["visits"] if v["id"] in body["visitIds"] and not v["billed"]]
-        sub = round(sum(v["amount"] for v in vs), 2); tot = round(sub * 1.2, 2)
+        sub = round(sum(v["amount"] for v in vs) + sum(round(ln["quantity"] * ln["unitPrice"], 2) for ln in body.get("lines") or []), 2)
+        tot = round(sub * 1.2, 2)
         if tot != body["expectedTotal"]:
             return httpx.Response(500, json={"error": "Invoice total changed. Check the draft before billing."})
         for v in vs: v["billed"] = True; v["invoice_id"] = body["requestId"]
         INVOICES.append(body)
+        DB["invoices"].append({"id": body["requestId"], "client_id": body["clientId"], "number": "INV-8", "total": tot,
+                               "received": 0, "status": "draft", "due_date": None, "issue_date": str(today),
+                               "created_at": f"{today}T23:59:{len(INVOICES):02d}"})
         return httpx.Response(200, json={"invoiceId": body["requestId"], "number": "INV-8", "total": tot})
+    if u.path == "/functions/v1/invoice-link":
+        assert body.get("render") is True, body
+        return httpx.Response(200, json={"url": f"https://invoice.example.co.uk/tok{body['invoiceId'][:4]}",
+                                         "pdf": base64.b64encode(b"%PDF-1.7 drawn").decode()})
+    if u.path == "/functions/v1/send-invoice-email":
+        assert body.get("render") is True and body.get("requestId"), body
+        inv = next(i for i in DB["invoices"] if i["id"] == body["invoiceId"])
+        inv["status"] = "sent"
+        to = next(c for c in DB["clients"] if c["id"] == inv["client_id"]).get("email")
+        return httpx.Response(200, json={"sent": True, "to": to})
     if u.path.startswith("/storage/v1/object/job-photos/"):
         UPLOADS.append((u.path, req.headers["content-type"], len(req.content)))
         return httpx.Response(200, json={})
@@ -167,6 +183,7 @@ out = []
 class Msg:
     def __init__(self, text=None, photo=None, caption=None):
         self.text, self.photo, self.caption, self.document, self.voice, self.audio = text, photo, caption, None, None, None
+        self.chat_id = 42
     async def reply_text(self, t, reply_markup=None, parse_mode=None):
         out.append((t, reply_markup))
         m = Msg(t); return m
@@ -179,6 +196,8 @@ class Msg:
 class Bot:
     async def send_chat_action(self, *a): pass
     async def send_message(self, chat, t, reply_markup=None, parse_mode=None): out.append((f"PUSH {chat}: {t}", reply_markup))
+    async def send_document(self, chat, document=None, filename=None, caption=None):
+        out.append((f"DOC {filename} {len(document)}b: {caption}", None))
     async def get_file(self, fid):
         async def dl(): return bytearray(b"jpegdata")
         return NS(download_as_bytearray=dl)
@@ -818,6 +837,85 @@ async def main():
     assert qt["number"] == "Q-0007" and qt["client_id"] == "c1" and qt["status"] == "draft" and qt["subtotal"] == 226, qt
     assert [i["unit_price"] for i in DB["quote_items"]] == [0, 6.5, 200.0] and "Saved as draft quote Q-0007" in out[-1][0]
     show("quote drafted and saved")
+
+    # ---- a one-off invoice for someone new, from the message itself ----
+    text = "Can you add a invoice for Jo Euston Moore, Bunstrux, Tring.\n4 hours at £30 per hour over 2 visits General maintenance"
+    ROUTE.append({"steps": [{"one_off": {"client": "Jo Euston Moore", "address": "Bunstrux, Tring", "lines": [
+        {"description": "General maintenance (2 visits)", "quantity": 4, "unit_price": 30, "date": None}]}}],
+        "question": None, "team": False})
+    n_clients = len(DB["clients"])
+    await s.on_text(upd(Msg(text)), ctx)
+    pv = out[-1][0]
+    assert "One-off invoice for Jo Euston Moore" in pv and "Not a client yet" in pv and "Bunstrux, Tring" in pv, pv
+    assert "General maintenance (2 visits): 4 × £30.00 = £120.00" in pv and "Total £144.00 incl. VAT £24.00" in pv, pv
+    await press(dict(buttons())["Create draft"], Msg(pv))
+    jo = DB["clients"][-1]
+    assert len(DB["clients"]) == n_clients + 1 and jo["name"] == "Jo Euston Moore" and jo["hourly_rate"] == 30, jo
+    made = INVOICES[-1]
+    assert made["clientId"] == jo["id"] and made["visitIds"] == [] and made["expectedTotal"] == 144, made
+    assert made["lines"] == [{"description": "General maintenance (2 visits)", "quantity": 4.0, "unitPrice": 30.0, "date": None}]
+    assert "Draft invoice INV-8 made. Jo Euston Moore is in Clients now." in out[-2][0], out[-2]
+    assert "📄 Check the PDF" in dict(buttons()), out[-1]  # and it can go straight out
+    show("one-off invoice for someone new")
+    # "invoice Tom Hale, £250 for the fence": an existing client, but not his logged visits.
+    assert J.INVOICE_RE.match("invoice Tom Hale £250 for the fence")
+    ROUTE.append({"steps": [{"one_off": {"client": "Tom Hale", "address": None, "lines": [
+        {"description": "Fence", "quantity": 1, "unit_price": 250, "date": None}]}}]})
+    await s.on_text(upd(Msg("invoice Tom Hale £250 for the fence")), ctx)
+    assert "One-off invoice for Tom Hale" in out[-1][0] and "Not a client yet" not in out[-1][0], out[-1]
+    out.clear()
+
+    # ---- sending an invoice from here: check the PDF, email, WhatsApp ----
+    th = next(c for c in DB["clients"] if c["id"] == "c3"); th["email"] = "tom@example.com"; s.crm._clients_at = 0
+    jo_inv = DB["invoices"][-1]
+    assert jo_inv["status"] == "draft"
+    await s.on_text(upd(Msg("send Tom Hale's invoice")), ctx)
+    tom_inv = next(i for i in reversed(DB["invoices"]) if i["client_id"] == "c3" and i["status"] in ("draft", "sent"))
+    panel = dict(buttons())
+    assert {"📄 Check the PDF", "📧 Email it to tom@example.com", "💬 Send on WhatsApp"} <= set(panel), panel
+    await press(panel["📄 Check the PDF"], Msg("Send it now"))
+    assert any(o[0].startswith("DOC ") and o[0].endswith("Happy with it?") for o in out), out
+    await press(dict(buttons())["💬 Send on WhatsApp"], Msg("Send it now"))
+    wa = [b for row in out[-1][1].inline_keyboard for b in row if b.text == "💬 Open WhatsApp"][0]
+    assert wa.url.startswith("https://wa.me/447700900123?text=") and "invoice.example.co.uk" in out[-1][0], out[-1]
+    await press(dict(buttons())["✓ I've sent it"], Msg(out[-1][0]))
+    assert tom_inv["status"] == "sent" and "Marked as sent" in out[-1][0], (tom_inv, out[-1])
+    show("send on WhatsApp")
+    # The draft made for Jo earlier: email straight from here.
+    jo = next(c for c in DB["clients"] if c["id"] == jo_inv["client_id"]); jo["email"] = "jo@example.com"; s.crm._clients_at = 0
+    await s.send_panel(Msg("x"), jo_inv["id"], jo["id"])
+    await press(dict(buttons())["📧 Email it to jo@example.com"], Msg("Send it now"))
+    assert jo_inv["status"] == "sent" and "emailed to jo@example.com and marked as sent" in out[-1][0], out[-1]
+    show("email from here")
+    assert not J.needs_ok("send Hazel's invoice")
+
+    # ---- quotes waiting a week: nudge, then yes → find a day ----
+    DB["quotes"].append({"id": "qw1", "client_id": "c1", "number": "Q-0003", "contact_name": "Hazel Brooks",
+                         "contact_phone": "07700 900456", "total": 480, "status": "sent", "issue_date": str(today - timedelta(days=9)),
+                         "sent_at": f"{today - timedelta(days=9)}T10:00:00+00:00", "valid_until": str(today + timedelta(days=20)),
+                         "decided_at": None})
+    await s.quote_followups(BOT, 42)
+    card = next(o for o in out if "Quote Q-0003 for Hazel Brooks" in o[0])
+    names = {b.text: b for row in card[1].inline_keyboard for b in row}
+    assert names["💬 Nudge on WhatsApp"].url.startswith("https://wa.me/447700900456") and "Sent 9 days ago" in card[0]
+    out.clear(); await s.quote_followups(BOT, 42); assert not [o for o in out if "Q-0003" in o[0]]  # once a week
+    await press(names["✓ They said yes"].callback_data, Msg(card[0]))
+    assert DB["quotes"][-1]["status"] == "accepted" and any("Free days for Hazel Brooks" in o[0] for o in out), out
+    show("quote nudged, accepted, booking offered")
+
+    # ---- rates check ----
+    going, low = await s.crm.rates_check()
+    print("    going:", going, [(r["client"]["name"], r["rate"], r["new"]) for r in low])
+    assert going == 30 and any(r["client"]["name"] == "Hazel Brooks" and r["new"] == 27 for r in low), low
+    await s.on_text(upd(Msg("rates check")), ctx)
+    row = next(o for o in out if o[0].startswith("• Hazel Brooks: £25.00/h → £27.00/h"))
+    btn = {b.text: b.callback_data for r in row[1].inline_keyboard for b in r}
+    await press(btn["Message them"], Msg(row[0]))
+    assert "my hourly rate will be £27.00" in out[-1][0], out[-1]
+    await press(btn["Set £27.00"], Msg(row[0]))
+    assert "Change Hazel Brooks from £25.00/h to £27.00/h?" in out[-1][0], out[-1]
+    show("rates check")
+    assert J.gap_words(14) == "every 2 weeks" and J.gap_words(30) == "every month" and J.gap_words(10) == "every 10 days"
 
     # ---- receipts: a photo with no caption is read, then he picks the client ----
     ROUTE.append({"receipt": True, "total": 42.5, "what": "bark mulch", "supplier": "B&Q"})

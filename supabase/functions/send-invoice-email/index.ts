@@ -6,6 +6,7 @@
 import { requireUser } from "../_shared/supabase.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { isEmailConfigured, sendEmail } from "../_shared/email.ts";
+import { renderStoredInvoice, toBase64 } from "../_shared/invoice-pdf.ts";
 import {
   DEFAULT_BODY_TEMPLATE,
   DEFAULT_BUSINESS_NAME,
@@ -21,6 +22,8 @@ type SendInvoiceInput = {
   reminder?: boolean;
   invoiceId?: string;
   pdfBase64?: string;
+  /** No PDF from a phone (the Telegram assistant): draw it here. */
+  render?: boolean;
   // Both are finished text when the app has let them be edited on the way out,
   // not templates. They still go through fillTemplate below, so a {{token}}
   // typed by hand resolves rather than being posted to a customer verbatim.
@@ -33,10 +36,14 @@ Deno.serve(
     const { userId, supabase } = await requireUser(request);
     const input = (await request.json()) as SendInvoiceInput;
     if (!input?.invoiceId) throw new Error("invoiceId is required");
-    if (!input?.pdfBase64) throw new Error("Invoice PDF is missing");
+    let pdfBase64 = input.pdfBase64;
+    if (!pdfBase64 && input.render) {
+      pdfBase64 = toBase64((await renderStoredInvoice(supabase, input.invoiceId)).bytes);
+    }
+    if (!pdfBase64) throw new Error("Invoice PDF is missing");
     const data = {
       invoiceId: input.invoiceId,
-      pdfBase64: input.pdfBase64,
+      pdfBase64,
       subject: input.subject?.trim() || null,
       message: input.message ?? null,
     };
