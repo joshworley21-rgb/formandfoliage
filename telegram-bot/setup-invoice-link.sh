@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Invoice links on your own web address, e.g.
-#   https://invoice.jwgardenservices.co.uk/j0eYsfy7QqojfH2x44zkZ3ZG
+#   https://invoice.jw-gardenservices.co.uk/j0eYsfy7QqojfH2x44zkZ3ZG
 # This server answers on that address (Caddy, free HTTPS) and fetches the PDF
 # from Supabase. Only well-formed invoice links are passed on; anything else on
 # that address goes to your website.
@@ -15,7 +15,7 @@ say() { printf '\n== %s\n' "$*"; }
 die() { printf '\nStopped: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "run it with sudo."
-HOST="${1:-invoice.jwgardenservices.co.uk}"
+HOST="${1:-invoice.jw-gardenservices.co.uk}"
 [[ "$HOST" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ ]] || die "that doesn't look like a web address: $HOST"
 SITE_HOME="https://${HOST#*.}"
 

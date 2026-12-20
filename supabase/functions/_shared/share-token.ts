@@ -15,7 +15,7 @@ export function cleanShareToken(value: string | null): string | null {
 
 /**
  * The link a client gets. With INVOICE_LINK_BASE set (the business's own
- * address, e.g. https://invoice.jwgardenservices.co.uk, served by the owner's
+ * address, e.g. https://invoice.jw-gardenservices.co.uk, served by the owner's
  * server) it's that address and the token; otherwise the Supabase address.
  */
 export function invoiceViewUrl(baseUrl: string, token: string, brandedBase?: string): string {
