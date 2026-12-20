@@ -455,9 +455,9 @@ class Crm:
             return fixed
         return round(rate * hours, 2)
 
-    async def log_visit(self, client, hours, d: date, description=None):
-        """Same as the app's Log it card: a visit priced from the client, closing that day's job."""
-        amount = self.amount_for(client, hours)
+    async def log_visit(self, client, hours, d: date, description=None, amount=None, materials=0.0, materials_note=None):
+        """Same as the app's Log it card: a visit priced from the client (or at the price given), closing that day's job."""
+        amount = self.amount_for(client, hours) if amount is None else round_js(amount)
         visit_id = str(uuid.uuid4())
         await self.sb.rest("POST", "visits", body={
             "id": visit_id,
@@ -466,7 +466,8 @@ class Crm:
             "visit_date": d.isoformat(),
             "hours": hours,
             "description": (description or "").strip() or None,
-            "materials_cost": 0,
+            "materials_cost": round_js(materials or 0),
+            "materials_note": (materials_note or "").strip() or None,
             "amount": amount,
             "billed": False,
             "missed": False,
@@ -1414,6 +1415,87 @@ def _rate_of(m):
     return {"mode": "fixed" if visit else "hourly", "amount": float(m.group("amt"))}
 
 
+def past_day(words, today):
+    """'4th December', 'Dec 4', 'yesterday', 'Monday', 'the 4th' -> that day, the latest one not after today."""
+    t = (words or "").lower().replace(",", " ")
+    if re.search(r"\byesterday\b", t):
+        return today - timedelta(days=1)
+    m = re.search(r"(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3})[a-z]*(?:\s+(\d{4}))?", t) or \
+        re.search(r"\b([a-z]{3})[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:\s+(\d{4}))?", t)
+    if m:
+        a, b, year = m.groups()
+        day, mon = (a, b) if a.isdigit() else (b, a)
+        if mon in MONTHS:
+            try:
+                d = date(int(year) if year else today.year, MONTHS.index(mon) + 1, int(day))
+            except ValueError:
+                return None
+            if not year and d > today:
+                d = d.replace(year=d.year - 1)
+            return d
+    m = re.search(r"\b(?:last\s+)?(" + "|".join(WEEKDAYS) + r")\b", t)
+    if m:
+        return today - timedelta(days=(today.weekday() - WEEKDAYS.index(m.group(1))) % 7 or 7)
+    m = re.search(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", t)
+    if m:
+        n = int(m.group(1))
+        for k in range(0, 3):
+            y, mo = today.year + (today.month - k - 1) // 12, (today.month - k - 1) % 12 + 1
+            try:
+                d = date(y, mo, n)
+            except ValueError:
+                continue
+            if d <= today:
+                return d
+    return today
+
+
+_EXTRA_RE = re.compile(
+    r"(?:\bplus\b|\+|\band\b|\balso\b|\bwith\b)\s+(?:£\s?(?P<amt2>\d+(?:\.\d{1,2})?)\s*(?:for\s+|of\s+)?(?P<note2>[^£.,;]*)"
+    r"|(?P<note1>[^£.,;]*?)\s*(?:\bat\b|\bfor\b|\bof\b|@|=|-|:)?\s*£\s?(?P<amt1>\d+(?:\.\d{1,2})?))",
+    re.IGNORECASE)
+PRICED_VISIT_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:(?:can|could|will) you\s+)?(?:please\s+)?(?:add|log|record|put in|put)\s+(?:in\s+)?(?:an?\s+|the\s+)?"
+    r"(?P<what>[a-z][a-z ,&/'-]*?\s+)?(?:visit|job|day)\s+(?:for|at|to|with)\s+(?P<rest>.+?)\s*[.!]?\s*$",
+    re.IGNORECASE | re.DOTALL)
+
+
+def parse_priced_visit(text, today):
+    """'add a hedge cutting visit for Sunny, full day £350, plus waste removed at £60, 4th December' -> fields.
+
+    Work already done at a price given in the message (so not a booking). None unless there's a £ amount."""
+    m = PRICED_VISIT_RE.match(text or "")
+    if not m or "£" not in m.group("rest"):
+        return None
+    rest = m.group("rest")
+    who = re.split(r"[,.;:]|\s+(?:full|half|whole)\s+day\b|\s+£|\s+(?:on|for|at|last|yesterday|today)\b|\s+\d", rest, 1)[0].strip()
+    who = re.sub(r"(?:'s|’s|s')$", "", who).strip()
+    extras, spans = [], []
+    for e in _EXTRA_RE.finditer(rest):
+        amt = e.group("amt1") or e.group("amt2")
+        note = (e.group("note1") if e.group("amt1") else e.group("note2")) or ""
+        note = re.sub(r"\b(?:at|for|of)\s*$", "", note.strip(), flags=re.IGNORECASE).strip()
+        note = re.sub(r"\s+(?:on\s+)?(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)?(?:\s+(?:of\s+)?[a-z]+)?|yesterday|today|(?:last\s+)?(?:"
+                      + "|".join(WEEKDAYS) + r"))$", "", note, flags=re.IGNORECASE).strip()
+        extras.append((note[:1].upper() + note[1:] if note else "Extras", float(amt)))
+        spans.append(e.span())
+    main = next((a for a in re.finditer(r"£\s?(\d+(?:\.\d{1,2})?)", rest)
+                 if not any(x <= a.start() < y for x, y in spans)), None)
+    if not main or not who:
+        return None
+    low = rest.lower()
+    hm = re.search(r"(\d+(?:\.\d+)?)\s*(?:h|hrs?|hours?)\b", low)
+    hours = float(hm.group(1)) if hm else 8.0 if re.search(r"\b(?:full|whole)\s+day\b", low) else \
+        4.0 if re.search(r"\bhalf\s+(?:a\s+)?day\b", low) else 0.0
+    what = (m.group("what") or "").strip(" ,")
+    if what.lower() in ("a", "an", "the", "new"):
+        what = ""
+    span = "full day" if re.search(r"\b(?:full|whole)\s+day\b", low) else "half day" if "half" in low and "day" in low else ""
+    description = ", ".join(x for x in (what[:1].upper() + what[1:] if what else "", span) if x) or None
+    return {"who": who, "amount": float(main.group(1)), "hours": hours, "day": past_day(rest, today),
+            "extras": extras, "description": description}
+
+
 def parse_new_client(text):
     """'add a new client Jane Smith, 12 High St, HP5 1AA, 07700 900123, £35/h' -> fields, or None."""
     m = re.match(r"^\s*(?:please\s+)?(?:add|new|create|set up)\s+(?:a\s+)?(?:new\s+)?client\s*[:,-]?\s+(?P<rest>.+?)\s*[.!]?\s*$",
@@ -1888,6 +1970,10 @@ class Secretary:
             if rc and await self.start_rate_change(msg, rc):
                 return
 
+            pv = parse_priced_visit(text, datetime.now(TZ).date())
+            if pv and await self.log_priced_visit(msg, pv):
+                return
+
             sr = parse_series(text, datetime.now(TZ))
             if sr and await self.start_booking(msg, sr):
                 return
@@ -1939,6 +2025,37 @@ class Secretary:
             f"✓ Logged {hours_label(h['hours'])} at {client['name']}{when} · {money(amount)}{extra}",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]),
         )
+
+    async def log_priced_visit(self, msg, pv, client=None):
+        """Work done at a price given in the message, with any extras (waste, materials) on the same visit."""
+        if not client:
+            found = await self.crm.find_clients(pv["who"])
+            if not found:
+                return False  # not a client: let the team have a go
+            if len(found) > 1:
+                data = {**pv, "day": pv["day"].isoformat(), "t": "pv_pick"}
+                rows = [[InlineKeyboardButton(c["name"], callback_data=self.state.put({**data, "client": c["id"]}))]
+                        for c in found]
+                await msg.reply_text(f"Which {pv['who']}?", reply_markup=InlineKeyboardMarkup(rows))
+                return True
+            client = found[0]
+        extra = round_js(sum(a for _, a in pv["extras"]))
+        note = ", ".join(f"{n} {money(a)}" if len(pv["extras"]) > 1 else n for n, a in pv["extras"]) or None
+        visit_id, amount, job_id = await self.crm.log_visit(client, pv["hours"], pv["day"], pv["description"],
+                                                            amount=pv["amount"], materials=extra, materials_note=note)
+        when = "today" if pv["day"] == datetime.now(TZ).date() else f"on {pv['day']:%a %-d %b}"
+        what = pv["description"] or "a visit"
+        lines = [f"✓ Logged {what[:1].lower() + what[1:]} at {client['name']} {when}", f"• Work: {money(amount)}"]
+        lines += [f"• {n}: {money(a)}" for n, a in pv["extras"]]
+        if pv["extras"]:
+            lines.append(f"Total {money(amount + extra)}, ready to invoice.")
+        if job_id:
+            lines.append("Closed the booked job.")
+        undo = {"t": "undo", "visit": visit_id, "job": job_id}
+        self.did(f"Logged {client['name']} {when} · {money(amount + extra)}", undo)
+        await msg.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("Undo", callback_data=self.state.put(undo))]]))
+        return True
 
     async def add_note(self, msg, who, note):
         found = await self.crm.find_clients(who)
@@ -2835,6 +2952,11 @@ class Secretary:
                 await msg.edit_text(f"{c['name']}:")
                 await self.log_hours(msg, {"hours": data["hours"], "day": date.fromisoformat(data["day"]),
                                            "note": data["note"], "who": c["name"]}, client=c)
+            elif t == "pv_pick":
+                c = await self.crm.client(data["client"])
+                await msg.edit_text(f"{c['name']}:")
+                await self.log_priced_visit(msg, {**data, "day": date.fromisoformat(data["day"]),
+                                                  "extras": [tuple(x) for x in data["extras"]]}, client=c)
             elif t == "note_pick":
                 c = await self.crm.client(data["client"])
                 await self.crm.add_garden_note(c, data["note"])

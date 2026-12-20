@@ -309,6 +309,16 @@ async def main():
     assert out and ("not logged yet" in out[0][0] or "Every booked visit" in out[0][0]), out
     show("unlogged visits answered straight from the CRM")
 
+    # ---- work done at a price, with extras, on a past day: logged straight from the message ----
+    before = len(DB["visits"])
+    await s.on_text(upd(Msg("Can you add a hedge cutting visit for Tom Hale, Full day £350. Plus waste removed at £60. 4th December")), ctx)
+    v = DB["visits"][-1]
+    assert len(DB["visits"]) == before + 1 and v["amount"] == 350 and v["materials_cost"] == 60, v
+    assert v["materials_note"] == "Waste removed" and v["hours"] == 8 and v["visit_date"].endswith("-12-04"), v
+    assert v["description"] == "Hedge cutting, full day" and "Total £410.00" in out[0][0], out
+    show("priced visit with waste")
+    assert J.parse_priced_visit("add a visit for Tom on Monday", today) is None  # no price: a booking, not this
+
     # time off: parsed, quiet mornings, welcome back
     sat = date(2026, 12, 19)
     assert J.parse_day("11th Jan 2027", sat) == date(2027, 1, 11)
