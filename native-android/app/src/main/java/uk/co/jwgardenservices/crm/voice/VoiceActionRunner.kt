@@ -1164,7 +1164,10 @@ class VoiceActionRunner(
         val named = clientFor(clients, text)
         val today = LocalDate.now()
         val target = when {
-            named != null -> jobs.firstOrNull { (job, _) -> job.clientId == named.id }
+            // Today's job for that client, else their latest one already due. Taking
+            // the oldest open job closed a week-old slot against today's visit, so
+            // the old day lost its visit and today's job stayed open (Peter, 1 Dec).
+            named != null -> pickJobFor(jobs.filter { (job, _) -> job.clientId == named.id }, today)
             // "Mark it done" straight after the briefing: finish the slot the
             // owner is on, not whichever job happens to come first.
             else -> activeJob() ?: jobs.firstOrNull { (_, starts) -> starts.localDate() == today }
@@ -3255,6 +3258,11 @@ class VoiceActionRunner(
     // --- helpers ----------------------------------------------------------
 
     /** Scheduled jobs with a usable timestamp, earliest first. */
+    private fun pickJobFor(jobs: List<Pair<ScheduledJob, Instant>>, today: LocalDate): Pair<ScheduledJob, Instant>? =
+        jobs.firstOrNull { (_, starts) -> starts.localDate() == today }
+            ?: jobs.lastOrNull { (_, starts) -> starts.localDate().isBefore(today) }
+            ?: jobs.firstOrNull()
+
     private suspend fun scheduledJobs(): List<Pair<ScheduledJob, Instant>> =
         repository.observeJobs().first()
             .filter { it.status == "scheduled" }
