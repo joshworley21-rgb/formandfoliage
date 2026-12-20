@@ -1,12 +1,13 @@
 // A link to an invoice's PDF, for WhatsApp and texts. The app sends the PDF it
-// rendered; it's kept where emailed invoices are kept, and the invoice gets a
+// rendered (or, with render: true, the server draws it: the Telegram Send button); it's kept where emailed invoices are kept, and the invoice gets a
 // random token (once; the same link is reused after that). Without a PDF (the
 // Telegram assistant's chase button) it links to the one already saved, if any.
 import { requireUser } from "../_shared/supabase.ts";
 import { json, serveJson } from "../_shared/http.ts";
 import { invoiceViewUrl, newShareToken } from "../_shared/share-token.ts";
+import { renderStoredInvoice, toBase64 } from "../_shared/invoice-pdf.ts";
 
-type Input = { invoiceId?: string; pdfBase64?: string };
+type Input = { invoiceId?: string; pdfBase64?: string; render?: boolean; returnPdf?: boolean };
 
 Deno.serve(
   serveJson(async (request) => {
@@ -22,8 +23,12 @@ Deno.serve(
     if (error || !invoice) throw new Error("Invoice not found");
 
     const path = `${userId}/${invoice.id}.pdf`;
-    if (input.pdfBase64) {
-      const bytes = Uint8Array.from(atob(input.pdfBase64), (c) => c.charCodeAt(0));
+    // The Telegram assistant has no phone to draw the PDF: draw it here.
+    const pdfBase64 =
+      input.pdfBase64 ||
+      (input.render ? toBase64((await renderStoredInvoice(supabase, invoice.id)).bytes) : "");
+    if (pdfBase64) {
+      const bytes = Uint8Array.from(atob(pdfBase64), (c) => c.charCodeAt(0));
       const { error: uploadError } = await supabase.storage
         .from("invoices")
         .upload(path, bytes, { contentType: "application/pdf", upsert: true });
@@ -43,6 +48,8 @@ Deno.serve(
       if (saveError) throw new Error("Couldn't make the invoice link");
     }
     return json({
+      // The drawn PDF too, when asked: the Telegram assistant shows it before sending.
+      ...(input.returnPdf && input.render && pdfBase64 ? { pdf: pdfBase64 } : {}),
       url: invoiceViewUrl(
         Deno.env.get("SUPABASE_URL") ?? "",
         token,

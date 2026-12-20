@@ -24,6 +24,14 @@ the same clients, visits, notes, photos and Team messages.
   - Monthly on the 1st (MONTHLY_SUMMARY_TIME, default 08:00, "off"): last month's
            money against the month before and a year ago, and the tax to put
            aside (TAX_RESERVE_PERCENT, default 26). Also /month.
+  - Send   after a draft is made (or "send Hazel's invoice"): check the PDF,
+           email it, or send it on WhatsApp with its link. The server draws the
+           PDF as the app does, logo included (the app keeps a copy in storage).
+  - Due    regulars past their usual gap with nothing booked, each morning.
+  - Quotes a week with no answer: a WhatsApp nudge and Yes/No; a yes with
+           nothing booked offers free days. Also /quotes.
+  - Rates  in January (and /rates): clients below your newest clients' rate,
+           with a gentle rise, a message to send and a button to set it.
   - Checks invoice previews flag double logging, cheap days and booked jobs with
            no visit; logging a second visit the same day is flagged too.
   - Chat   anything else goes to your Secretary team (the app's Team room), so
@@ -911,6 +919,92 @@ class Crm:
                        for r in rows)
         return round_js(per_year * days / 365)
 
+    # -- sending invoices without the app: the server draws the PDF --
+
+    async def invoice_for_send(self, invoice_id):
+        rows = await self.sb.select("invoices", {
+            "select": "id,client_id,number,total,status", "id": f"eq.{invoice_id}"})
+        return rows[0] if rows else None
+
+    async def invoice_pdf(self, invoice_id):
+        """The invoice drawn as the app would, saved for its link, with that link."""
+        return await self.sb.fn("invoice-link", {"invoiceId": invoice_id, "render": True, "returnPdf": True})
+
+    async def email_invoice(self, invoice_id, request_id):
+        return await self.sb.fn("send-invoice-email", {
+            "invoiceId": invoice_id, "render": True, "requestId": request_id})
+
+    async def mark_invoice_sent(self, invoice_id):
+        await self.sb.rest("PATCH", "invoices", params={"id": f"eq.{invoice_id}", "status": "eq.draft"},
+                           body={"status": "sent", "sent_at": datetime.now(timezone.utc).isoformat()},
+                           prefer="return=minimal")
+
+    # -- quotes waiting on an answer --
+
+    async def quotes_waiting(self, days=7):
+        today = datetime.now(TZ).date()
+        rows = await self.sb.select("quotes", {
+            "select": "id,client_id,number,contact_name,contact_phone,total,sent_at,issue_date,valid_until",
+            "status": "eq.sent", "order": "sent_at"})
+        out = []
+        for q in rows:
+            sent = (q.get("sent_at") or q["issue_date"])[:10]
+            age = (today - date.fromisoformat(sent)).days
+            if age >= days and (not q.get("valid_until") or q["valid_until"] >= today.isoformat()):
+                out.append({**q, "age": age, "sent_on": sent})
+        return out
+
+    async def quotes_accepted_unbooked(self, days=21):
+        since = (datetime.now(TZ) - timedelta(days=days)).astimezone(timezone.utc).isoformat()
+        rows = await self.sb.select("quotes", {
+            "select": "id,client_id,number,contact_name,total,decided_at", "status": "eq.accepted",
+            "decided_at": f"gte.{since}"})
+        out = []
+        for q in rows:
+            if not q.get("client_id"):
+                continue
+            booked = await self.sb.select("scheduled_jobs", {
+                "select": "id", "client_id": f"eq.{q['client_id']}", "status": "eq.scheduled",
+                "starts_at": f"gte.{q['decided_at']}", "limit": "1"})
+            if not booked:
+                out.append(q)
+        return out
+
+    async def set_quote_status(self, quote_id, status):
+        await self.sb.rest("PATCH", "quotes", params={"id": f"eq.{quote_id}", "status": "eq.sent"},
+                           body={"status": status, "decided_at": datetime.now(timezone.utc).isoformat()},
+                           prefer="return=minimal")
+
+    # -- rates check --
+
+    async def rates_check(self):
+        """Hourly clients paying less than the newest clients do, with a gentle
+        new rate for each: up to 8% more, never past the going rate."""
+        today = datetime.now(TZ).date()
+        clients = [c for c in await self.clients(fresh=True)
+                   if c.get("active", True) and c.get("billing_mode") == "hourly" and float(c.get("hourly_rate") or 0) > 0]
+        if not clients:
+            return None, []
+        recent = [float(c["hourly_rate"]) for c in clients
+                  if (c.get("created_at") or "")[:10] >= (today - timedelta(days=365)).isoformat()]
+        going = max(recent or [float(c["hourly_rate"]) for c in clients])
+        year_ago = (today - timedelta(days=365)).isoformat()
+        visits = await self.sb.select("visits", {
+            "select": "client_id,hours", "missed": "eq.false", "visit_date": f"gte.{year_ago}"})
+        hours = {}
+        for v in visits:
+            hours[v["client_id"]] = hours.get(v["client_id"], 0.0) + float(v["hours"] or 0)
+        out = []
+        for c in clients:
+            rate = float(c["hourly_rate"])
+            if rate >= going or hours.get(c["id"], 0) <= 0:
+                continue
+            new = min(going, math.ceil(rate * 1.08))
+            if new <= rate:
+                continue
+            out.append({"client": c, "rate": rate, "new": float(new), "hours_year": hours[c["id"]]})
+        return going, sorted(out, key=lambda x: -(x["new"] - x["rate"]) * x["hours_year"])
+
     # -- quotes --
 
     async def save_quote(self, d):
@@ -1230,14 +1324,31 @@ def looks_multi(text):
     return bool(MULTI_RE.search(t))
 
 
+SEND_INV_RE = re.compile(
+    r"^\s*(?:please\s+|can you\s+)?send\s+(?:the\s+|an?\s+)?(?:invoice\s+(?:to|for)\s+(?P<a>.+?)|(?P<b>.+?)(?:'s|’s|s')?\s+invoice)\s*[.!?]?\s*$",
+    re.IGNORECASE,
+)
+RATES_Q = re.compile(r"^\s*(?:/rates|rates? check|check (?:my )?rates|(?:who|anyone) (?:is |'s )?(?:due a|on old|cheap) (?:price |rate )?(?:rise|increase|rates?)|price (?:rise|increase) check)\s*\??\s*$", re.IGNORECASE)
+QUOTES_Q = re.compile(r"^\s*(?:/quotes|(?:any )?quotes? (?:waiting|to chase|outstanding)|chase (?:my )?quotes|which quotes (?:are )?(?:waiting|open))\s*\??\s*$", re.IGNORECASE)
+
+
 # Commands that confirm themselves (an invoice preview, a payment check), only
 # read, or undo: these run straight away even when the interpreter guessed.
 # Anything else that would change the CRM waits for a Do it tap.
 _SAFE_RE = re.compile(
-    r"^\s*(?:what|who|when|where|which|how|am i|is|are|any|show|list|invoice|bill|chase|undo)\b"
+    r"^\s*(?:what|who|when|where|which|how|am i|is|are|any|show|list|invoice|bill|chase|undo|send|check|rates?|quotes?)\b"
     r"|\bpaid\b|\?\s*$|\b(?:phone|number|address)\s*$",
     re.IGNORECASE,
 )
+
+
+def gap_words(days):
+    """'every 2 weeks', 'every 10 days', 'every month': as the app's describeGap."""
+    if 27 <= days <= 33:
+        return "every month"
+    if days % 7 == 0:
+        return "every week" if days == 7 else f"every {days // 7} weeks"
+    return f"every {days} days"
 
 
 def needs_ok(command):
@@ -1582,7 +1693,8 @@ HELP = (
     "• quote Hazel for 20m² turf and a day's labour\n"
     "• invoice Jo Smith, 4 hours at £30, general maintenance (a one-off)\n"
     "• a photo of a receipt, no caption: I'll read it\n\n"
-    "Menu: /today  /tomorrow  /owed  /reminders  /done  /month\n\n"
+    "• send Hazel's invoice · which quotes are waiting? · rates check\n\n"
+    "Menu: /today  /tomorrow  /owed  /reminders  /done  /month  /quotes  /rates\n\n"
     "Anything else goes to the team. Start with a name (Ivy, Rowan, Fern, Basil, Sage) to ask one of them.\n"
     "Team updates arrive with the morning and evening messages; urgent ones, new enquiries and missed calls straight away.\n\n"
     "Also: /week  /unbilled  /memory  /goals  /disk  /update"
@@ -2339,6 +2451,181 @@ class Secretary:
         if ran and len(ran) == len(data["commands"]):
             self.learn(data["text"], ran)
 
+    # -- rates check and quote follow-ups --
+
+    async def rates_text(self, send):
+        going, low = await self.crm.rates_check()
+        if not low:
+            await send("💷 Rates check: every regular hourly client is on your going rate"
+                       + (f" ({money(going)}/h)." if going else ".") + " Nothing to change.")
+            return
+        start = (datetime.now(TZ).date().replace(day=1) + timedelta(days=62)).replace(day=1)
+        await send(f"💷 Rates check. Your newest clients pay {money(going)}/h, so these are worth a look. "
+                   f"A rise of up to 8% at a time, from {start:%-d %B} (a month's notice):")
+        for row in low[:8]:
+            c = row["client"]
+            extra = (row["new"] - row["rate"]) * row["hours_year"]
+            text = (f"• {c['name']}: {money(row['rate'])}/h → {money(row['new'])}/h"
+                    f" (about {money(extra)} a year at their usual hours)")
+            await send(text, reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("Message them", callback_data=self.state.put(
+                    {"t": "rate_msg", "client": c["id"], "new": row["new"], "from": f"{start:%-d %B}"})),
+                InlineKeyboardButton(f"Set {money(row['new'])}", callback_data=self.state.put(
+                    {"t": "rate_set", "client": c["id"], "new": row["new"]}))]]))
+
+    async def quote_followups(self, bot, chat, force=False):
+        """Quotes a week old with no answer: a nudge ready for WhatsApp, and Yes/No to
+        record what they said. Accepted quotes with nothing booked: offer to book."""
+        today = datetime.now(TZ).date()
+        business = await self.crm.business_name()
+        sent = 0
+        for q in await self.crm.quotes_waiting(days=0 if force else 7):
+            snooze = self.state.kv(f"qn:{q['id']}")
+            if not force and snooze and date.fromisoformat(snooze) > today:
+                continue
+            self.state.kv(f"qn:{q['id']}", (today + timedelta(days=7)).isoformat())
+            first = (q.get("contact_name") or "there").split()[0]
+            nudge = (f"Hi {first}, just checking you got the quote I sent on "
+                     f"{date.fromisoformat(q['sent_on']):%-d %b} ({q['number']}, {money(q['total'])}). Happy to answer "
+                     f"any questions or adjust anything. Just let me know if you'd like to go ahead.\nThanks, {business}")
+            rows = []
+            wa = whatsapp_button(q.get("contact_phone"), nudge, "💬 Nudge on WhatsApp")
+            if wa:
+                rows.append([wa])
+            rows.append([InlineKeyboardButton("✓ They said yes", callback_data=self.state.put(
+                             {"t": "qt_yes", "quote": q["id"], "number": q["number"], "client": q.get("client_id")})),
+                         InlineKeyboardButton("✗ They said no", callback_data=self.state.put(
+                             {"t": "qt_no", "quote": q["id"], "number": q["number"]}))])
+            rows.append([InlineKeyboardButton("Ask me in a week", callback_data=self.state.put(
+                {"t": "qt_later", "quote": q["id"]}))])
+            await bot.send_message(chat, f"💷 Quote {q['number']} for {q['contact_name']} · {money(q['total'])}\n"
+                                         f"Sent {q['age']} day{'s' if q['age'] != 1 else ''} ago, no answer yet."
+                                         + ("" if wa else f"\n\n{nudge}"),
+                                   reply_markup=InlineKeyboardMarkup(rows))
+            sent += 1
+            if sent >= 5:
+                break
+        for q in await self.crm.quotes_accepted_unbooked():
+            if not force and self.state.kv(f"qb:{q['id']}"):
+                continue
+            self.state.kv(f"qb:{q['id']}", today.isoformat())
+            await bot.send_message(chat, f"🎉 {q['contact_name']} said yes to {q['number']} ({money(q['total'])}), "
+                                         "and nothing's booked yet.",
+                                   reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                                       "Find a day", callback_data=self.state.put(
+                                           {"t": "qt_book", "client": q["client_id"], "number": q["number"]}))]]))
+            sent += 1
+        if force and not sent:
+            await bot.send_message(chat, "No quotes waiting on an answer. 👍")
+
+    async def tick_followups(self, context):
+        """Once a day, a little after the briefing: quotes to chase or book."""
+        now = datetime.now(TZ)
+        h, m = (int(x) for x in (self.briefing if self.briefing and self.briefing != "off" else "07:00").split(":"))
+        if (now.hour * 60 + now.minute) < (h * 60 + m + 10) or self.state.kv("followups") == now.date().isoformat():
+            return
+        self.state.kv("followups", now.date().isoformat())
+        chat = self.owner_chat()
+        if not chat or now.hour > h + 6 or self.away_until():
+            return
+        try:
+            await self.quote_followups(context.bot, chat)
+        except Exception:
+            log.exception("Quote follow-ups failed")
+
+    async def cmd_rates(self, update, context):
+        if self.ok(update):
+            await self.rates_text(update.message.reply_text)
+
+    async def cmd_quotes(self, update, context):
+        if self.ok(update):
+            await self.quote_followups(context.bot, update.effective_chat.id, force=True)
+
+    # -- sending invoices from here --
+
+    async def send_panel(self, msg, invoice_id, client_id):
+        """Check the PDF, then email it or send it on WhatsApp, without the app."""
+        if not invoice_id:
+            return
+        client = await self.crm.client(client_id) if client_id else None
+        rows = [[InlineKeyboardButton("📄 Check the PDF", callback_data=self.state.put(
+            {"t": "inv_pdf", "invoice": invoice_id}))]]
+        if client and client.get("email"):
+            rows.append([InlineKeyboardButton(f"📧 Email it to {client['email']}", callback_data=self.state.put(
+                {"t": "inv_email", "invoice": invoice_id, "to": client["email"]}))])
+        if client and whatsapp_number(client.get("phone")):
+            rows.append([InlineKeyboardButton("💬 Send on WhatsApp", callback_data=self.state.put(
+                {"t": "inv_wa", "invoice": invoice_id}))])
+        else:
+            rows.append([InlineKeyboardButton("🔗 Get a link to send", callback_data=self.state.put(
+                {"t": "inv_wa", "invoice": invoice_id}))])
+        await msg.reply_text("Send it now, or check it and send it from Billing in the app later:",
+                             reply_markup=InlineKeyboardMarkup(rows))
+
+    async def send_invoice_for(self, msg, who):
+        """'send Hazel's invoice': her newest draft (or unpaid one), ready to send."""
+        found = await self.crm.find_clients(who)
+        if not found:
+            return False
+        client = found[0]
+        rows = await self.sb.select("invoices", {
+            "select": "id,number,total,status", "client_id": f"eq.{client['id']}",
+            "status": "in.(draft,sent)", "order": "created_at.desc", "limit": "1"})
+        if not rows:
+            await msg.reply_text(f"{client['name']} has no invoice waiting to go. Say “invoice {first_name(client)}” to make one.")
+            return True
+        inv = rows[0]
+        state = "draft" if inv["status"] == "draft" else "already sent, not paid yet"
+        await msg.reply_text(f"📄 {inv['number']} for {client['name']} · {money(inv['total'])} ({state})")
+        await self.send_panel(msg, inv["id"], client["id"])
+        return True
+
+    async def invoice_button(self, msg, data):
+        t = data["t"]
+        inv = await self.crm.invoice_for_send(data["invoice"])
+        if not inv:
+            await msg.reply_text("That invoice has gone. It may have been deleted in the app.")
+            return
+        client = await self.crm.client(inv["client_id"])
+        if t == "inv_pdf":
+            r = await self.crm.invoice_pdf(inv["id"])
+            if not r.get("pdf"):
+                await msg.reply_text("I couldn't draw that one. Open it in the app instead.")
+                return
+            name = re.sub(r"[^A-Za-z0-9_-]", "", inv["number"]) or "invoice"
+            await msg.get_bot().send_document(msg.chat_id, document=base64.b64decode(r["pdf"]),
+                                              filename=f"{name}.pdf",
+                                              caption=f"{inv['number']} · {money(inv['total'])}. Happy with it?")
+            await self.send_panel(msg, inv["id"], inv["client_id"])
+        elif t == "inv_email":
+            await msg.edit_text(f"{msg.text}\n📧 Emailing {data['to']}…")
+            r = await self.crm.email_invoice(inv["id"], data.get("request") or str(uuid.uuid4()))
+            if r.get("sent"):
+                self.did(f"Emailed {inv['number']} to {r.get('to', data['to'])}")
+                await msg.reply_text(f"✓ {inv['number']} emailed to {r.get('to', data['to'])} and marked as sent.")
+            else:
+                await msg.reply_text(f"Not sent: {r.get('reason') or 'email isn’t set up'}.")
+        elif t == "inv_wa":
+            r = await self.crm.invoice_pdf(inv["id"])
+            url = r.get("url")
+            if not url:
+                await msg.reply_text(r.get("reason") or "I couldn't make a link for that one.")
+                return
+            business = await self.crm.business_name()
+            hello = f"Hi {first_name(client)}" if client else "Hi"
+            text = (f"{hello}, here's your invoice {inv['number']} for {money(inv['total'])}: {url}\n"
+                    f"Thanks very much,\n{business}")
+            wa = whatsapp_button((client or {}).get("phone"), text, "💬 Open WhatsApp")
+            rows = [[wa]] if wa else []
+            rows.append([InlineKeyboardButton("✓ I've sent it", callback_data=self.state.put(
+                {"t": "inv_sent", "invoice": inv["id"]}))])
+            await msg.reply_text(("The message is ready, link and all:" if wa else "Here's the message to send:")
+                                 + f"\n\n{text}", reply_markup=InlineKeyboardMarkup(rows))
+        elif t == "inv_sent":
+            await self.crm.mark_invoice_sent(inv["id"])
+            self.did(f"Marked {inv['number']} as sent")
+            await msg.edit_text(f"{msg.text}\n✓ Marked as sent. I'll chase it if it goes overdue.")
+
     # -- one-off invoices: work spelled out in the message, not logged visits --
 
     async def start_one_off(self, msg, o):
@@ -2389,8 +2676,8 @@ class Secretary:
         })
         self.did(f"Draft invoice {r.get('number', '')} for {data['name']} · {money(r.get('total'))}")
         added = "" if data.get("client") else f" {data['name']} is in Clients now."
-        await msg.edit_text(f"{msg.text}\n✓ Draft invoice {r.get('number', '')} made.{added} "
-                            "Check it and send it from Billing in the app.")
+        await msg.edit_text(f"{msg.text}\n✓ Draft invoice {r.get('number', '')} made.{added}")
+        await self.send_panel(msg, r.get("invoiceId"), cid)
 
     # -- quotes --
 
@@ -2538,6 +2825,17 @@ class Secretary:
         n = NOTE_RE.match(text) or NOTE_ALT_RE.match(text)
         if n and (NOTE_RE.match(text) or await self.crm.find_clients(n.group("who"), strict=True)):
             await self.add_note(msg, n.group("who"), n.group("note").strip())
+            return True
+
+        si = SEND_INV_RE.match(text)
+        if si and await self.send_invoice_for(msg, (si.group("a") or si.group("b")).strip()):
+            return True
+
+        if RATES_Q.match(text):
+            await self.rates_text(msg.reply_text)
+            return True
+        if QUOTES_Q.match(text):
+            await self.quote_followups(msg.get_bot(), msg.chat_id, force=True)
             return True
 
         inv = INVOICE_RE.match(text)
@@ -3580,6 +3878,41 @@ class Secretary:
                 self.state.kv("correcting", data["text"])
                 await msg.reply_text("What did you mean? Say it the usual way, e.g. “log 3 hours at Hazel”, "
                                      "and I'll remember it for next time.")
+            elif t in ("inv_pdf", "inv_email", "inv_wa", "inv_sent"):
+                await self.invoice_button(msg, data)
+            elif t in ("qt_yes", "qt_no"):
+                await self.crm.set_quote_status(data["quote"], "accepted" if t == "qt_yes" else "declined")
+                if t == "qt_no":
+                    self.did(f"Quote {data['number']} declined")
+                    await msg.edit_text(f"{msg.text}\n✗ Marked as declined.")
+                else:
+                    self.did(f"Quote {data['number']} accepted")
+                    await msg.edit_text(f"{msg.text}\n✓ Marked as accepted. 🎉")
+                    c = await self.crm.client(data["client"]) if data.get("client") else None
+                    if c:
+                        await self.offer_slots(msg.reply_text, c, note=f"Quote {data['number']}")
+                    else:
+                        await msg.reply_text("Add them as a client in the app, then say when to book the work.")
+            elif t == "due_later":
+                self.state.kv(f"due:{data['client']}", (datetime.now(TZ).date() + timedelta(days=14)).isoformat())
+                await msg.edit_text(f"{msg.text}\n(I'll leave it a fortnight.)")
+            elif t == "qt_later":
+                self.state.kv(f"qn:{data['quote']}", (datetime.now(TZ).date() + timedelta(days=7)).isoformat())
+                await msg.edit_text(f"{msg.text}\n(I'll ask again in a week.)")
+            elif t == "qt_book":
+                c = await self.crm.client(data["client"])
+                if c:
+                    await self.offer_slots(msg.reply_text, c, note=f"Quote {data['number']}")
+            elif t == "rate_msg":
+                c = await self.crm.client(data["client"])
+                business = await self.crm.business_name()
+                text = (f"Hi {first_name(c)}, I hope you're well. Just a note that from {data['from']} my hourly rate "
+                        f"will be {money(data['new'])}. Thank you for your continued custom, it's much appreciated.\n{business}")
+                wa = whatsapp_button(c.get("phone"), text, "💬 Open WhatsApp")
+                await msg.reply_text(text, reply_markup=InlineKeyboardMarkup([[wa]]) if wa else None)
+            elif t == "rate_set":
+                c = await self.crm.client(data["client"])
+                await self.start_rate_change(msg, {"who": c["name"], "mode": "hourly", "amount": data["new"]}, client=c)
             elif t == "oneoff_make":
                 await self.make_one_off(msg, data)
             elif t == "quote_save":
@@ -3649,8 +3982,8 @@ class Secretary:
                     return
                 self.did(f"Draft invoice {r.get('number', '')} · {money(r.get('total'))}")
                 await msg.edit_text(
-                    f"{msg.text.removesuffix(chr(10) * 2 + 'Creating…')}\n\n✓ Draft {r.get('number', '')} created · {money(r.get('total'))}\n"
-                    "Open Invoices in the app (pull down to refresh) to check it and send it.")
+                    f"{msg.text.removesuffix(chr(10) * 2 + 'Creating…')}\n\n✓ Draft {r.get('number', '')} created · {money(r.get('total'))}")
+                await self.send_panel(msg, r.get("invoiceId"), data["client"])
             elif t == "inv_all":
                 await msg.edit_text(f"{msg.text}\n\nMaking the drafts…")
                 made, failed = [], []
@@ -4200,6 +4533,9 @@ async def _tick_monthly(self, context):
         return
     try:
         await context.bot.send_message(chat, await self.crm.month_text(now.date(), self.tax_percent))
+        if now.month == 1:  # once a year: anyone on an old rate?
+            await self.rates_text(lambda text, reply_markup=None: context.bot.send_message(
+                chat, text, reply_markup=reply_markup))
     except Exception:
         log.exception("Monthly check-in failed")
 
@@ -4361,7 +4697,7 @@ async def _tick_backup(self, context):
 
 
 MENU = [("today", "Today's jobs"), ("tomorrow", "Tomorrow's jobs"), ("owed", "Who owes you"),
-        ("reminders", "Your reminders"), ("done", "What I changed today, with Undo"), ("month", "Last month in money"), ("help", "What I can do")]
+        ("reminders", "Your reminders"), ("done", "What I changed today, with Undo"), ("month", "Last month in money"), ("quotes", "Quotes waiting on an answer"), ("rates", "Rates check"), ("help", "What I can do")]
 
 
 async def _post_init(self, app):
@@ -4820,15 +5156,23 @@ async def _suggestions(self, context, chat, monday=False):
         sent += 1
         if sent >= 4:
             break
-    if not monday:
-        return
-    for c, gap, since in (await self.quiet_regulars())[:3]:
+    # Regulars due again: every morning, each one at most once a week (or two
+    # after "Not now"), so it's caught early without nagging.
+    shown = 0
+    for c, gap, since in await self.quiet_regulars():
+        snooze = self.state.kv(f"due:{c['id']}")
+        if snooze and date.fromisoformat(snooze) > today:
+            continue
+        self.state.kv(f"due:{c['id']}", (today + timedelta(days=7)).isoformat())
         await context.bot.send_message(
-            chat, f"📞 {c['name']} usually has a visit every {round(gap / 7) or 1} week{'s' if round(gap / 7) != 1 else ''}. "
-                  f"The last was {since // 7} weeks ago and nothing's booked.",
+            chat, f"🔁 {c['name']} is due again: usually {gap_words(gap)}, last visit {since} days ago, "
+                  "and nothing's booked.",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("Book…", callback_data=self.state.put({"t": "sug_book", "client": c["id"]})),
-                InlineKeyboardButton("Not now", callback_data=self.state.put({"t": "eod_skip"}))]]))
+                InlineKeyboardButton("Find a day", callback_data=self.state.put({"t": "sug_book", "client": c["id"]})),
+                InlineKeyboardButton("Not now", callback_data=self.state.put({"t": "due_later", "client": c["id"]}))]]))
+        shown += 1
+        if shown >= 3:
+            break
 
 
 async def _quiet_regulars(self):
@@ -4849,7 +5193,9 @@ async def _quiet_regulars(self):
         gaps = sorted((b - a).days for a, b in zip(days, days[1:]))
         gap = gaps[len(gaps) // 2]
         since = (today - days[-1]).days
-        if gap <= 0 or since < 21 or since < max(gap * 1.5, gap + 7):
+        # As the app's Due again: a usual gap of five days or more, now passed
+        # by a couple of days' grace.
+        if gap < 5 or since < gap + 2:
             continue
         c = await self.crm.client(cid)
         if c and c.get("active", True):
@@ -5022,6 +5368,8 @@ def main():
     app.add_handler(CommandHandler("memory", s.cmd_memory))
     app.add_handler(CommandHandler("done", s.cmd_done))
     app.add_handler(CommandHandler("month", s.cmd_month))
+    app.add_handler(CommandHandler("rates", s.cmd_rates))
+    app.add_handler(CommandHandler("quotes", s.cmd_quotes))
     app.add_handler(CommandHandler("goals", s.cmd_goals))
     app.add_handler(CommandHandler("disk", s.cmd_disk))
     app.add_handler(CallbackQueryHandler(s.on_button))
@@ -5040,6 +5388,7 @@ def main():
     app.job_queue.run_repeating(lambda ctx: s.refresh_prefs(), interval=300, first=3)
     app.job_queue.run_repeating(s.tick_weekly, interval=60, first=25)
     app.job_queue.run_repeating(s.tick_monthly, interval=60, first=35)
+    app.job_queue.run_repeating(s.tick_followups, interval=60, first=40)
     app.job_queue.run_repeating(s.tick_chasers, interval=60, first=35)
     app.job_queue.run_repeating(s.tick_auto_update, interval=600, first=120)
     app.job_queue.run_repeating(s.tick_backup, interval=900, first=90)

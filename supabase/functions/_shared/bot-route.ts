@@ -64,6 +64,9 @@ book Hazel every 2 weeks on Tuesdays at 9 for 3 hours
 move Hazel to Friday
 Hazel cancelled
 invoice Hazel                              (or: invoice Hazel for last month / this month)
+send Hazel's invoice                       (email or WhatsApp her newest invoice)
+which quotes are waiting
+rates check                                (who's on an old hourly rate)
 Tom paid £120
 chase Peter                                (a payment reminder for an overdue invoice)
 note for Hazel: wants the laurel cut back
