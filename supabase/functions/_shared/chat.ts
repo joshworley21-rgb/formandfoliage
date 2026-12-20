@@ -1449,7 +1449,7 @@ export async function runChat(options: {
       "smart",
       // A little past the soft deadline (which only stops tool calls), so the
       // whole turn still ends well inside the bot's 120s wait.
-      { deadline: ctx.deadline + 20_000 },
+      { deadline: ctx.deadline + 20_000, effort: "low" },
     )) as { choices?: { message?: AssistantMessage }[] };
     const message = parsed.choices?.[0]?.message;
     if (!message) throw new Error("The team returned nothing");
@@ -1551,8 +1551,12 @@ export function stripMarkdown(text: string): string {
 export function splitSpeakers(text: string, fallback: HelperId, actions: Action[]): Segment[] {
   const names = TEAM.map((id) => HELPERS[id].name).join("|");
   const pattern = new RegExp(`^(${names})\\s*:\\s*`, "i");
+  // The model sometimes runs two speakers into one line ("…before then.Ivy:
+  // That's right"), so a name and colon straight after a sentence ends starts
+  // a new line.
+  const runOn = new RegExp(`([.!?…)])[ \\t]*(?=(?:${names})\\s*:)`, "gi");
   const segments: Segment[] = [];
-  for (const line of text.split("\n")) {
+  for (const line of text.replace(runOn, "$1\n").split("\n")) {
     const named = pattern.exec(line.trim());
     if (named) {
       const id = TEAM.find((h) => HELPERS[h].name.toLowerCase() === named[1].toLowerCase())!;

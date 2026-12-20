@@ -158,7 +158,7 @@ export async function aiChat(
   body: Record<string, unknown>,
   label = "AI",
   tier: AiTier = "fast",
-  options: { deadline?: number } = {},
+  options: { deadline?: number; effort?: "minimal" | "low" | "medium" | "high" } = {},
 ): Promise<{ choices?: { message?: Record<string, unknown> & { content?: string | null } }[] }> {
   const provider = aiProvider();
   const config = PROVIDERS[provider];
@@ -170,6 +170,8 @@ export async function aiChat(
     // Flash thinks at "medium" by default, so it gets more room.
     if (typeof base.max_tokens === "number") base.max_tokens += tier === "smart" ? 4_096 : 2_048;
     delete base.temperature;
+    // Less thinking answers sooner. Chat turns don't need deep reasoning.
+    if (options.effort) base.reasoning_effort = options.effort;
   }
 
   const models = modelsFor(provider, tier);
@@ -207,6 +209,13 @@ export async function aiChat(
       return await response.json();
     }
     const detail = (await response.text()).slice(0, 500);
+    // A model that won't take a thinking level gets one more try without it.
+    if (response.status === 400 && "reasoning_effort" in base && /reasoning|thinking/i.test(detail)) {
+      console.error(`${label}: ${model} refused reasoning_effort; trying without it`);
+      delete base.reasoning_effort;
+      models.splice(index + 1, 0, model);
+      continue;
+    }
     console.error(`${label}: ${provider} ${model} HTTP ${response.status}`, detail);
     last = { status: response.status, detail };
     timedOut = false;
