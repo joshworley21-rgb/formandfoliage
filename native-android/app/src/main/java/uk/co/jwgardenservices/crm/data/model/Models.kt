@@ -108,6 +108,12 @@ data class Invoice(
     val notes: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
+    // Set by the server when the client opens their invoice link; never sent back.
+    @SerialName("link_created") val linkCreated: Boolean = false,
+    @SerialName("link_opened_at") val linkOpenedAt: String? = null,
+    @SerialName("link_last_opened_at") val linkLastOpenedAt: String? = null,
+    @SerialName("link_open_count") val linkOpenCount: Int = 0,
+    @SerialName("link_pdf_at") val linkPdfAt: String? = null,
 ) {
     @get:androidx.room.Ignore
     val balance: Double get() = if (status == "paid") 0.0 else

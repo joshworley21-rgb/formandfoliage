@@ -309,6 +309,16 @@ async def main():
     assert out and ("not logged yet" in out[0][0] or "Every booked visit" in out[0][0]), out
     show("unlogged visits answered straight from the CRM")
 
+    # ---- work done at a price, with extras, on a past day: logged straight from the message ----
+    before = len(DB["visits"])
+    await s.on_text(upd(Msg("Can you add a hedge cutting visit for Tom Hale, Full day £350. Plus waste removed at £60. 4th December")), ctx)
+    v = DB["visits"][-1]
+    assert len(DB["visits"]) == before + 1 and v["amount"] == 350 and v["materials_cost"] == 60, v
+    assert v["materials_note"] == "Waste removed" and v["hours"] == 8 and v["visit_date"].endswith("-12-04"), v
+    assert v["description"] == "Hedge cutting, full day" and "Total £410.00" in out[0][0], out
+    show("priced visit with waste")
+    assert J.parse_priced_visit("add a visit for Tom on Monday", today) is None  # no price: a booking, not this
+
     # time off: parsed, quiet mornings, welcome back
     sat = date(2026, 12, 19)
     assert J.parse_day("11th Jan 2027", sat) == date(2027, 1, 11)
@@ -527,6 +537,22 @@ async def main():
     show("chaser")
     assert wa and wa[0].startswith("https://wa.me/447700900123?text=Hi%20Tommy")
     s.state.kv("chased", ""); await s.tick_chasers(ctx); assert not out  # not again within a week
+
+    # ---- sent as a link days ago and never opened: one nudge ----
+    utc = J.timezone.utc
+    DB["invoices"].append({"id": "i10", "client_id": "c3", "number": "INV-10", "total": 60, "received": 0,
+                           "due_date": str(today + timedelta(days=9)), "issue_date": str(today - timedelta(days=5)),
+                           "status": "sent", "sent_at": (datetime.now(utc) - timedelta(days=5)).isoformat(),
+                           "link_created": True, "link_opened_at": None})
+    s.state.kv("chased", ""); await s.tick_chasers(ctx)
+    assert any("haven't opened the link" in t for t, _ in out), out
+    show("unopened nudge")
+    s.state.kv("chased", ""); await s.tick_chasers(ctx); assert not out  # only once
+    seen_at = (datetime.now(utc) - timedelta(hours=2, minutes=5)).isoformat()
+    assert J.seen_label({"link_created": True, "link_last_opened_at": seen_at, "link_open_count": 2}) == \
+        "👀 seen 2h ago, opened 2 times"
+    assert J.seen_label({"link_created": True}) == "📭 not opened yet"
+    assert J.seen_label({"link_created": False}) == ""
 
     # ---- tidy post ideas ----
     post = J.social_post_html("Instagram", {"title": "Garden tidy up", "caption": "Cleared a garden in Bierton.\n\nThanks Josh",

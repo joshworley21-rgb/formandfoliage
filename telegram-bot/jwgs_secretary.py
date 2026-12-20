@@ -339,6 +339,36 @@ def job_start(job):
     return datetime.fromisoformat(job["starts_at"].replace("Z", "+00:00")).astimezone(TZ)
 
 
+def ago(delta):
+    """'just now', '20 min ago', '3h ago', 'yesterday', '4 days ago'."""
+    mins = max(0, int(delta.total_seconds() // 60))
+    if mins < 5:
+        return "just now"
+    if mins < 60:
+        return f"{mins} min ago"
+    if mins < 24 * 60:
+        return f"{mins // 60}h ago"
+    days = mins // (24 * 60)
+    return "yesterday" if days == 1 else f"{days} days ago"
+
+
+SEEN_FIELDS = "link_created,link_opened_at,link_last_opened_at,link_open_count,link_pdf_at"
+
+
+def seen_label(inv, now=None):
+    """How far the client got with the invoice link: '👀 seen 2h ago', '📭 not opened yet', or ''."""
+    if not inv.get("link_created"):
+        return ""
+    last = inv.get("link_last_opened_at")
+    if not last:
+        return "📭 not opened yet"
+    when = datetime.fromisoformat(str(last).replace("Z", "+00:00"))
+    label = "👀 seen " + ago((now or datetime.now(timezone.utc)) - when)
+    if int(inv.get("link_open_count") or 0) > 1:
+        label += f", opened {inv['link_open_count']} times"
+    return label
+
+
 def first_name(client):
     return (client.get("greeting_name") or client["name"]).split()[0]
 
@@ -425,9 +455,9 @@ class Crm:
             return fixed
         return round(rate * hours, 2)
 
-    async def log_visit(self, client, hours, d: date, description=None):
-        """Same as the app's Log it card: a visit priced from the client, closing that day's job."""
-        amount = self.amount_for(client, hours)
+    async def log_visit(self, client, hours, d: date, description=None, amount=None, materials=0.0, materials_note=None):
+        """Same as the app's Log it card: a visit priced from the client (or at the price given), closing that day's job."""
+        amount = self.amount_for(client, hours) if amount is None else round_js(amount)
         visit_id = str(uuid.uuid4())
         await self.sb.rest("POST", "visits", body={
             "id": visit_id,
@@ -436,7 +466,8 @@ class Crm:
             "visit_date": d.isoformat(),
             "hours": hours,
             "description": (description or "").strip() or None,
-            "materials_cost": 0,
+            "materials_cost": round_js(materials or 0),
+            "materials_note": (materials_note or "").strip() or None,
             "amount": amount,
             "billed": False,
             "missed": False,
@@ -604,8 +635,18 @@ class Crm:
     async def overdue_invoices(self, days_late=7):
         cutoff = (datetime.now(TZ).date() - timedelta(days=days_late)).isoformat()
         rows = await self.sb.select("invoices", {
-            "select": "id,client_id,number,total,received,due_date",
+            "select": f"id,client_id,number,total,received,due_date,{SEEN_FIELDS}",
             "status": "eq.sent", "due_date": f"lte.{cutoff}", "order": "due_date",
+        })
+        return [r for r in rows if round_js(float(r["total"]) - float(r.get("received") or 0)) > 0]
+
+    async def unopened_invoices(self, days=3):
+        """Unpaid invoices sent as a link at least `days` ago that the client hasn't opened."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        rows = await self.sb.select("invoices", {
+            "select": f"id,client_id,number,total,received,due_date,sent_at,{SEEN_FIELDS}",
+            "status": "eq.sent", "link_created": "eq.true", "link_opened_at": "is.null",
+            "sent_at": f"lte.{cutoff}", "order": "sent_at",
         })
         return [r for r in rows if round_js(float(r["total"]) - float(r.get("received") or 0)) > 0]
 
@@ -723,7 +764,8 @@ class Crm:
 
     async def owed_text(self):
         rows = await self.sb.select("invoices", {
-            "select": "client_id,number,total,due_date,issue_date", "status": "eq.sent", "order": "issue_date",
+            "select": f"client_id,number,total,due_date,issue_date,{SEEN_FIELDS}", "status": "eq.sent",
+            "order": "issue_date",
         })
         if not rows:
             return "Nobody owes you anything. 🎉"
@@ -736,7 +778,9 @@ class Crm:
         for r in rows:
             c = await self.client(r["client_id"])
             late = " ⚠️ overdue" if r in overdue else ""
-            lines.append(f"• {c['name'] if c else '?'} · {r['number']}: {money(r['total'])}{late}")
+            seen = seen_label(r)
+            lines.append(f"• {c['name'] if c else '?'} · {r['number']}: {money(r['total'])}{late}"
+                         + (f"\n   {seen}" if seen else ""))
         return "\n".join(lines)
 
 
@@ -1371,6 +1415,87 @@ def _rate_of(m):
     return {"mode": "fixed" if visit else "hourly", "amount": float(m.group("amt"))}
 
 
+def past_day(words, today):
+    """'4th December', 'Dec 4', 'yesterday', 'Monday', 'the 4th' -> that day, the latest one not after today."""
+    t = (words or "").lower().replace(",", " ")
+    if re.search(r"\byesterday\b", t):
+        return today - timedelta(days=1)
+    m = re.search(r"(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3})[a-z]*(?:\s+(\d{4}))?", t) or \
+        re.search(r"\b([a-z]{3})[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:\s+(\d{4}))?", t)
+    if m:
+        a, b, year = m.groups()
+        day, mon = (a, b) if a.isdigit() else (b, a)
+        if mon in MONTHS:
+            try:
+                d = date(int(year) if year else today.year, MONTHS.index(mon) + 1, int(day))
+            except ValueError:
+                return None
+            if not year and d > today:
+                d = d.replace(year=d.year - 1)
+            return d
+    m = re.search(r"\b(?:last\s+)?(" + "|".join(WEEKDAYS) + r")\b", t)
+    if m:
+        return today - timedelta(days=(today.weekday() - WEEKDAYS.index(m.group(1))) % 7 or 7)
+    m = re.search(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", t)
+    if m:
+        n = int(m.group(1))
+        for k in range(0, 3):
+            y, mo = today.year + (today.month - k - 1) // 12, (today.month - k - 1) % 12 + 1
+            try:
+                d = date(y, mo, n)
+            except ValueError:
+                continue
+            if d <= today:
+                return d
+    return today
+
+
+_EXTRA_RE = re.compile(
+    r"(?:\bplus\b|\+|\band\b|\balso\b|\bwith\b)\s+(?:£\s?(?P<amt2>\d+(?:\.\d{1,2})?)\s*(?:for\s+|of\s+)?(?P<note2>[^£.,;]*)"
+    r"|(?P<note1>[^£.,;]*?)\s*(?:\bat\b|\bfor\b|\bof\b|@|=|-|:)?\s*£\s?(?P<amt1>\d+(?:\.\d{1,2})?))",
+    re.IGNORECASE)
+PRICED_VISIT_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:(?:can|could|will) you\s+)?(?:please\s+)?(?:add|log|record|put in|put)\s+(?:in\s+)?(?:an?\s+|the\s+)?"
+    r"(?P<what>[a-z][a-z ,&/'-]*?\s+)?(?:visit|job|day)\s+(?:for|at|to|with)\s+(?P<rest>.+?)\s*[.!]?\s*$",
+    re.IGNORECASE | re.DOTALL)
+
+
+def parse_priced_visit(text, today):
+    """'add a hedge cutting visit for Sunny, full day £350, plus waste removed at £60, 4th December' -> fields.
+
+    Work already done at a price given in the message (so not a booking). None unless there's a £ amount."""
+    m = PRICED_VISIT_RE.match(text or "")
+    if not m or "£" not in m.group("rest"):
+        return None
+    rest = m.group("rest")
+    who = re.split(r"[,.;:]|\s+(?:full|half|whole)\s+day\b|\s+£|\s+(?:on|for|at|last|yesterday|today)\b|\s+\d", rest, 1)[0].strip()
+    who = re.sub(r"(?:'s|’s|s')$", "", who).strip()
+    extras, spans = [], []
+    for e in _EXTRA_RE.finditer(rest):
+        amt = e.group("amt1") or e.group("amt2")
+        note = (e.group("note1") if e.group("amt1") else e.group("note2")) or ""
+        note = re.sub(r"\b(?:at|for|of)\s*$", "", note.strip(), flags=re.IGNORECASE).strip()
+        note = re.sub(r"\s+(?:on\s+)?(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)?(?:\s+(?:of\s+)?[a-z]+)?|yesterday|today|(?:last\s+)?(?:"
+                      + "|".join(WEEKDAYS) + r"))$", "", note, flags=re.IGNORECASE).strip()
+        extras.append((note[:1].upper() + note[1:] if note else "Extras", float(amt)))
+        spans.append(e.span())
+    main = next((a for a in re.finditer(r"£\s?(\d+(?:\.\d{1,2})?)", rest)
+                 if not any(x <= a.start() < y for x, y in spans)), None)
+    if not main or not who:
+        return None
+    low = rest.lower()
+    hm = re.search(r"(\d+(?:\.\d+)?)\s*(?:h|hrs?|hours?)\b", low)
+    hours = float(hm.group(1)) if hm else 8.0 if re.search(r"\b(?:full|whole)\s+day\b", low) else \
+        4.0 if re.search(r"\bhalf\s+(?:a\s+)?day\b", low) else 0.0
+    what = (m.group("what") or "").strip(" ,")
+    if what.lower() in ("a", "an", "the", "new"):
+        what = ""
+    span = "full day" if re.search(r"\b(?:full|whole)\s+day\b", low) else "half day" if "half" in low and "day" in low else ""
+    description = ", ".join(x for x in (what[:1].upper() + what[1:] if what else "", span) if x) or None
+    return {"who": who, "amount": float(main.group(1)), "hours": hours, "day": past_day(rest, today),
+            "extras": extras, "description": description}
+
+
 def parse_new_client(text):
     """'add a new client Jane Smith, 12 High St, HP5 1AA, 07700 900123, £35/h' -> fields, or None."""
     m = re.match(r"^\s*(?:please\s+)?(?:add|new|create|set up)\s+(?:a\s+)?(?:new\s+)?client\s*[:,-]?\s+(?P<rest>.+?)\s*[.!]?\s*$",
@@ -1845,6 +1970,10 @@ class Secretary:
             if rc and await self.start_rate_change(msg, rc):
                 return
 
+            pv = parse_priced_visit(text, datetime.now(TZ).date())
+            if pv and await self.log_priced_visit(msg, pv):
+                return
+
             sr = parse_series(text, datetime.now(TZ))
             if sr and await self.start_booking(msg, sr):
                 return
@@ -1896,6 +2025,37 @@ class Secretary:
             f"✓ Logged {hours_label(h['hours'])} at {client['name']}{when} · {money(amount)}{extra}",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]),
         )
+
+    async def log_priced_visit(self, msg, pv, client=None):
+        """Work done at a price given in the message, with any extras (waste, materials) on the same visit."""
+        if not client:
+            found = await self.crm.find_clients(pv["who"])
+            if not found:
+                return False  # not a client: let the team have a go
+            if len(found) > 1:
+                data = {**pv, "day": pv["day"].isoformat(), "t": "pv_pick"}
+                rows = [[InlineKeyboardButton(c["name"], callback_data=self.state.put({**data, "client": c["id"]}))]
+                        for c in found]
+                await msg.reply_text(f"Which {pv['who']}?", reply_markup=InlineKeyboardMarkup(rows))
+                return True
+            client = found[0]
+        extra = round_js(sum(a for _, a in pv["extras"]))
+        note = ", ".join(f"{n} {money(a)}" if len(pv["extras"]) > 1 else n for n, a in pv["extras"]) or None
+        visit_id, amount, job_id = await self.crm.log_visit(client, pv["hours"], pv["day"], pv["description"],
+                                                            amount=pv["amount"], materials=extra, materials_note=note)
+        when = "today" if pv["day"] == datetime.now(TZ).date() else f"on {pv['day']:%a %-d %b}"
+        what = pv["description"] or "a visit"
+        lines = [f"✓ Logged {what[:1].lower() + what[1:]} at {client['name']} {when}", f"• Work: {money(amount)}"]
+        lines += [f"• {n}: {money(a)}" for n, a in pv["extras"]]
+        if pv["extras"]:
+            lines.append(f"Total {money(amount + extra)}, ready to invoice.")
+        if job_id:
+            lines.append("Closed the booked job.")
+        undo = {"t": "undo", "visit": visit_id, "job": job_id}
+        self.did(f"Logged {client['name']} {when} · {money(amount + extra)}", undo)
+        await msg.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("Undo", callback_data=self.state.put(undo))]]))
+        return True
 
     async def add_note(self, msg, who, note):
         found = await self.crm.find_clients(who)
@@ -2792,6 +2952,11 @@ class Secretary:
                 await msg.edit_text(f"{c['name']}:")
                 await self.log_hours(msg, {"hours": data["hours"], "day": date.fromisoformat(data["day"]),
                                            "note": data["note"], "who": c["name"]}, client=c)
+            elif t == "pv_pick":
+                c = await self.crm.client(data["client"])
+                await msg.edit_text(f"{c['name']}:")
+                await self.log_priced_visit(msg, {**data, "day": date.fromisoformat(data["day"]),
+                                                  "extras": [tuple(x) for x in data["extras"]]}, client=c)
             elif t == "note_pick":
                 c = await self.crm.client(data["client"])
                 await self.crm.add_garden_note(c, data["note"])
@@ -3409,6 +3574,9 @@ async def _tick_chasers(self, context):
             draft = self.crm.chase_text(c, inv, business, await self.crm.invoice_url(inv["id"]))
             days = (now.date() - due).days
             head = f"⏳ {c['name']} · {inv['number']}\n{money(balance)}, {days} days overdue."
+            seen = seen_label(inv)
+            if seen:
+                head += f"\n{seen}"
             wa = whatsapp_button(c.get("phone"), draft, "💬 Chase on WhatsApp")
             if wa:
                 await context.bot.send_message(chat, head + "\n\nTap to open their chat with a polite reminder ready to send:",
@@ -3418,6 +3586,30 @@ async def _tick_chasers(self, context):
                 await context.bot.send_message(chat, f"{head}\n{extra}\n\nA reminder to send:")
                 await context.bot.send_message(chat, draft)
             self.state.kv(f"chase:{inv['id']}", now.date().isoformat())
+        # Sent a few days ago and never opened: maybe it didn't reach them.
+        for inv in await self.crm.unopened_invoices(3):
+            if self.state.kv(f"unseen:{inv['id']}") or self.state.kv(f"chase:{inv['id']}") == now.date().isoformat():
+                continue
+            c = await self.crm.client(inv["client_id"])
+            if not c:
+                continue
+            self.state.kv(f"unseen:{inv['id']}", now.date().isoformat())
+            balance = round_js(float(inv["total"]) - float(inv.get("received") or 0))
+            sent = datetime.fromisoformat(str(inv["sent_at"]).replace("Z", "+00:00"))
+            days = max(1, (now - sent).days)
+            business = business or await self.crm.business_name()
+            url = await self.crm.invoice_url(inv["id"])
+            draft = (f"Hi {first_name(c)}, just checking my invoice for {money(balance)} reached you OK"
+                     + (f": {url}" if url else ".") + f" Thanks, {business}")
+            head = (f"📭 {c['name']} · {inv['number']}\n{money(balance)}, sent {days} days ago, "
+                    "and they haven't opened the link yet.")
+            wa = whatsapp_button(c.get("phone"), draft, "💬 Send a quick nudge")
+            if wa:
+                await context.bot.send_message(chat, head + "\n\nIt may not have reached them. Tap to check:",
+                                               reply_markup=InlineKeyboardMarkup([[wa]]))
+            else:
+                await context.bot.send_message(chat, f"{head}\n\nNo mobile on file. A nudge to send another way:")
+                await context.bot.send_message(chat, draft)
     except Exception:
         log.exception("Chasers failed")
 

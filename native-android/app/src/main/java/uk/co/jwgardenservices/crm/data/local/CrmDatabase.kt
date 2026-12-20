@@ -43,7 +43,7 @@ import uk.co.jwgardenservices.crm.data.model.Visit
         VoiceAlias::class,
         ClientVisitNote::class,
     ],
-    version = 22,
+    version = 23,
     exportSchema = true,
 )
 abstract class CrmDatabase : RoomDatabase() {
@@ -214,6 +214,17 @@ private val MIGRATION_21_22 = object : Migration(21, 22) {
     }
 }
 
+/** Additive: whether the client has opened their invoice link. */
+private val MIGRATION_22_23 = object : Migration(22, 23) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `invoices` ADD COLUMN `linkCreated` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `invoices` ADD COLUMN `linkOpenedAt` TEXT")
+        db.execSQL("ALTER TABLE `invoices` ADD COLUMN `linkLastOpenedAt` TEXT")
+        db.execSQL("ALTER TABLE `invoices` ADD COLUMN `linkOpenCount` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `invoices` ADD COLUMN `linkPdfAt` TEXT")
+    }
+}
+
 object DatabaseProvider {
     @Volatile
     private var instance: CrmDatabase? = null
@@ -238,6 +249,7 @@ object DatabaseProvider {
                     MIGRATION_19_20,
                     MIGRATION_20_21,
                     MIGRATION_21_22,
+                    MIGRATION_22_23,
                 )
                 // Only reached for versions older than 10, which never held
                 // unsynced work from a shipped build. From 11 onward every
