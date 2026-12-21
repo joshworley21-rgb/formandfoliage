@@ -116,6 +116,14 @@ internal fun ActionCard(
             LogWorkCard(action = action, viewModel = viewModel, onDone = onDone)
             return
         }
+        "clear_rota" -> {
+            // Cancelling a run of jobs in one tap is done from Telegram; here
+            // the rota opens so the jobs can be cleared by hand.
+            OutlinedButton(onClick = { onOpen("schedule") }) {
+                Text("Open the rota")
+            }
+            return
+        }
     }
 
     val context = LocalContext.current

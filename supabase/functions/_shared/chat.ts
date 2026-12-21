@@ -416,6 +416,19 @@ const TOOLS = [
     },
   },
   {
+    name: "prepare_clear_rota",
+    description:
+      "Prepare cancelling every scheduled job between two days, for time off, holidays or illness ('I'm off till the 4th, clear the rota'). Shown as a card listing the jobs that the owner taps to cancel them all (with undo). Both days are included.",
+    parameters: {
+      type: "object",
+      properties: {
+        from: { type: "string", description: "'today', 'tomorrow' or YYYY-MM-DD; first day off" },
+        to: { type: "string", description: "YYYY-MM-DD; last day off (the day before he's back)" },
+      },
+      required: ["from", "to"],
+    },
+  },
+  {
     name: "save_voice_rule",
     description:
       "Remember one rule about how the owner wants posts written (tone, words to use or avoid, sign-off, emoji, hashtags), or an example post of theirs. Saved to their voice, which every post follows.",
@@ -563,6 +576,7 @@ export const TOOL_OWNER: Record<string, HelperId> = {
   invoice_search: "basil",
   weather: "sage",
   prepare_log_work: "sage",
+  prepare_clear_rota: "sage",
   save_voice_rule: "fern",
   show_voice: "fern",
 };
@@ -633,7 +647,11 @@ How to work:
   you how they like posts written ("never use exclamation marks", "sign off
   -Josh"), call save_voice_rule so every future post follows it.
 - To log work ("did 3 hours at Smiths"), call prepare_log_work; the owner
-  taps the card to save it. You cannot send, post or change records yourself.
+  taps the card to save it.
+- When the owner is taking time off ("I'm off till the 4th, clear the rota"),
+  call prepare_clear_rota for those days; the owner taps the card to cancel
+  the jobs. Back "on the 4th" means off until the 3rd. Never say you can't
+  clear the rota. You cannot send, post or change records yourself.
   For marking invoices paid, offer open_screen.
 - Email: if the mailbox is connected you can list and read emails, draft replies
   (saved to the Drafts folder, then sent from Outlook) and sort the Inbox into
@@ -1283,6 +1301,52 @@ export async function runTool(
         description: clean(args.description, 300),
       });
       return { prepared: true, client: client.name, hours, day };
+    }
+
+    case "prepare_clear_rota": {
+      const dayOf = (value: unknown) => {
+        const arg = clean(value, 12).toLowerCase();
+        if (arg === "today") return today;
+        if (arg === "tomorrow") return addDays(today, 1);
+        return /^\d{4}-\d{2}-\d{2}$/.test(arg) ? arg : "";
+      };
+      const from = dayOf(args.from) || today;
+      const to = dayOf(args.to);
+      if (!to) return { error: "Until which day?" };
+      if (to < from) return { error: "The last day off is before the first." };
+      if (to > addDays(from, 92)) return { error: "That's over three months: do it in parts." };
+      const { data, error } = await supabase
+        .from("scheduled_jobs")
+        .select("id, starts_at, duration_minutes, status, visit_id, clients(name)")
+        .eq("status", "scheduled")
+        .is("visit_id", null)
+        .gte("starts_at", `${addDays(from, -1)}T00:00:00Z`)
+        .lte("starts_at", `${addDays(to, 1)}T23:59:59Z`)
+        .order("starts_at", { ascending: true })
+        .limit(200);
+      if (error) throw error;
+      const jobs = (data ?? [])
+        .filter((job) => {
+          const day = londonDate(new Date(job.starts_at));
+          return day >= from && day <= to;
+        })
+        .map((job) => ({
+          id: job.id,
+          client: clientName(job),
+          day: londonDate(new Date(job.starts_at)),
+          time: londonTime(job.starts_at),
+          hours: Math.round((job.duration_minutes ?? 0) / 15) / 4,
+        }));
+      if (!jobs.length)
+        return { from, to, jobs: [], note: "Nothing is booked then: the rota is already clear." };
+      addAction({ type: "clear_rota", from, to, jobs });
+      return {
+        prepared: true,
+        from,
+        to,
+        count: jobs.length,
+        jobs: jobs.map((j) => `${j.day} ${j.time} ${j.client}`),
+      };
     }
 
     case "save_voice_rule": {

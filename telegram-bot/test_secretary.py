@@ -290,6 +290,44 @@ async def main():
     await press(log_btn, Msg("🕒 Log 1h 30m at Tom Hale"))
     assert DB["visits"][-1]["amount"] == 45 and any(c[3] and c[3].get("action") == "done" for c in CALLS); show("Log it card")
 
+    # clearing the rota for time off: one tap cancels the listed jobs, undo restores them
+    def booked_jobs():
+        return [j for j in DB["scheduled_jobs"] if j.get("status") == "scheduled" and not j.get("visit_id")
+                and j["starts_at"] >= J.utc(datetime.now(J.TZ))]
+    DB["scheduled_jobs"].append({"id": "j9", "client_id": "c2", "starts_at": J.utc(now + timedelta(days=3)),
+                                 "duration_minutes": 60, "status": "scheduled", "notes": None, "visit_id": None})
+    booked = booked_jobs()
+    assert booked, "the fixtures should have a job booked ahead"
+    def btn(label):
+        found = [b for t, m in out if m for row in m.inline_keyboard for b in row if b.text.startswith(label)]
+        assert found, (label, out)
+        return found[-1]
+    # (1) from the team: Sage's card
+    TEAM_REPLY.clear()
+    TEAM_REPLY.update({"replies": [{"id": "m3", "speaker": "sage", "content": "Here's what I'd clear.", "actions": [
+        {"type": "clear_rota", "from": str(today), "to": str(today + timedelta(days=14)),
+         "jobs": [{"id": j["id"], "client": "Someone", "day": str(today), "time": "09:00"} for j in booked]}]}]})
+    out.clear()
+    await s.on_text(upd(Msg("can you clear everything off the rota while I'm away please")), ctx)
+    assert btn("Cancel ").text == f"Cancel {len(booked)} job{'s' if len(booked) != 1 else ''}", out
+    await press(btn("Cancel ").callback_data, Msg("🗓️ Clear the rota"))
+    assert all(j["status"] == "cancelled" for j in booked)
+    undo = btn("Undo").callback_data; show("clear the rota")
+    await press(undo, Msg("✓ Cancelled"))
+    assert all(j["status"] == "scheduled" for j in booked); show("clear the rota, undone")
+    # (2) "I'm off until …": the bot offers to clear what's booked before then
+    out.clear()
+    back = today + timedelta(days=21)
+    await s.on_text(upd(Msg(f"I'm off until {back:%-d %B}")), ctx)
+    assert any("Enjoy the time off" in t for t, m in out), out
+    await press(btn("Cancel ").callback_data, Msg("🗓️ You've jobs booked"))
+    assert all(j["status"] == "cancelled" for j in booked)
+    undo = btn("Undo").callback_data; show("time off clears the rota")
+    await press(undo, Msg("✓ Cancelled"))
+    assert all(j["status"] == "scheduled" for j in booked)
+    await s.on_text(upd(Msg("I'm back")), ctx)
+    DB["scheduled_jobs"][:] = [j for j in DB["scheduled_jobs"] if j["id"] != "j9"]
+
     # photo with a client in the caption
     await s.on_photo(upd(Msg(photo=[NS(file_id="f1")], caption="Hazel - hedge done")), ctx)
     assert UPLOADS[-1][0].startswith(f"/storage/v1/object/job-photos/{UID}/j1/") and DB["job_photos"][-1]["caption"] == "hedge done"; show("photo with caption")

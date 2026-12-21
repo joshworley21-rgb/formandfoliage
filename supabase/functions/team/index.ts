@@ -81,6 +81,8 @@ function turnOf(row: TeamRow): ChatTurn {
           return `${(a.posts as unknown[])?.length ?? 0} ${a.platform ?? ""} posts`;
         case "log_work":
           return `log ${a.hours}h at ${a.name}`;
+        case "clear_rota":
+          return `cancel ${(a.jobs as unknown[])?.length ?? 0} jobs ${a.from} to ${a.to}`;
         case "email":
           return `email from ${a.name ?? "someone"}: ${a.subject ?? ""}`;
         case "enquiry":

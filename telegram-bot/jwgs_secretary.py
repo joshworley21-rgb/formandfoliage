@@ -3293,7 +3293,40 @@ class Secretary:
             "• The team knows not to book anything before you're back\n"
             "• Their other updates wait for your first morning back\n\n"
             "Back early? Just say \"I'm back\".")
+        await self.offer_clear_rota(msg.reply_text, back)
         return True
+
+    async def offer_clear_rota(self, send, back):
+        """Jobs still booked from now until he's back: one tap cancels them all."""
+        now = datetime.now(TZ)
+        try:
+            rows = await self.crm.sb.select("scheduled_jobs", {
+                "select": "id,client_id,starts_at,status,visit_id",
+                "status": "eq.scheduled", "visit_id": "is.null",
+                "and": f"(starts_at.gte.{utc(now)},starts_at.lt.{day_bounds(back)[0]})",
+                "order": "starts_at", "limit": "200",
+            })
+        except Exception:
+            log.warning("Couldn't check the rota for the time off", exc_info=True)
+            return
+        if not rows:
+            return
+        names = {}
+        for j in rows:
+            if j["client_id"] not in names:
+                c = await self.crm.client(j["client_id"])
+                names[j["client_id"]] = (c or {}).get("name", "Client")
+        lines = [f"• {job_start(j):%a %d %b %H:%M}  {names[j['client_id']]}" for j in rows[:25]]
+        if len(rows) > 25:
+            lines.append(f"…and {len(rows) - 25} more")
+        n = len(rows)
+        jobs = f"{n} job{'s' if n != 1 else ''}"
+        key = self.state.put({"t": "card_clear", "jobs": [j["id"] for j in rows]})
+        keep = self.state.put({"t": "clear_keep"})
+        await self.send(send, f"🗓️ You've {jobs} booked before you're back:\n" + "\n".join(lines) +
+                        "\n\nCancel them?",
+                        [[InlineKeyboardButton(f"Cancel {jobs}", callback_data=key),
+                          InlineKeyboardButton("Keep them", callback_data=keep)]])
 
     async def end_away(self):
         self.state.kv("away_until", "")
@@ -3631,6 +3664,21 @@ class Secretary:
             await self.send(send, f"🕒 Log {hours_label(hours)} at {a.get('name', 'client')} · {nice_day(a.get('day'))}{amount}{desc}",
                             [[InlineKeyboardButton("Log it", callback_data=key),
                               InlineKeyboardButton("Skip", callback_data=skip)]])
+        elif t == "clear_rota":
+            jobs = a.get("jobs") or []
+            if not jobs:
+                return
+            lines = [f"• {nice_day(j.get('day'))} {j.get('time', '')}  {j.get('client', 'Client')}" for j in jobs[:25]]
+            if len(jobs) > 25:
+                lines.append(f"…and {len(jobs) - 25} more")
+            span = f"{nice_day(a.get('from'))} to {nice_day(a.get('to'))}"
+            key = self.state.put({"t": "card_clear", "row": row_id, "index": index,
+                                  "jobs": [j["id"] for j in jobs if j.get("id")]})
+            keep = self.state.put({"t": "card_done", "row": row_id, "index": index})
+            n = len(jobs)
+            await self.send(send, f"🗓️ Clear the rota, {span}\n{n} job{'s' if n != 1 else ''} to cancel:\n" + "\n".join(lines),
+                            [[InlineKeyboardButton(f"Cancel {n} job{'s' if n != 1 else ''}", callback_data=key),
+                              InlineKeyboardButton("Keep them", callback_data=keep)]])
         elif t in ("enquiry_reply", "email_reply", "quote_nudge", "text_back"):
             contact = a.get("contact") or {}
             name = contact.get("name") or a.get("name") or a.get("who") or "them"
@@ -3990,6 +4038,31 @@ class Secretary:
                 await self._card_done(data)
                 summary = data.get("summary") or esc(msg.text)
                 await msg.edit_text(f"{summary}\n✓ Signed off", parse_mode="HTML")
+            elif t == "card_clear":
+                cancelled = []
+                for job_id in data.get("jobs") or []:
+                    rows = await self.crm.sb.select("scheduled_jobs", {"select": "id,status,visit_id", "id": f"eq.{job_id}"})
+                    # Only jobs still booked: anything logged or changed since is left alone.
+                    if rows and rows[0].get("status") == "scheduled" and not rows[0].get("visit_id"):
+                        await self.crm.patch_job(job_id, {"status": "cancelled"})
+                        cancelled.append(job_id)
+                if data.get("row"):
+                    await self._card_done(data)
+                n = len(cancelled)
+                undo = {"t": "clear_undo", "jobs": cancelled}
+                self.did(f"Cleared {n} job{'s' if n != 1 else ''} from the rota", undo)
+                left = len(data.get("jobs") or []) - n
+                note = f" ({left} had changed since, so I left {'it' if left == 1 else 'them'})" if left else ""
+                await msg.edit_text(f"{msg.text}\n\n✓ Cancelled {n} job{'s' if n != 1 else ''}{note}. "
+                                    "Let those clients know you're away.",
+                                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                                        "Undo", callback_data=self.state.put(undo))]]) if n else None)
+            elif t == "clear_keep":
+                await msg.edit_text(f"{msg.text}\n\n✓ Kept in the diary.")
+            elif t == "clear_undo":
+                for job_id in data.get("jobs") or []:
+                    await self.crm.patch_job(job_id, {"status": "scheduled"})
+                await msg.edit_text(f"{msg.text}\n↩️ All back in the diary.")
             elif t == "card_done":
                 await self._card_done(data)
                 await msg.edit_text(f"{msg.text}\n✓ Done")
