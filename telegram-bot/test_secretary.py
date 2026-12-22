@@ -293,7 +293,7 @@ async def main():
     # clearing the rota for time off: one tap cancels the listed jobs, undo restores them
     def booked_jobs():
         return [j for j in DB["scheduled_jobs"] if j.get("status") == "scheduled" and not j.get("visit_id")
-                and j["starts_at"] >= J.utc(datetime.now(J.TZ))]
+                and j["starts_at"] >= J.utc(datetime.now(J.TZ) + timedelta(minutes=2))]  # not one starting mid-test
     DB["scheduled_jobs"].append({"id": "j9", "client_id": "c2", "starts_at": J.utc(now + timedelta(days=3)),
                                  "duration_minutes": 60, "status": "scheduled", "notes": None, "visit_id": None})
     booked = booked_jobs()
