@@ -2,41 +2,104 @@
   {
     "name": "them = the list just shown, not older messages",
     "text": "Raise them all",
-    "clients": ["Anna and Mark Dale", "Colin Webb", "Rose Patel", "Joan Fisher", "Sandy"],
-    "recent": ["invoice Joan Fisher", "invoice Sandy", "what's not invoiced"],
+    "clients": [
+      "Anna and Mark Dale",
+      "Colin Webb",
+      "Rose Patel",
+      "Joan Fisher",
+      "Sandy"
+    ],
+    "recent": [
+      "invoice Joan Fisher",
+      "invoice Sandy",
+      "what's not invoiced"
+    ],
     "last_answer": "Not invoiced yet: £1,160.00\n\n• Anna and Mark Dale: £810.00\n• Colin Webb: £192.50\n• Rose Patel: £157.50",
-    "commands": ["^invoice\\b.*anna and mark", "^invoice\\b.*colin", "^invoice\\b.*rose"]
+    "commands": [
+      "^invoice\\b.*anna and mark",
+      "^invoice\\b.*colin",
+      "^invoice\\b.*rose"
+    ]
+  },
+  {
+    "name": "the same, in words only the AI can read",
+    "text": "get invoices done for those people please",
+    "clients": [
+      "Anna and Mark Dale",
+      "Colin Webb",
+      "Rose Patel",
+      "Joan Fisher",
+      "Sandy"
+    ],
+    "recent": [
+      "invoice Joan Fisher",
+      "invoice Sandy",
+      "what's not invoiced"
+    ],
+    "last_answer": "Not invoiced yet: £1,160.00\n\n• Anna and Mark Dale: £810.00\n• Colin Webb: £192.50\n• Rose Patel: £157.50",
+    "commands": [
+      "^invoice\\b.*anna and mark",
+      "^invoice\\b.*colin",
+      "^invoice\\b.*rose"
+    ]
   },
   {
     "name": "both = the two who owe",
     "text": "chase them both",
-    "clients": ["Colin Webb", "Rose Patel", "Joan Fisher"],
-    "recent": ["log 3 hours at Joan Fisher"],
+    "clients": [
+      "Colin Webb",
+      "Rose Patel",
+      "Joan Fisher"
+    ],
+    "recent": [
+      "log 3 hours at Joan Fisher"
+    ],
     "last_answer": "Owed: £350.00\n\n• Colin Webb: £192.50\n• Rose Patel: £157.50",
-    "commands": ["^chase\\b.*colin", "^chase\\b.*rose"]
+    "commands": [
+      "^chase\\b.*colin",
+      "^chase\\b.*rose"
+    ]
   },
   {
     "name": "two jobs in one message",
     "text": "did 3 hrs at roses today and invoice colin",
-    "clients": ["Colin Webb", "Rose Patel", "Joan Fisher"],
-    "commands": ["^log 3 ?h.*rose", "^invoice\\b.*colin"]
+    "clients": [
+      "Colin Webb",
+      "Rose Patel",
+      "Joan Fisher"
+    ],
+    "commands": [
+      "^log 3 ?h.*rose",
+      "^invoice\\b.*colin"
+    ]
   },
   {
     "name": "clearing the rota is for the team",
     "text": "can you remove everything from the rota while I'm away",
-    "clients": ["Colin Webb", "Rose Patel"],
+    "clients": [
+      "Colin Webb",
+      "Rose Patel"
+    ],
     "team": true
   },
   {
     "name": "one cancellation",
     "text": "rose isnt happening tomorrow, she cancelled",
-    "clients": ["Colin Webb", "Rose Patel"],
-    "commands": ["rose.*cancel|cancel.*rose"]
+    "clients": [
+      "Colin Webb",
+      "Rose Patel"
+    ],
+    "commands": [
+      "rose.*cancel|cancel.*rose"
+    ]
   },
   {
     "name": "an email is for the team",
     "text": "write a nice email to a customer saying we're shut over Christmas",
-    "clients": ["Colin Webb", "Rose Patel"],
+    "clients": [
+      "Colin Webb",
+      "Rose Patel"
+    ],
     "team": true
   }
 ]

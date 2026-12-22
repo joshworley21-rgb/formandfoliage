@@ -424,7 +424,7 @@ def _remembered(fn):
     async def wrapper(self, *args, **kwargs):
         text = await fn(self, *args, **kwargs)
         if isinstance(text, str):
-            self.last_list = (time.time(), text[:1200])
+            self.last_list = (time.time(), text)
         return text
     wrapper.__name__ = fn.__name__
     wrapper.__doc__ = fn.__doc__
@@ -1399,6 +1399,48 @@ def points_elsewhere(text, commands):
         names = re.findall(r"\b[A-Z][a-z]{2,}", command)
         return not names or any(n.lower() in said or n.lower() + "s" in said for n in names)
     return not all(named(c) for c in commands)
+
+
+# "Raise them all", "invoice those", "chase them both": worked out from the list
+# the bot showed, never by the AI.
+THEM_RE = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|yes|yeah|right|please|can you|could you|go ahead and)[\s,]+)*"
+    r"(?:(?P<inv>raise|invoice|bill)|(?P<chase>chase(?: up)?|nudge))\s+(?:up\s+)?"
+    r"(?:(?:all\s+(?:of\s+)?)?(?:them|those|these)(?:\s+(?P<both>both)|\s+all)?|(?P<both2>both)(?:\s+of\s+(?:them|those))?|all|the lot)"
+    r"(?:\s+(?:up|please|pls|now|invoices|for me))*\s*[.!]*\s*$", re.IGNORECASE)
+_PLURAL_RE = re.compile(r"\b(?:them|those|these|both|all|the lot)\b", re.IGNORECASE)
+
+
+def listed_names(text):
+    """The clients in a "• Name: £x" or "• Name · JW-0022: £x" list, in order, once each."""
+    names = [re.split(r" · |: £", line[2:])[0].strip() for line in (text or "").splitlines()
+             if line.startswith("• ") and ": £" in line]
+    return [n for n in dict.fromkeys(names) if n and n != "?"]
+
+
+def them_commands(text, last_answer):
+    """The commands "raise them all" stands for, given the list he was just shown.
+    None when it isn't that kind of message, or the list isn't the right one."""
+    m = THEM_RE.match(text)
+    if not m or not (last_answer or "").startswith("Not invoiced yet" if m.group("inv") else "Owed"):
+        return None
+    names = listed_names(last_answer)
+    if not names or ((m.group("both") or m.group("both2")) and len(names) != 2):
+        return None
+    return [f"{'invoice' if m.group('inv') else 'chase'} {n}" for n in names]
+
+
+def keep_to_list(text, steps, last_answer, clients):
+    """For other "them / those / all" wordings the AI read: drop steps for clients who
+    are neither in the list he was shown nor named in his message."""
+    listed = listed_names(last_answer)
+    if not listed or not _PLURAL_RE.search(text):
+        return steps
+    def stray(st):
+        command = norm(st.get("command") if isinstance(st.get("command"), str) else "")
+        named = [c for c in clients if norm(c) and norm(c) in command]
+        return bool(named) and not any(c in listed or norm(c).split()[0] in norm(text) for c in named)
+    return [st for st in steps if not stray(st)] or steps
 
 
 # A reply that says it can't (not "I can't see any jobs", which is an answer).
@@ -2426,6 +2468,8 @@ class Secretary:
                     return
 
             recent = self.recent_said(text)
+            if await self.do_them(msg, text):
+                return
             # Several jobs in one message: the interpreter splits them first, as the
             # parsers below would read "log 3h at Hazel and invoice Sunny" as one.
             if looks_multi(text) and await self.route_with_ai(update, context, msg, text, recent):
@@ -2448,6 +2492,32 @@ class Secretary:
             recent = []
         self.state.kv("recent_said", json.dumps((recent + [text[:300]])[-4:]))
         return recent
+
+    async def do_them(self, msg, text):
+        """"Raise them all": everyone on the list he was shown, after a Do it. With no
+        such list lately, show the current one first, so "them" is never a guess."""
+        m = THEM_RE.match(text)
+        if not m:
+            return False
+        commands = them_commands(text, self.last_answer())
+        if not commands:
+            now_list = await (self.crm.unbilled_text() if m.group("inv") else self.crm.owed_text())
+            await self.send(msg.reply_text, now_list)
+            commands = them_commands(text, now_list)
+            if not commands:
+                if listed_names(now_list):
+                    await msg.reply_text("Which ones? Say their names, or \"all of them\".")
+                return True
+        await self.ask_do_it(msg, text, commands)
+        return True
+
+    async def ask_do_it(self, msg, text, commands):
+        go = self.state.put({"t": "route_do", "text": text, "commands": commands})
+        nope = self.state.put({"t": "route_no", "text": text})
+        await msg.reply_text("🧠 Reading that as:\n" + "\n".join(f"• {c}" for c in commands),
+                             reply_markup=InlineKeyboardMarkup([[
+                                 InlineKeyboardButton("✓ Do it", callback_data=go),
+                                 InlineKeyboardButton("✗ Not that", callback_data=nope)]]))
 
     def last_answer(self):
         """The bot's last list of clients or figures, if under half an hour old."""
@@ -2493,7 +2563,7 @@ class Secretary:
                 route = await asyncio.wait_for(self.sb.fn("bot-route", {
                     "text": text, "today": datetime.now(TZ).date().isoformat(),
                     "clients": names, "recent": recent, "examples": self.learned()[-25:],
-                    "last_answer": self.last_answer(),
+                    "last_answer": self.last_answer()[:1200],
                 }), timeout=25)
             except Exception:
                 log.warning("Interpreter unavailable", exc_info=True)
@@ -2503,6 +2573,8 @@ class Secretary:
             await msg.reply_text(question)
             return True
         steps = [st for st in route.get("steps") or [] if isinstance(st, dict)][:6]
+        if not known:
+            steps = keep_to_list(text, steps, self.last_answer(), names)
         commands = [st["command"].strip() for st in steps if isinstance(st.get("command"), str) and st["command"].strip()]
         # Rewording a message into itself would only fail the same way again.
         if not steps or (len(steps) == 1 and commands and norm(commands[0]) == norm(text)):
@@ -2534,11 +2606,7 @@ class Secretary:
                     self.missed(text, f"couldn't do “{c}”")
                     await msg.reply_text(f"I couldn't do “{c}”. Try it in other words?")
             return True
-        go = self.state.put({"t": "route_do", "text": text, "commands": commands})
-        nope = self.state.put({"t": "route_no", "text": text})
-        await msg.reply_text("🧠 Reading that as:\n" + listing, reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("✓ Do it", callback_data=go),
-            InlineKeyboardButton("✗ Not that", callback_data=nope)]]))
+        await self.ask_do_it(msg, text, commands)
         return True
 
     async def cmd_month(self, update, context):
@@ -5009,6 +5077,15 @@ async def _replay(self):
     cases = json.loads(REPLAY_FILE.read_text())
     passed, wrong, unreachable = 0, [], 0
     for case in cases:
+        # Read it the way a real message is: the bot's own rules first, then the AI.
+        own = them_commands(case["text"], case.get("last_answer", ""))
+        if own:
+            route = {"steps": [{"command": c} for c in own]}
+            if replay_ok(case, route):
+                passed += 1
+            else:
+                wrong.append(f"• “{case['text']}”\n   read as: {'; '.join(own)[:200]}")
+            continue
         got = None
         for _ in range(2):  # one retry: a single odd answer isn't news
             try:
@@ -5018,6 +5095,8 @@ async def _replay(self):
             except Exception:
                 log.warning("Replay: the interpreter didn't answer", exc_info=True)
                 continue
+            got["steps"] = keep_to_list(case["text"], [st for st in got.get("steps") or [] if isinstance(st, dict)],
+                                        case.get("last_answer", ""), case["clients"])
             if replay_ok(case, got):
                 break
         if got is None:

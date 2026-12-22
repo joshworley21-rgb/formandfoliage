@@ -1,5 +1,5 @@
 """Drives the bot against a pretend Supabase and Telegram to check each path."""
-import asyncio, base64, json, os, re, sys, tempfile, uuid
+import asyncio, base64, json, os, re, sys, tempfile, time, uuid
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace as NS
 from urllib.parse import parse_qsl, urlparse
@@ -435,7 +435,32 @@ async def main():
     # acting on several clients waits for Do it, and "them" is never remembered
     J_LIST = ["invoice Hazel Brooks", "invoice Tom Fisher"]
     assert J.steps_need_ok(J_LIST) and not J.steps_need_ok(J_LIST[:1]) and not J.steps_need_ok(["who owes me", "what's on tomorrow"])
-    ROUTE.append({"steps": [{"command": c} for c in J_LIST], "question": None, "team": False})
+    # "them" is the list just shown, worked out without the AI, however many clients there are
+    LIST = "Not invoiced yet: £967.50\n\n• Hazel Brooks: £810.00\n• Tom Fisher: £157.50"
+    OWED = "Owed: £90.00 on 3 invoices\n\n• Tom Fisher · JW-1: £30.00 ⚠️ overdue\n   👀 seen\n• Tom Fisher · JW-2: £30.00\n• Rose Patel · JW-3: £30.00"
+    for words in ("Raise them all", "invoice them all please", "ok bill all of them", "raise those", "invoice both", "bill the lot"):
+        assert J.them_commands(words, LIST) == J_LIST, words
+    assert J.them_commands("chase them both", OWED) == ["chase Tom Fisher", "chase Rose Patel"]
+    assert J.them_commands("chase them all", LIST) is None and J.them_commands("raise them all", "") is None
+    for words in ("invoice Hazel", "raise Hazel's rate", "invoice all visits to sunny", "bill Tom £250 for the fence", "raise all my rates"):
+        assert not J.THEM_RE.match(words), words
+    # other wordings: anyone the AI adds from outside the list is dropped
+    everyone = ["Hazel Brooks", "Tom Fisher", "Rose Patel"]
+    guess = [{"command": f"invoice {n}"} for n in everyone]
+    assert J.keep_to_list("get those people invoiced", guess, LIST, everyone) == guess[:2]
+    assert J.keep_to_list("get those invoiced and rose too", guess, LIST, everyone) == guess
+    assert J.keep_to_list("log 2 hours for her", guess[2:], LIST, everyone) == guess[2:]
+    s.crm.last_list = (time.time(), LIST); n_calls = len(CALLS)
+    await s.on_text(upd(Msg("raise them all")), ctx)
+    assert not [c for c in CALLS[n_calls:] if c[1].startswith("/functions/")], "no AI needed"
+    assert "• invoice Hazel Brooks\n• invoice Tom Fisher" in out[0][0], out
+    show("raise them all = the list")
+    # with no list lately, he's shown the current one first
+    s.crm.last_list = (0.0, "")
+    await s.on_text(upd(Msg("raise them all")), ctx)
+    assert out[0][0].startswith(("Not invoiced yet", "Nothing waiting")), out
+    show("raise them all, with nothing shown lately")
+    s.crm.last_list = (time.time(), LIST)
     await s.on_text(upd(Msg("raise them all")), ctx)
     assert [b[0] for b in buttons()] == ["✓ Do it", "✗ Not that"] and len(out) == 1, out
     await press(dict(buttons())["✓ Do it"], Msg(out[-1][0]))
@@ -495,8 +520,8 @@ async def main():
     s.sb.fn = always_team
     passed, total, wrong, unreachable = await s.replay()
     s.sb.fn = keep_fn
-    assert total == len(cases) and passed == sum(bool(c.get("team")) for c in cases) and len(wrong) == total - passed and not unreachable
-    assert "Raise them all" in J.replay_text((passed, total, wrong, unreachable))
+    assert total == len(cases) and passed == sum(bool(c.get("team") or J.them_commands(c["text"], c.get("last_answer", ""))) for c in cases) and len(wrong) == total - passed and not unreachable
+    assert "for those people" in J.replay_text((passed, total, wrong, unreachable))
     out.clear()
 
     # everyday questions answered straight away, without the team

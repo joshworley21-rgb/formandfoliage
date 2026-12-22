@@ -129,7 +129,9 @@ Rules:
   Write dates as he said them, or as "on 4 Dec" style.
 - "it", "her", "them", "all", "those", "same again" refer first to the
   bot's last answer (when given), then to his recent messages. "Raise them
-  all" after a list of clients means one step per client in that list.
+  all" after a list of clients means one step per client in that list and
+  nobody else. The Clients list is every client he has: it's there for
+  spelling names, and is never what "them" or "all" means.
 - Clearing or emptying the rota ("remove everything while I'm away") is the
   team's job, never a cancellation per client: return "team": true.
 - If nothing above fits (an email to draft, an enquiry, advice, chat, a
