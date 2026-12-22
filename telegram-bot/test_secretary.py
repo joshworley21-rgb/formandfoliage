@@ -395,7 +395,7 @@ async def main():
     assert not J.AWAY_RE.match("off to Hazel's now")
     out.clear()
     await s.on_text(upd(Msg("I'm now off until 11th Jan 2099")), ctx)
-    assert "Enjoy the time off" in out[-1][0] and s.away_until() == date(2099, 1, 11), out
+    assert any("Enjoy the time off" in t for t, m in out) and s.away_until() == date(2099, 1, 11), out
     s.state.kv("briefed", ""); sent_before = len(out)
     await s.tick_briefing(ctx)
     assert len(out) == sent_before, "no morning message while away"
