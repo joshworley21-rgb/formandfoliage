@@ -450,6 +450,21 @@ async def main():
     assert J.keep_to_list("get those people invoiced", guess, LIST, everyone) == guess[:2]
     assert J.keep_to_list("get those invoiced and rose too", guess, LIST, everyone) == guess
     assert J.keep_to_list("log 2 hours for her", guess[2:], LIST, everyone) == guess[2:]
+    # only wrong names left: everyone on the list to invoice, but nothing else is guessed
+    assert J.keep_to_list("get invoices done for those people please", guess[2:], LIST, everyone) == guess[:2]
+    assert J.keep_to_list("invoice those people", [{"command": "invoice Nobody Known"}], LIST, everyone) == guess[:2]
+    assert J.keep_to_list("invoice those people", [{"command": "invoice Hazel"}], LIST, everyone) == [{"command": "invoice Hazel"}]
+    assert J.keep_to_list("cancel those", [{"command": "Rose Patel cancelled"}], LIST, everyone) == []
+    assert J.keep_to_list("do those", [], LIST, everyone) == []
+    assert J.recent_for("invoice those people", ["invoice Rose"], LIST) == [] and J.recent_for("and her too", ["x"], LIST) == ["x"]
+    assert J.recent_for("invoice those people", ["x"], "") == ["x"]
+    # the whole way through, with the AI naming the wrong person
+    s.crm.last_list = (time.time(), LIST)
+    ROUTE.append({"steps": [{"command": "invoice Rose Patel"}], "question": None, "team": False})
+    await s.on_text(upd(Msg("get invoices done for those people please")), ctx)
+    assert "• invoice Hazel Brooks\n• invoice Tom Fisher" in out[-1][0] and "Rose" not in out[-1][0], out
+    assert [c for c in CALLS if c[1] == "/functions/v1/bot-route"][-1][3]["recent"] == []
+    show("those people = the list, even when the AI says otherwise")
     s.crm.last_list = (time.time(), LIST); n_calls = len(CALLS)
     await s.on_text(upd(Msg("raise them all")), ctx)
     assert not [c for c in CALLS[n_calls:] if c[1].startswith("/functions/")], "no AI needed"

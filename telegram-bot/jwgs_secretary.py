@@ -1432,15 +1432,33 @@ def them_commands(text, last_answer):
 
 def keep_to_list(text, steps, last_answer, clients):
     """For other "them / those / all" wordings the AI read: drop steps for clients who
-    are neither in the list he was shown nor named in his message."""
+    are neither in the list he was shown nor named in his message. If that leaves
+    nobody to invoice or chase, he meant everyone on the list."""
     listed = listed_names(last_answer)
     if not listed or not _PLURAL_RE.search(text):
         return steps
     def stray(st):
         command = norm(st.get("command") if isinstance(st.get("command"), str) else "")
+        who = re.match(r"(?:invoice|chase) (.+)", command)
+        if who:  # any name at all, known client or not, must be on the list or in his words
+            first = who.group(1).split()[0]
+            return first not in norm(text).split() and not any(norm(n).split()[:1] == [first] for n in listed)
         named = [c for c in clients if norm(c) and norm(c) in command]
         return bool(named) and not any(c in listed or norm(c).split()[0] in norm(text) for c in named)
-    return [st for st in steps if not stray(st)] or steps
+    kept = [st for st in steps if not stray(st)]
+    if kept or not steps:
+        return kept
+    verbs = {(st.get("command") or "").split(" ")[0].lower() for st in steps}
+    if len(verbs) == 1 and verbs <= {"invoice", "chase"}:
+        verb = verbs.pop()
+        return [{"command": f"{verb} {n}"} for n in listed]
+    return []
+
+
+def recent_for(text, recent, last_answer):
+    """His earlier messages, for "her too". Left out when "them" is the list he was
+    just shown: old names there only lead the AI astray."""
+    return [] if _PLURAL_RE.search(text) and listed_names(last_answer) else recent
 
 
 # A reply that says it can't (not "I can't see any jobs", which is an answer).
@@ -2562,7 +2580,7 @@ class Secretary:
                 names = [c["name"] for c in await self.crm.clients() if c.get("active", True)]
                 route = await asyncio.wait_for(self.sb.fn("bot-route", {
                     "text": text, "today": datetime.now(TZ).date().isoformat(),
-                    "clients": names, "recent": recent, "examples": self.learned()[-25:],
+                    "clients": names, "recent": recent_for(text, recent, self.last_answer()), "examples": self.learned()[-25:],
                     "last_answer": self.last_answer()[:1200],
                 }), timeout=25)
             except Exception:
@@ -5091,7 +5109,7 @@ async def _replay(self):
             try:
                 got = await asyncio.wait_for(self.sb.fn("bot-route", {
                     "text": case["text"], "today": datetime.now(TZ).date().isoformat(), "clients": case["clients"],
-                    "recent": case.get("recent", []), "last_answer": case.get("last_answer", ""), "examples": []}), timeout=60)
+                    "recent": recent_for(case["text"], case.get("recent", []), case.get("last_answer", "")), "last_answer": case.get("last_answer", ""), "examples": []}), timeout=60)
             except Exception:
                 log.warning("Replay: the interpreter didn't answer", exc_info=True)
                 continue
