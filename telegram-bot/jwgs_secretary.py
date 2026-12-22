@@ -106,6 +106,7 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
+from telegram.error import BadRequest, NetworkError
 
 TZ = ZoneInfo("Europe/London")
 log = logging.getLogger("jwgs")
@@ -1373,6 +1374,43 @@ def needs_ok(command):
     return not _SAFE_RE.search(command)
 
 
+# Only looks something up: harmless however many there are.
+_READS_RE = re.compile(
+    r"^\s*(?:what|who|when|where|which|how|am i|is|are|any|show|list|rates?|quotes?)\b|\?\s*$"
+    r"|\b(?:phone|number|address)\s*$", re.IGNORECASE)
+
+
+def steps_need_ok(commands):
+    """A guess waits for Do it if it would change something, or act more than once."""
+    return any(needs_ok(c) for c in commands) or sum(not _READS_RE.search(c) for c in commands) > 1
+
+
+# "Raise them all" means someone different every time, so it's never remembered.
+_POINTS_RE = re.compile(r"\b(?:them|those|these|they|her|him|it|both|same|the lot|all)\b", re.IGNORECASE)
+
+
+def points_elsewhere(text, commands):
+    """True when the wording leans on what was said before: it points at something,
+    and a client the commands name isn't in it."""
+    if not _POINTS_RE.search(text):
+        return False
+    said = set(re.findall(r"[a-z]{3,}", text.lower()))
+    def named(command):
+        names = re.findall(r"\b[A-Z][a-z]{2,}", command)
+        return not names or any(n.lower() in said or n.lower() + "s" in said for n in names)
+    return not all(named(c) for c in commands)
+
+
+# A reply that says it can't (not "I can't see any jobs", which is an answer).
+CANT_RE = re.compile(
+    r"\b(?:i|we)(?:'m| am|'re| are)? (?:can'?t|cannot|couldn'?t|could not|unable to|not able to|don'?t have (?:a way|access|the tools?))\b"
+    r"(?! (?:see|find) any)", re.IGNORECASE)
+
+
+def says_cant(text):
+    return bool(CANT_RE.search((text or "").replace("’", "'")))
+
+
 def month_range(which, today):
     first = today.replace(day=1)
     if which == "last month":
@@ -1652,6 +1690,8 @@ class State:
                 CREATE TABLE IF NOT EXISTS goals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, kind TEXT NOT NULL,
                     data TEXT, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', note_id TEXT);
+                CREATE TABLE IF NOT EXISTS misses (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, asked TEXT NOT NULL, why TEXT NOT NULL);
             """)
 
     def db(self):
@@ -1766,6 +1806,18 @@ AWAY_RE = re.compile(
     r"^\s*(?:i'?m|i am|we'?re|we are)\s+(?:now\s+|going\s+)?(?:off|away|on holiday|on leave|not working|closed|shut)"
     r"(?:\s+(?:work|for christmas|for the holidays))?\s+(?:until|till|til|to|through|up to|back on|back)\s+(?P<when>.+?)[.!]*\s*$",
     re.IGNORECASE)
+# "Book me off till the 4th", "I'm off now, not working till the 4th, can you clear the rota"
+AWAY2_RE = re.compile(
+    r"^\s*(?:(?:please\s+|can you\s+|could you\s+)?(?:book|put|mark)\s+me\s+(?:down\s+)?(?:as\s+)?(?:off|away|on holiday)(?:\s+work)?"
+    r"|(?:(?:i'?m|i am)\s+(?:off|away|on holiday)(?:\s+now)?[\s,.]+(?:and\s+)?)?(?:i'?m\s+|i am\s+)?not\s+(?:working|back|in))"
+    r"\s+(?:until|till|til)\s+(?P<when>[^,.?!]+?)"
+    r"(?:[\s,.]+(?:(?:and|so|please|can you|could you|then)\s+)*(?:clear|remove|cancel|empty|take)\b[^?!.]*"
+    r"\b(?:rota|diary|schedule|calendar|jobs|everything)\b[^?!.]*)?[\s.!?]*$", re.IGNORECASE)
+TIME_OFF_Q = re.compile(
+    r"^\s*(?:what|which|how much)\s+(?:time off|holidays?|days? off|leave)\b(?=.*\b(?:i|i'?ve|me|my)\b)[^?]*\??\s*$"
+    r"|^\s*(?:have i got|do i have|have you booked(?: me)?)\s+(?:any\s+)?(?:time off|holidays?|days? off)\b[^?]*\??\s*$"
+    r"|^\s*(?:when am i back(?: at work| to work)?|(?:until |till )?when am i off(?: until| till)?|how long am i off(?: for)?"
+    r"|am i (?:booked )?off(?: now| work)?)\s*\??\s*$", re.IGNORECASE)
 BACK_RE = re.compile(r"^\s*(?:i'?m|i am|we'?re)\s+back(?:\s+(?:at work|to work|now))?[.!]*\s*$", re.IGNORECASE)
 
 
@@ -2117,7 +2169,39 @@ class Secretary:
     async def fail(self, update, e):
         log.exception("Failed")
         msg = str(e) if isinstance(e, CrmError) else f"Something went wrong ({type(e).__name__})."
+        self.missed(update.effective_message.text or "", msg)
         await update.effective_message.reply_text(f"Sorry, {msg[0].lower() + msg[1:]}")
+
+    def missed(self, asked, why):
+        """Something he asked for that didn't happen: kept for Friday's list."""
+        try:
+            with self.state.db() as c:
+                c.execute("INSERT INTO misses(at,asked,why) VALUES(?,?,?)",
+                          (datetime.now(TZ).isoformat(timespec="minutes"), " ".join((asked or "").split())[:160],
+                           " ".join((why or "").split())[:200]))
+                c.execute("DELETE FROM misses WHERE id NOT IN (SELECT id FROM misses ORDER BY id DESC LIMIT 200)")
+        except sqlite3.Error:
+            log.warning("Couldn't note a miss", exc_info=True)
+
+    def note_cant(self, asked, row):
+        content = row.get("content") or ""
+        if says_cant(content):
+            self.missed(asked, content)
+
+    def misses_text(self, since_id=0):
+        """(text, last id) for what couldn't be done since then; text is '' when nothing."""
+        with self.state.db() as c:
+            rows = c.execute("SELECT * FROM misses WHERE id>? ORDER BY id", (since_id,)).fetchall()
+        if not rows:
+            return "", since_id
+        seen = {}
+        for r in rows:
+            n, _ = seen.get(norm(r["asked"]), (0, None))
+            seen[norm(r["asked"])] = (n + 1, r)
+        lines = [f"• “{r['asked'] or '?'}”" + (f" (×{n})" if n > 1 else "") + f"\n   {r['why'][:110]}"
+                 for n, r in list(seen.values())[-12:]]
+        more = f"\n…and {len(seen) - 12} more" if len(seen) > 12 else ""
+        return "🧩 Things I couldn't do for you:\n" + "\n".join(lines) + more, rows[-1]["id"]
 
     def owner_chat(self):
         v = self.state.kv("owner_chat")
@@ -2374,14 +2458,15 @@ class Secretary:
 
     def learned(self):
         try:
-            return json.loads(self.state.kv("route_examples") or "[]")
+            saved = json.loads(self.state.kv("route_examples") or "[]")
         except ValueError:
             return []
+        return [e for e in saved if not points_elsewhere(e["text"], e["commands"])]
 
     def learn(self, text, commands):
         """Remember that this wording meant these commands (he confirmed it)."""
         key = norm(text)
-        if not key or not commands:
+        if not key or not commands or points_elsewhere(text, commands):
             return
         kept = [e for e in self.learned() if norm(e["text"]) != key]
         kept.append({"text": text.strip()[:300], "commands": [c[:300] for c in commands][:6]})
@@ -2440,12 +2525,13 @@ class Secretary:
             return done > 0
 
         listing = "\n".join(f"• {c}" for c in commands)
-        if known or not any(needs_ok(c) for c in commands):
+        if known or not steps_need_ok(commands):
             await msg.reply_text(("🧠 Like last time:\n" if known else "🧠 Reading that as:\n") + listing)
             for c in commands:
                 if await self.try_known(update, context, msg, c):
                     done += 1
                 else:
+                    self.missed(text, f"couldn't do “{c}”")
                     await msg.reply_text(f"I couldn't do “{c}”. Try it in other words?")
             return True
         go = self.state.put({"t": "route_do", "text": text, "commands": commands})
@@ -2471,6 +2557,7 @@ class Secretary:
             if await self.try_known(update, context, msg, c):
                 ran.append(c)
             else:
+                self.missed(data["text"], f"couldn't do “{c}”")
                 await msg.reply_text(f"I couldn't do “{c}”. Try it in other words?")
         if ran and len(ran) == len(data["commands"]):
             self.learn(data["text"], ran)
@@ -3264,7 +3351,10 @@ class Secretary:
             await self.end_away()
             await msg.reply_text("👋 Welcome back. Morning and evening messages are on again.")
             return True
-        m = AWAY_RE.match(text)
+        if TIME_OFF_Q.match(text):
+            await self.tell_time_off(msg.reply_text)
+            return True
+        m = AWAY2_RE.match(text) or AWAY_RE.match(text)
         if not m:
             return False
         back = parse_day(m.group("when"), today)
@@ -3282,19 +3372,31 @@ class Secretary:
                 mine = [n for n in data.get("notes", []) if n.get("content") == note]
                 if mine:
                     self.state.kv("away_note", mine[-1]["id"])
+            told = True
         except Exception:
-            log.warning("Couldn't tell the team about the time off", exc_info=True)
+            log.error("Couldn't tell the team about the time off", exc_info=True)
+            told = False
         self.did(f"Off until {back:%a %-d %b}")
         await msg.reply_text(
             f"🌴 Enjoy the time off. You're back {back:%A %-d %B}.\n\n"
             "Till then:\n"
             "• No 7am, 6pm or Friday messages\n"
             "• New enquiries, missed calls, urgent things and your reminders still come through\n"
-            "• The team knows not to book anything before you're back\n"
+            + ("• The team knows not to book anything before you're back\n" if told else
+               "• ⚠️ I couldn't tell the team, so say it again later or they may offer dates\n") +
             "• Their other updates wait for your first morning back\n\n"
             "Back early? Just say \"I'm back\".")
         await self.offer_clear_rota(msg.reply_text, back)
         return True
+
+    async def tell_time_off(self, send):
+        """What's saved and what's booked, read from the data: never the AI's word for it."""
+        back = self.away_until()
+        if not back:
+            await send("You've no time off saved with me. Say \"I'm off until 4 January\" to book it.")
+            return
+        await send(f"🌴 You're off until {back:%A %-d %B %Y}. Wrong day? Say \"I'm off until …\" again.")
+        await self.offer_clear_rota(send, back)
 
     async def offer_clear_rota(self, send, back):
         """Jobs still booked from now until he's back: one tap cancels them all."""
@@ -3307,9 +3409,11 @@ class Secretary:
                 "order": "starts_at", "limit": "200",
             })
         except Exception:
-            log.warning("Couldn't check the rota for the time off", exc_info=True)
+            log.error("Couldn't check the rota for the time off", exc_info=True)
+            await send("⚠️ I couldn't check the rota, so there may still be jobs booked before then.")
             return
         if not rows:
+            await send("🗓️ I've checked the rota: nothing is booked before then.")
             return
         names = {}
         for j in rows:
@@ -3351,8 +3455,10 @@ class Secretary:
                      and datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")) > asked]
             if fresh:
                 for r in fresh:
+                    self.note_cant(msg.text or "", r)
                     await self.show_row(send, r)
                 return
+        self.missed(msg.text or "", "the team never answered")
         await send("Sorry, that one didn't get an answer. Try asking again, or more simply.")
 
     async def start_new_client(self, msg, nc):
@@ -3618,6 +3724,7 @@ class Secretary:
             await update.effective_message.reply_text("The team didn't answer. Try again in a minute.")
             return
         for row in replies:
+            self.note_cant(text, row)
             await self.show_row(update.effective_message.reply_text, row)
 
     @staticmethod
@@ -3947,6 +4054,7 @@ class Secretary:
                 await self.run_routed(update, context, msg, data)
             elif t == "route_no":
                 await msg.edit_text(f"{msg.text}\n✗ Not that")
+                self.missed(data["text"], "read it wrong")
                 self.state.kv("correcting", data["text"])
                 await msg.reply_text("What did you mean? Say it the usual way, e.g. “log 3 hours at Hazel”, "
                                      "and I'll remember it for next time.")
@@ -4613,6 +4721,10 @@ async def _tick_weekly(self, context):
             await context.bot.send_message(chat, "\n".join(goals))
     except Exception:
         log.exception("Weekly summary failed")
+    text, last = self.misses_text(int(self.state.kv("misses_told") or 0))
+    if text:
+        await context.bot.send_message(chat, text)
+        self.state.kv("misses_told", str(last))
 
 
 async def _tick_monthly(self, context):
@@ -4814,6 +4926,161 @@ async def _post_init(self, app):
             log.warning("Couldn't send the restart note", exc_info=True)
 
 
+class AlertHandler(logging.Handler):
+    """Errors in the log, kept for the owner: tick_alerts sends them."""
+
+    # He's already told about these in the chat.
+    TOLD = {"Failed", "Button failed"}
+
+    def __init__(self):
+        super().__init__(level=logging.ERROR)
+        self.waiting = []
+
+    def emit(self, record):
+        try:
+            error = record.exc_info[1] if record.exc_info else None
+            # A dropped connection to Telegram or the CRM comes and goes;
+            # tick_health already speaks up when the CRM stays away.
+            blip = isinstance(error, (httpx.TransportError, NetworkError)) and not isinstance(error, BadRequest)
+            if blip or record.getMessage() in self.TOLD:
+                return
+            what = record.getMessage().splitlines()[0][:160]
+            why = f"{type(error).__name__}: {error}"[:200] if error else ""
+            # Never repeat the bot's token or a key back into a chat.
+            text = re.sub(r"\d{6,}:[\w-]{30,}|eyJ[\w.-]{20,}|(?i:bearer)\s+\S+", "[hidden]", f"{what}\n{why}".strip())
+            if len(self.waiting) < 20:
+                self.waiting.append(text)
+        except Exception:  # an alert must never cause an error of its own
+            pass
+
+
+ALERTS = AlertHandler()
+
+
+async def _on_error(self, update, context):
+    """Anything no other code caught. The log line reaches the owner through ALERTS."""
+    log.error("Something in the bot broke", exc_info=context.error)
+
+
+async def _tick_alerts(self, context):
+    """New errors as one message; the same one at most every 6 hours."""
+    if not ALERTS.waiting:
+        return
+    waiting, ALERTS.waiting = ALERTS.waiting, []
+    chat = self.owner_chat()
+    try:
+        told = {k: at for k, at in json.loads(self.state.kv("alerts_told") or "{}").items() if time.time() - at < 6 * 3600}
+    except ValueError:
+        told = {}
+    fresh = [t for t in dict.fromkeys(waiting) if t not in told]
+    if not chat or not fresh:
+        return
+    try:
+        await context.bot.send_message(
+            chat, "⚠️ Something went wrong in the background:\n\n" + "\n\n".join(f"• {t}" for t in fresh[:5]))
+    except Exception:
+        log.warning("Couldn't send an alert", exc_info=True)
+        ALERTS.waiting = (fresh + ALERTS.waiting)[:20]
+        return
+    self.state.kv("alerts_told", json.dumps({**told, **{t: time.time() for t in fresh}}))
+
+
+REPLAY_FILE = Path(__file__).resolve().parent / "replay.json"
+
+
+def replay_ok(case, route):
+    """Does this reading match what the message should mean?"""
+    commands = [st["command"].strip() for st in route.get("steps") or []
+                if isinstance(st, dict) and isinstance(st.get("command"), str)]
+    if case.get("team"):
+        return bool(route.get("team")) and not route.get("steps")
+    left = list(commands)
+    for wanted in case["commands"]:
+        hit = next((c for c in left if re.search(wanted, c, re.IGNORECASE)), None)
+        if not hit:
+            return False
+        left.remove(hit)
+    return not left and len(commands) == len(route.get("steps") or [])
+
+
+async def _replay(self):
+    """Messages that were once misread, read again by the live AI. Made-up clients, and
+    nothing is run. Returns (passed, total, wrong, unreachable)."""
+    cases = json.loads(REPLAY_FILE.read_text())
+    passed, wrong, unreachable = 0, [], 0
+    for case in cases:
+        got = None
+        for _ in range(2):  # one retry: a single odd answer isn't news
+            try:
+                got = await asyncio.wait_for(self.sb.fn("bot-route", {
+                    "text": case["text"], "today": datetime.now(TZ).date().isoformat(), "clients": case["clients"],
+                    "recent": case.get("recent", []), "last_answer": case.get("last_answer", ""), "examples": []}), timeout=60)
+            except Exception:
+                log.warning("Replay: the interpreter didn't answer", exc_info=True)
+                continue
+            if replay_ok(case, got):
+                break
+        if got is None:
+            unreachable += 1
+        elif replay_ok(case, got):
+            passed += 1
+        else:
+            read = "; ".join(str(st.get("command") or st) for st in got.get("steps") or []) or \
+                got.get("question") or "passed to the team"
+            wrong.append(f"• “{case['text']}”\n   read as: {read[:200]}")
+    return passed, len(cases), wrong, unreachable
+
+
+def replay_text(result):
+    passed, total, wrong, unreachable = result
+    lines = [f"🧪 Past mistakes, tried again: {passed} of {total} read right."]
+    if wrong:
+        lines += ["", "Wrong again:"] + wrong
+    if unreachable:
+        lines += ["", f"{unreachable} got no answer from the AI."]
+    return "\n".join(lines)
+
+
+async def _tick_replay(self, context):
+    """Each night, quietly: he only hears about it when something is misread again."""
+    now = datetime.now(TZ)
+    if now.hour != 4 or self.state.kv("replay_day") == now.date().isoformat():
+        return
+    self.state.kv("replay_day", now.date().isoformat())
+    result = await self.replay()
+    log.info("Replay: %s of %s right", result[0], result[1])
+    if (result[2] or result[3] == result[1]) and self.owner_chat():
+        self.state.kv("replay_news", replay_text(result))
+
+
+async def _tick_replay_news(self, context):
+    """The night's result, at a civil hour."""
+    news = self.state.kv("replay_news")
+    if news and datetime.now(TZ).hour >= 8 and self.owner_chat():
+        await context.bot.send_message(self.owner_chat(), news)
+        self.state.kv("replay_news", "")
+
+
+async def _cmd_selftest(self, update, context):
+    if not self.ok(update):
+        return
+    await update.message.reply_text("Trying past mistakes again. About half a minute…")
+    await update.message.reply_text(replay_text(await self.replay()))
+
+
+async def _cmd_misses(self, update, context):
+    if not self.ok(update):
+        return
+    await update.message.reply_text(self.misses_text()[0] or "Nothing on the list: I've managed everything you asked.")
+
+
+Secretary.on_error = _on_error
+Secretary.tick_alerts = _tick_alerts
+Secretary.replay = _replay
+Secretary.tick_replay = _tick_replay
+Secretary.tick_replay_news = _tick_replay_news
+Secretary.cmd_selftest = _cmd_selftest
+Secretary.cmd_misses = _cmd_misses
 Secretary.tick_weekly = _tick_weekly
 Secretary.tick_chasers = _tick_chasers
 Secretary.tick_monthly = _tick_monthly
@@ -5448,6 +5715,7 @@ for _name, _fn in {
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger().addHandler(ALERTS)
     s = Secretary()
     if not s.allowed:
         log.warning("ALLOWED_USER_IDS is empty: I'll only answer /whoami until you set it.")
@@ -5469,6 +5737,9 @@ def main():
     app.add_handler(CommandHandler("quotes", s.cmd_quotes))
     app.add_handler(CommandHandler("goals", s.cmd_goals))
     app.add_handler(CommandHandler("disk", s.cmd_disk))
+    app.add_handler(CommandHandler("selftest", s.cmd_selftest))
+    app.add_handler(CommandHandler("misses", s.cmd_misses))
+    app.add_error_handler(s.on_error)
     app.add_handler(CallbackQueryHandler(s.on_button))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, s.on_photo))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, s.on_voice))
@@ -5489,6 +5760,9 @@ def main():
     app.job_queue.run_repeating(s.tick_chasers, interval=60, first=35)
     app.job_queue.run_repeating(s.tick_auto_update, interval=600, first=120)
     app.job_queue.run_repeating(s.tick_backup, interval=900, first=90)
+    app.job_queue.run_repeating(s.tick_alerts, interval=60, first=45)
+    app.job_queue.run_repeating(s.tick_replay, interval=600, first=150)
+    app.job_queue.run_repeating(s.tick_replay_news, interval=600, first=50)
     log.info("JWGS Secretary running.")
     app.run_polling()
 

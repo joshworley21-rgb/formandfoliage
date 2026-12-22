@@ -26,3 +26,13 @@ jobs:
       - name: Tests (offline, against stand-ins)
         working-directory: telegram-bot
         run: python test_secretary.py
+      # A test that only passes at some hours blocks /update at the others.
+      - name: The same tests at other times of day and year
+        working-directory: telegram-bot
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq faketime
+          for at in "2026-12-22 00:20" "2026-12-22 06:16" "2026-12-25 13:00" \
+                    "2026-12-31 23:40" "2027-03-28 09:00" "2027-07-02 17:30"; do
+            echo "== $at"
+            faketime "$at:00" python test_secretary.py > out.log 2>&1 || { tail -n 25 out.log; exit 1; }
+          done

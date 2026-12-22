@@ -403,6 +403,102 @@ async def main():
     assert "Welcome back" in out[-1][0] and s.away_until() is None
     show("time off: quiet until back")
 
+    # the wordings that once went wrong are time off now, whatever's tacked on
+    for words in ("Book me off till the 4th January", "I'm off now, not working till the 4th can you remove everything from the rota",
+                  "I'm off till the 4th, clear the rota", "please book me off until 4 Jan 2099"):
+        m = J.AWAY2_RE.match(words) or J.AWAY_RE.match(words)
+        assert m and J.parse_day(m.group("when"), date(2026, 12, 20)).day == 4, words
+    for words in ("book Hazel off the list", "not working at Hazel's till 4", "mark Hazel as paid", "I'm not back at Hazel's till Friday"):
+        assert not J.AWAY2_RE.match(words) and not J.TIME_OFF_Q.match(words), words
+    for words in ("What time off have you booked for me?", "when am I back?", "am I off", "have I got any time off booked"):
+        assert J.TIME_OFF_Q.match(words), words
+    for words in ("when am I back at Hazel's?", "am I off to Hazel's?", "what's on tomorrow", "what holidays are there in May"):
+        assert not J.TIME_OFF_Q.match(words), words
+    # what time off: read from what's saved and the rota, no AI
+    out.clear(); n_calls = len(CALLS)
+    await s.on_text(upd(Msg("What time off have you booked for me?")), ctx)
+    assert "no time off saved" in out[-1][0], out
+    s.state.kv("away_until", "2099-01-11"); out.clear()
+    real_jobs = DB["scheduled_jobs"][:]
+    DB["scheduled_jobs"][:] = []
+    await s.on_text(upd(Msg("when am I back?")), ctx)
+    assert "Sunday 11 January 2099" in out[0][0] and "nothing is booked" in out[-1][0], out
+    DB["scheduled_jobs"][:] = real_jobs + [{"id": "j9", "client_id": "c2", "starts_at": J.utc(now + timedelta(days=3)),
+                                          "duration_minutes": 60, "status": "scheduled", "notes": None, "visit_id": None}]
+    out.clear(); await s.on_text(upd(Msg("when am I back?")), ctx)
+    assert "nothing is booked" not in str(out) and any(b[0].startswith("Cancel ") for b in buttons()), out
+    DB["scheduled_jobs"][:] = real_jobs
+    s.state.kv("away_until", "")
+    assert not [c for c in CALLS[n_calls:] if c[1].startswith("/functions/")], "no AI for the facts"
+    show("time off answered from the data")
+
+    # acting on several clients waits for Do it, and "them" is never remembered
+    J_LIST = ["invoice Hazel Brooks", "invoice Tom Fisher"]
+    assert J.steps_need_ok(J_LIST) and not J.steps_need_ok(J_LIST[:1]) and not J.steps_need_ok(["who owes me", "what's on tomorrow"])
+    ROUTE.append({"steps": [{"command": c} for c in J_LIST], "question": None, "team": False})
+    await s.on_text(upd(Msg("raise them all")), ctx)
+    assert [b[0] for b in buttons()] == ["✓ Do it", "✗ Not that"] and len(out) == 1, out
+    await press(dict(buttons())["✓ Do it"], Msg(out[-1][0]))
+    assert s.learned_for("raise them all") is None, s.learned()
+    saved = s.state.kv("route_examples")
+    s.state.kv("route_examples", json.dumps([{"text": "raise them all", "commands": J_LIST}]))
+    assert s.learned() == [], "one learned before this rule is ignored too"
+    s.state.kv("route_examples", saved or "[]")
+    assert not J.points_elsewhere("invoice all visits to sunny", ["invoice Sunny"])
+    show("several clients: asks first, never remembered")
+
+    # what couldn't be done is kept for Friday
+    with s.state.db() as c:
+        c.execute("DELETE FROM misses")
+    assert J.says_cant("I can’t clear the rota directly") and J.says_cant("Sorry, I couldn't do that just now")
+    assert not J.says_cant("I can't see any jobs then") and not J.says_cant("Hazel can't do Friday")
+    s.note_cant("clear the rota", {"content": "I can't clear the rota directly."})
+    s.note_cant("clear the rota", {"content": "I can't clear the rota directly."})
+    s.note_cant("what's on", {"content": "Two jobs tomorrow."})
+    text, last = s.misses_text()
+    assert "“clear the rota” (×2)" in text and "Two jobs" not in text and s.misses_text(last)[0] == "", text
+    await s.cmd_misses(upd(Msg("/misses")), ctx); show("what I couldn't do")
+
+    # errors reach the owner once, without secrets; dropped connections don't
+    J.ALERTS.waiting.clear(); J.log.addHandler(J.ALERTS)
+    def broke(message, error):
+        try:
+            raise error
+        except Exception:
+            J.log.error(message, exc_info=True)
+    J.log.propagate = False
+    broke("Briefing failed", ValueError("bad 123456789:" + "A" * 35))
+    broke("Briefing failed", ValueError("bad 123456789:" + "A" * 35))
+    broke("Polling", J.NetworkError("Bad Gateway")); broke("Failed", ValueError("he was told"))
+    broke("CRM", httpx.ConnectError("no route"))
+    await s.tick_alerts(ctx)
+    assert len(out) == 1 and out[0][0].count("Briefing failed") == 1 and "AAAA" not in out[0][0] and "[hidden]" in out[0][0], out
+    assert "Polling" not in out[0][0] and "he was told" not in out[0][0] and "CRM" not in out[0][0], out
+    show("an error in the background")
+    broke("Briefing failed", ValueError("bad 123456789:" + "A" * 35)); await s.tick_alerts(ctx)
+    assert not out, "not twice in 6 hours"
+    await s.on_error(None, NS(error=KeyError("x"))); await s.tick_alerts(ctx)
+    assert "Something in the bot broke" in out[0][0], out; out.clear()
+    J.log.propagate = True; J.log.removeHandler(J.ALERTS)
+
+    # past mistakes read again: right answers pass, the old wrong one is caught
+    cases = json.loads(J.REPLAY_FILE.read_text())
+    them = cases[0]
+    good = {"steps": [{"command": f"invoice {n}"} for n in them["clients"][:3]], "team": False}
+    assert J.replay_ok(them, good)
+    assert not J.replay_ok(them, {"steps": [{"command": "invoice Joan Fisher"}, {"command": "invoice Sandy"}], "team": False})
+    assert not J.replay_ok(them, {"steps": good["steps"] + [{"command": "invoice Sandy"}], "team": False})
+    keep_fn = s.sb.fn
+    async def always_team(name, body=None, *a, **k):
+        assert name == "bot-route"
+        return {"steps": [], "question": None, "team": True}
+    s.sb.fn = always_team
+    passed, total, wrong, unreachable = await s.replay()
+    s.sb.fn = keep_fn
+    assert total == len(cases) and passed == sum(bool(c.get("team")) for c in cases) and len(wrong) == total - passed and not unreachable
+    assert "Raise them all" in J.replay_text((passed, total, wrong, unreachable))
+    out.clear()
+
     # everyday questions answered straight away, without the team
     asked = []
     real_fn = s.sb.fn

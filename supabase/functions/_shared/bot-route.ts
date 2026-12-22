@@ -130,6 +130,8 @@ Rules:
 - "it", "her", "them", "all", "those", "same again" refer first to the
   bot's last answer (when given), then to his recent messages. "Raise them
   all" after a list of clients means one step per client in that list.
+- Clearing or emptying the rota ("remove everything while I'm away") is the
+  team's job, never a cancellation per client: return "team": true.
 - If nothing above fits (an email to draft, an enquiry, advice, chat, a
   question about something other than his own figures), return
   {"steps": [], "question": null, "team": true}.
