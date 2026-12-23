@@ -70,6 +70,26 @@ because something was once done by hand.
   `.output/public`, which any static host will serve. Its address goes in the
   app's settings as the public site URL, for quote links and the enquiry form.
 
+## Backups
+
+Every night `.github/workflows/crm-backup.yml` takes an encrypted copy of the
+database and the invoice PDFs. This repository is public, so the copies belong
+in a private one:
+
+1. Create a **private** repository called `formandfoliage-backups`, with a README.
+2. Make a fine-grained token (GitHub Settings → Developer settings) that can
+   reach only that repository, with **Contents: Read and write**.
+3. Save it here under Settings → Secrets and variables → Actions as
+   `CRM_BACKUP_TOKEN`, then run **Encrypted CRM backup** from the Actions tab.
+
+Until then the copies are kept as downloads on this repository, still
+encrypted, and each run shows a warning. A token that has expired turns the
+run red.
+
+Keep this repository public rather than switching it over: each APK build is
+around 200 MB, far beyond what a private repository stores for free, and both
+the app's update check and the Telegram bot read it without signing in.
+
 ## Database changes
 
 SQL migrations live in `supabase/migrations/`, applied with the Supabase CLI:

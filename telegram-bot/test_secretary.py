@@ -224,7 +224,7 @@ class Msg:
 class Bot:
     async def send_chat_action(self, *a): pass
     async def send_message(self, chat, t, reply_markup=None, parse_mode=None): out.append((f"PUSH {chat}: {t}", reply_markup))
-    async def send_document(self, chat, document=None, filename=None, caption=None):
+    async def send_document(self, chat, document=None, filename=None, caption=None, **kw):
         out.append((f"DOC {filename} {len(document)}b: {caption}", None))
     async def get_file(self, fid):
         async def dl(): return bytearray(b"jpegdata")
@@ -376,6 +376,41 @@ async def dropped_connections(show):
         assert len(out) == 1 and "didn't go out" in out[0][0], out; show("briefing missed: says so once")
     finally:
         J.datetime = real
+
+
+async def updates_and_backups(show):
+    from pathlib import Path
+    folder, answers = Path(s.state.path).parent, Path(tempfile.mkdtemp())
+    out.clear()
+    # The updater runs with none of the bot's keys.
+    assert not {k for k in J.update_env() if "KEY" in k or "TOKEN" in k or "PASSWORD" in k}, J.update_env()
+    # Set up by secure-bot.sh: ask, then pass on the answer, once.
+    os.environ["UPDATE_DIR"] = str(answers)
+    (answers / "result").write_text("UP_TO_DATE old1234")  # last time's answer isn't this time's
+    os.utime(answers / "result", (1, 1))
+    await s.cmd_update(upd(Msg("/update")), ctx); assert (folder / "update-request").exists()
+    out.clear(); await s.tick_update_result(ctx); assert not out
+    (answers / "result").write_text("UPDATED aaa1111 bbb2222\nBetter undo\n")
+    await s.tick_update_result(ctx); await s.tick_update_result(ctx)
+    assert len(out) == 1 and "aaa1111 → bbb2222: Better undo" in out[0][0], out; show("update result")
+    for line, nightly, want in [("UP_TO_DATE a", True, ""), ("SKIPPED_BAD a", True, ""), ("ROLLED_BACK a b\nOops", True, "last one is back"),
+                                ("TESTS_FAILED a\nboom", False, "boom"), ("fatal: no network", False, "didn't work")]:
+        got = J.update_text(line.splitlines(), nightly); assert want in got and bool(want) == bool(got), (line, got)
+    del os.environ["UPDATE_DIR"]
+    # A copy in the chat once a week.
+    real = J.datetime
+
+    class Two(datetime):
+        ahead = 0
+        @classmethod
+        def now(cls, tz=None): return real.now(tz).replace(hour=2) + timedelta(days=cls.ahead)
+    J.datetime = Two
+    try:
+        for Two.ahead in (0, 1, 7):
+            await s.tick_backup(ctx)
+    finally:
+        J.datetime = real
+    assert len(out) == 2 and "DOC secretary-" in out[0][0], out; show("weekly copy of the bot's own file")
 
 
 async def main():
@@ -1278,6 +1313,7 @@ async def main():
     assert len(pushed) == 1, out; show("monthly check-in, once")
 
     await dropped_connections(show)
+    await updates_and_backups(show)
 
     print("\nALL CHECKS PASSED")
 

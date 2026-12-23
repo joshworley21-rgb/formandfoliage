@@ -5167,9 +5167,66 @@ async def _tick_chasers(self, context):
         self.state.kv(f"unseen:{inv['id']}", now.date().isoformat())
 
 
+def update_env():
+    """What the updater needs, and none of the bot's keys."""
+    keep = ("PATH", "HOME", "LANG", "REPO_DIR", "VENV_DIR", "SERVICE_NAME")
+    return {**{k: os.environ[k] for k in keep if k in os.environ}, "NO_RESTART": "1"}
+
+
+def ask_for_update(self, why):
+    """Set up by secure-bot.sh, the bot can't change its own code: it leaves a request for
+    the updater, and tick_update_result passes on the answer. False on an older setup."""
+    if not env("UPDATE_DIR"):
+        return False
+    self.state.kv("update_asked", json.dumps({"why": why, "at": time.time()}))
+    (Path(self.state.path).parent / "update-request").touch()
+    return True
+
+
+async def _tick_update_result(self, context):
+    """How the update went. Works across the restart, as the request is noted in the bot's file."""
+    asked, chat = json.loads(self.state.kv("update_asked") or "null"), self.owner_chat()
+    if not asked or not chat:
+        return
+    result = Path(env("UPDATE_DIR", "")) / "result"
+    if not result.exists() or result.stat().st_mtime < asked["at"] - 1:
+        if time.time() - asked["at"] < 25 * 60:
+            return
+        lines = ["NO_ANSWER", "The updater didn't answer. On the VPS: journalctl -u sitelog-update -n 30"]
+    else:
+        lines = result.read_text(errors="replace").strip().splitlines() or ["NO_ANSWER"]
+    text = update_text(lines, nightly=asked["why"] == "nightly")
+    if text:
+        await SteadyBot(context.bot).send_message(chat, text)
+    self.state.kv("update_asked", "null")
+
+
+def update_text(lines, nightly):
+    what, *versions = lines[0].split() or [""]
+    title = lines[1] if len(lines) > 1 else ""
+    if what == "UPDATED":
+        return f"🌙 Updated overnight: {title}" if nightly else f"✅ Updated {' → '.join(versions)}: {title}"
+    if what == "UP_TO_DATE":
+        return "" if nightly else f"Already on the latest version ({versions[0]})."
+    if what == "SKIPPED_BAD":
+        return "" if nightly else (f"The latest version ({versions[0]}) wouldn't stay running last time, so I've stayed "
+                                   "on this one until there's a newer one.")
+    if what == "ROLLED_BACK":
+        return f"⚠️ A new version ({title}) wouldn't stay running, so the last one is back. Nothing for you to do."
+    if what == "TESTS_FAILED":
+        if nightly:
+            return ("A new version was ready overnight but failed its checks, so I've stayed on this one. "
+                    "Nothing for you to do.")
+        return "The new version failed its checks, so I've stayed on this one.\n\n" + "\n".join(lines[1:])[-1500:]
+    return "The update didn't work:\n" + "\n".join(lines)[-1500:]
+
+
 async def _cmd_update(self, update, context):
     """Pull the latest bot from GitHub (tested first), then restart."""
     if not self.ok(update):
+        return
+    if ask_for_update(self, "asked"):
+        await update.message.reply_text("Checking GitHub for a new version. I'll tell you how it went in a minute or two.")
         return
     script = Path(__file__).resolve().parent / "update.sh"
     if not script.exists():
@@ -5178,7 +5235,7 @@ async def _cmd_update(self, update, context):
     await update.message.reply_text("Checking GitHub for a new version…")
     proc = await asyncio.create_subprocess_exec(
         "bash", str(script), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        env={**os.environ, "NO_RESTART": "1"})
+        env=update_env())
     out, _ = await proc.communicate()
     text = out.decode(errors="replace").strip()
     first = text.splitlines()[0] if text else ""
@@ -5209,12 +5266,14 @@ async def _tick_auto_update(self, context):
     if now.hour != hour or self.state.kv("auto_update_day") == now.date().isoformat():
         return
     self.state.kv("auto_update_day", now.date().isoformat())
+    if ask_for_update(self, "nightly"):
+        return
     script = Path(__file__).resolve().parent / "update.sh"
     if not script.exists():
         return
     proc = await asyncio.create_subprocess_exec(
         "bash", str(script), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        env={**os.environ, "NO_RESTART": "1"})
+        env=update_env())
     out, _ = await proc.communicate()
     lines = out.decode(errors="replace").strip().splitlines()
     first = lines[0] if lines else ""
@@ -5232,7 +5291,9 @@ async def _tick_auto_update(self, context):
 
 
 async def _tick_backup(self, context):
-    """Once a night (2am): a copy of this bot's own file beside it, keeping the last 14.
+    """Once a night (2am): a copy of this bot's own file beside it, keeping the last 14,
+    and once a week one in this chat, in case the server itself is lost
+    (BACKUP_TO_CHAT=off stops that).
 
     The CRM itself is backed up by GitHub every night; this covers what only
     the bot knows (its notes, goals and what it did, with undo).
@@ -5256,6 +5317,18 @@ async def _tick_backup(self, context):
             old.unlink()
     except Exception:
         log.warning("Nightly backup failed", exc_info=True)
+        return
+    chat, sent = self.owner_chat(), self.state.kv("backup_sent")
+    if (not chat or env("BACKUP_TO_CHAT", "on").strip().lower() == "off"
+            or sent and date.fromisoformat(sent) > now.date() - timedelta(days=7)):
+        return
+    try:
+        await context.bot.send_document(chat, document=target.read_bytes(), filename=target.name,
+                                        caption="🗄 Weekly copy of my notes, goals and history. Nothing to do.",
+                                        disable_notification=True)
+        self.state.kv("backup_sent", now.date().isoformat())
+    except Exception:
+        log.warning("Couldn't send the weekly copy, will try tomorrow", exc_info=True)
 
 
 MENU = [("today", "Today's jobs"), ("tomorrow", "Tomorrow's jobs"), ("owed", "Who owes you"),
@@ -5263,6 +5336,8 @@ MENU = [("today", "Today's jobs"), ("tomorrow", "Tomorrow's jobs"), ("owed", "Wh
 
 
 async def _post_init(self, app):
+    # Connected and about to listen: update.sh waits for this before trusting a new version.
+    (Path(self.state.path).parent / "started").write_text(datetime.now(TZ).isoformat())
     # Only the everyday commands in Telegram's menu; the rest still work typed.
     try:
         from telegram import BotCommand
@@ -5451,6 +5526,7 @@ Secretary.tick_monthly = _tick_monthly
 Secretary.cmd_update = _cmd_update
 Secretary.tick_auto_update = _tick_auto_update
 Secretary.tick_backup = _tick_backup
+Secretary.tick_update_result = _tick_update_result
 Secretary.post_init = _post_init
 Secretary.tick_end_of_day = _tick_end_of_day
 Secretary.tick_health = _tick_health
@@ -6122,6 +6198,7 @@ def main():
     app.job_queue.run_repeating(s.tick_followups, interval=60, first=40)
     app.job_queue.run_repeating(s.tick_chasers, interval=60, first=35)
     app.job_queue.run_repeating(s.tick_auto_update, interval=600, first=120)
+    app.job_queue.run_repeating(s.tick_update_result, interval=15, first=10)
     app.job_queue.run_repeating(s.tick_backup, interval=900, first=90)
     app.job_queue.run_repeating(s.tick_alerts, interval=60, first=45)
     app.job_queue.run_repeating(s.tick_replay, interval=600, first=150)

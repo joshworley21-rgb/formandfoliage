@@ -11,13 +11,16 @@ name: Create the app signing key
 # Before running, add ONE repository secret under
 # Settings -> Secrets and variables -> Actions:
 #
-#   ANDROID_KEYSTORE_PASSWORD   any password you invent, at least 6 characters.
+#   ANDROID_KEYSTORE_PASSWORD   a long random password, at least 20 characters.
 #                               Save it somewhere you will still have it in a
 #                               year. Lose it and you cannot sign an update —
 #                               the app has to be uninstalled and reinstalled.
 #
 # The key file lands in the repository and the password stays a secret, so the
-# file on its own is not enough to sign anything. Keep the repository private.
+# file on its own is not enough to sign anything. But this repository is public,
+# so anyone can take a copy and try passwords against it: use a long random one
+# (20 characters or more), and prefer keeping the key itself as the
+# ANDROID_KEYSTORE_BASE64 secret (see native-android/README.md).
 
 on:
   workflow_dispatch:
@@ -44,8 +47,8 @@ jobs:
             echo "Add it under Settings -> Secrets and variables -> Actions, then run this again." >&2
             exit 1
           fi
-          if [ "${#KEYSTORE_PASSWORD}" -lt 6 ]; then
-            echo "ANDROID_KEYSTORE_PASSWORD must be at least 6 characters." >&2
+          if [ "${#KEYSTORE_PASSWORD}" -lt 20 ]; then
+            echo "ANDROID_KEYSTORE_PASSWORD must be at least 20 characters." >&2
             exit 1
           fi
 

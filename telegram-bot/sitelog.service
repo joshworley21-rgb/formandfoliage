@@ -1,12 +1,26 @@
+# Installed by secure-bot.sh, which also makes the "sitelog" user.
 [Unit]
 Description=JWGS Secretary
+Wants=network-online.target
 After=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
+User=sitelog
+Group=sitelog
 WorkingDirectory=/opt/sitelog
+# Read by systemd before it switches user, so the file stays root's alone.
 EnvironmentFile=/opt/sitelog/secretary.env
+Environment=UPDATE_DIR=/opt/sitelog/update PYTHONDONTWRITEBYTECODE=1
 ExecStart=/opt/sitelog/venv/bin/python /opt/formandfoliage/telegram-bot/jwgs_secretary.py
 Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/opt/sitelog/secretary_data
 
 [Install]
 WantedBy=multi-user.target
