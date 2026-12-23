@@ -3037,12 +3037,22 @@ def update_env():
     return {**{k: os.environ[k] for k in keep if k in os.environ}, "NO_RESTART": "1"}
 
 
+def result_stamp():
+    """Which answer from the updater is there now, so the next one can be told from it."""
+    result = Path(env("UPDATE_DIR", "")) / "result"
+    try:
+        info = result.stat()
+    except FileNotFoundError:
+        return None
+    return [info.st_ino, info.st_mtime_ns]
+
+
 def ask_for_update(self, why):
     """Set up by secure-bot.sh, the bot can't change its own code: it leaves a request for
     the updater, and tick_update_result passes on the answer. False on an older setup."""
     if not env("UPDATE_DIR"):
         return False
-    self.state.kv("update_asked", json.dumps({"why": why, "at": time.time()}))
+    self.state.kv("update_asked", json.dumps({"why": why, "at": time.time(), "old": result_stamp()}))
     (Path(self.state.path).parent / "update-request").touch()
     return True
 
@@ -3053,7 +3063,7 @@ async def _tick_update_result(self, context):
     if not asked or not chat:
         return
     result = Path(env("UPDATE_DIR", "")) / "result"
-    if not result.exists() or result.stat().st_mtime < asked["at"] - 1:
+    if result_stamp() in (None, asked["old"]):
         if time.time() - asked["at"] < 25 * 60:
             return
         lines = ["NO_ANSWER", "The updater didn't answer. On the VPS: journalctl -u sitelog-update -n 30"]

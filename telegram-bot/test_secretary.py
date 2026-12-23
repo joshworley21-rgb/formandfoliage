@@ -396,10 +396,10 @@ async def updates_and_backups(show):
     # Set up by secure-bot.sh: ask, then pass on the answer, once.
     os.environ["UPDATE_DIR"] = str(answers)
     (answers / "result").write_text("UP_TO_DATE old1234")  # last time's answer isn't this time's
-    os.utime(answers / "result", (1, 1))
     await s.cmd_update(upd(Msg("/update")), ctx); assert (folder / "update-request").exists()
     out.clear(); await s.tick_update_result(ctx); assert not out
-    (answers / "result").write_text("UPDATED aaa1111 bbb2222\nBetter undo\n")
+    (answers / "result.new").write_text("UPDATED aaa1111 bbb2222\nBetter undo\n")
+    (answers / "result.new").replace(answers / "result")  # as the updater does it
     await s.tick_update_result(ctx); await s.tick_update_result(ctx)
     assert len(out) == 1 and "aaa1111 → bbb2222: Better undo" in out[0][0], out; show("update result")
     for line, nightly, want in [("UP_TO_DATE a", True, ""), ("SKIPPED_BAD a", True, ""), ("ROLLED_BACK a b\nOops", True, "last one is back"),
