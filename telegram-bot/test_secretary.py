@@ -43,6 +43,17 @@ INVOICES = []
 ROUTE = []  # what the interpreter (bot-route) answers next; empty = unavailable
 
 
+DROPS = []      # [method, path ending, "before" or "after", how many times]
+DROPS_OFF = []
+
+
+def drop(method, path):
+    for d in DROPS:
+        if not DROPS_OFF and d[3] > 0 and d[0] == method and path.endswith(d[1]):
+            d[3] -= 1
+            return d[2]
+
+
 def match(row, k, v):
     if k in ("select", "order", "limit"):
         return True
@@ -72,6 +83,16 @@ def handler(req: httpx.Request):
     q = parse_qsl(u.query)
     body = json.loads(req.content) if req.content and req.headers.get("content-type", "").startswith("application/json") else None
     CALLS.append((req.method, u.path, q, body))
+    lost = drop(req.method, u.path)
+    if lost == "before":
+        raise httpx.ConnectError("no signal")
+    if lost == "after":  # it's saved, but the answer never arrives
+        DROPS_OFF.append(1)
+        try:
+            handler(req)
+        finally:
+            DROPS_OFF.pop()
+        raise httpx.ReadTimeout("no answer")
     if u.hostname == "api.postcodes.io":
         return httpx.Response(200, json={"result": {"latitude": 53.8, "longitude": -1.55}})
     if u.hostname == "api.open-meteo.com":
@@ -106,7 +127,11 @@ def handler(req: httpx.Request):
                 sel = sel[: int(dict(q)["limit"])]
             return httpx.Response(200, json=sel)
         if req.method == "POST":
-            rows.extend(body if isinstance(body, list) else [body])
+            for new in body if isinstance(body, list) else [body]:
+                if new.get("id") and any(r.get("id") == new["id"] for r in rows):
+                    assert "ignore-duplicates" in req.headers.get("prefer", ""), "409 duplicate"
+                    continue
+                rows.append(new)
             return httpx.Response(201)
         if req.method == "PATCH":
             for r in sel:
@@ -144,8 +169,11 @@ def handler(req: httpx.Request):
         return httpx.Response(200, json=ROUTE.pop(0))
     if u.path == "/functions/v1/invoice-payments":
         inv = next(i for i in DB["invoices"] if i["id"] == body["invoiceId"])
+        if body["requestId"] in inv.setdefault("receipts", []):
+            return httpx.Response(200, json={"remaining": inv["total"] - inv["received"]})
         if round((inv["total"] - inv["received"]) * 100) != body["expectedPence"]:
             return httpx.Response(500, json={"error": "Check the current balance before recording a payment"})
+        inv["receipts"].append(body["requestId"])
         inv["received"] += body["pence"] / 100
         if inv["received"] >= inv["total"]: inv["status"] = "paid"
         return httpx.Response(200, json={"remaining": inv["total"] - inv["received"]})
@@ -224,6 +252,130 @@ async def press(data, msg):
     async def ans(*a): pass
     q.answer = ans
     await s.on_button(NS(callback_query=q), ctx)
+
+
+async def dropped_connections(show):
+    """Nothing lost, nothing saved twice, when the signal goes."""
+    J.RETRY_WAITS = (0, 0)
+    now, day = datetime.now(TZ), str(datetime.now(TZ).date())
+    s.state.kv("away_until", "")
+    s.state.kv("photo_waiting", "")
+    s.state.kv("correcting", "")
+    DB["clients"].append({"id": "d1", "user_id": UID, "name": "Zelda Quill", "address": None, "phone": None, "email": None,
+                          "billing_mode": "hourly", "hourly_rate": 20, "fixed_price": 0, "active": True})
+    s.crm._clients_at = 0
+    mine = lambda: [v for v in DB["visits"] if v["client_id"] == "d1"]
+    label = lambda text: [b for t, m in out if m for row in m.inline_keyboard for b in row if b.text == text][-1].callback_data
+    say = lambda text: s.on_text(upd(Msg(text)), ctx)
+    down = {"left": 0}
+
+    class Patchy(Bot):
+        async def send_message(self, chat, t, reply_markup=None, parse_mode=None):
+            if down["left"] > 0:
+                down["left"] -= 1
+                raise J.NetworkError("no signal")
+            await Bot.send_message(self, chat, t, reply_markup)
+    patchy = NS(bot=Patchy(), args=[])
+    out.clear()
+
+    # Undoing one lot of materials leaves the others, and the hours.
+    await say("log 2 hours at Zelda"); hours_undo = label("Undo")
+    await say("£42 bark for Zelda"); bark = label("Undo")
+    await say("£10 twine for Zelda")
+    v = mine()[0]; assert v["amount"] == 92 and v["materials_cost"] == 52, v
+    again = s.state.put(s.state.get(bark))  # the same Undo, as /done shows it
+    await press(bark, Msg("bark")); await press(again, Msg("bark"))
+    assert v["amount"] == 50 and v["materials_cost"] == 10 and v["materials_note"] == "twine", v
+    await press(hours_undo, Msg("hours"))
+    assert mine() == [v] and v["hours"] == 0 and v["amount"] == 10, v
+    DB["visits"].remove(v)
+    await say("£5 string for Zelda"); a = label("Undo")
+    await say("£6 canes for Zelda"); b = label("Undo")
+    await press(a, Msg("string")); assert mine()[0]["amount"] == 6 and mine()[0]["description"] == "canes", mine()
+    await press(b, Msg("canes")); assert not mine(); show("undoing materials takes off just those")
+
+    # Saved, but the answer never came: asked again, still one visit.
+    DROPS[:] = [["POST", "/visits", "after", 2]]
+    await say("log 1 hour at Zelda"); assert len(mine()) == 1 and "✓ Logged" in out[-1][0], out
+    DB["visits"].remove(mine()[0]); show("hours logged once through a drop")
+
+    # The hours save but the job can't be closed: not called a failure, and closed later.
+    job = {"id": "dj", "client_id": "d1", "starts_at": J.utc(now.replace(hour=12, minute=0)), "duration_minutes": 60,
+           "status": "scheduled", "notes": None, "visit_id": None}
+    DB["scheduled_jobs"].append(job)
+    DROPS[:] = [["PATCH", "/scheduled_jobs", "before", 3]]
+    await say("log 1 hour at Zelda"); assert "✓ Logged" in out[-1][0] and job["status"] == "scheduled", out
+    await s.tick_health(ctx); assert job["status"] == "done" and job["visit_id"] == mine()[0]["id"], job
+    await press(label("Undo"), Msg("x")); assert job["status"] == "scheduled" and not mine(); show("job closed later")
+
+    # Buttons work a second time, and only once.
+    inv = {"id": "di", "client_id": "d1", "number": "INV-D", "total": 100, "received": 0, "status": "sent",
+           "due_date": day, "issue_date": day}
+    DB["invoices"].append(inv)
+    await say("Zelda paid £40"); key = label("Record it")
+    DROPS[:] = [["POST", "/invoice-payments", "before", 1], ["POST", "/invoice-payments", "after", 1]]
+    await press(key, Msg("Record?")); assert "connection dropped" in out[-1][0] and label("Try again") == key, out
+    await press(key, Msg("Record?")); assert inv["received"] == 40 and "✓ Recorded" in out[-1][0], (inv, out)
+    n = len(DB["scheduled_jobs"]); DROPS[:] = [["POST", "/scheduled_jobs", "after", 3]]
+    key = s.state.put({"t": "book_do", "client": "d1", "when": (now + timedelta(days=5)).isoformat(), "minutes": 60})
+    await press(key, Msg("Book?")); await press(key, Msg("Book?"))
+    assert len(DB["scheduled_jobs"]) == n + 1 and "✓ Booked" in out[-1][0], out
+    show("failed buttons can be tapped again")
+
+    # It worked but Telegram dropped: he's told so, and isn't invited to do it again.
+    class Lost(Msg):
+        async def edit_text(self, *a, **k): raise J.NetworkError("no signal")
+    key = s.state.put({"t": "note_pick", "client": "d1", "note": "prune"})
+    await press(key, Lost("Which client?")); assert "That's done" in out[-1][0] and not s.state.get(key), out
+    out.clear()
+
+    # Several commands: trying again carries on from the one that failed.
+    DB["visits"][:] = [x for x in DB["visits"] if x["client_id"] != "d1"]
+    key = s.state.put({"t": "route_do", "text": "both", "commands": ["log 1 hour at Zelda", "note for Zelda: feed roses"]})
+    DROPS[:] = [["POST", "/garden_notes", "before", 3]]
+    await press(key, Msg("Reading that as")); assert label("Try again") == key
+    await press(key, Msg("Reading that as"))
+    assert len(mine()) == 1 and DB["garden_notes"][-1]["note"] == "feed roses", mine(); show("several commands, one drop")
+    DROPS.clear()
+
+    # An enquiry waits for the signal rather than vanishing.
+    WAITING[:] = [{"id": "dw1", "content": "Enquiry from Ann", "urgent": True, "helper": "ivy", "created_at": "1"},
+                  {"id": "dw2", "content": "Enquiry from Bob", "urgent": True, "helper": "ivy", "created_at": "2"}]
+    down["left"] = 3
+    await s.tick_updates(patchy); assert not out
+    await s.tick_updates(patchy); await s.tick_updates(patchy)
+    assert [("Ann" in t, "Bob" in t) for t, _ in out] == [(True, False), (False, True)], out
+    WAITING.clear(); show("enquiries sent once the signal is back")
+
+    # A reminder too; and if only the CRM can't be told, he still gets it once.
+    r = {"id": "dr", "text": "ring Zelda", "due_at": J.utc(now - timedelta(minutes=1)), "repeat": "none", "done_at": None, "notified_at": None}
+    DB["owner_reminders"][:] = [r]; down["left"] = 1
+    await s.tick_shared_reminders(patchy); assert not out and not r["notified_at"]
+    DROPS[:] = [["PATCH", "/owner_reminders", "before", 3]]
+    await s.tick_shared_reminders(patchy); await s.tick_shared_reminders(patchy)
+    assert len(out) == 1 and r["notified_at"], (out, r); DROPS.clear(); show("reminder sent once the signal is back")
+
+    # The morning briefing tries again; if the morning passes, he's told.
+    real, clock = J.datetime, {"h": 7}
+    s.briefing = "07:00"
+
+    class At(datetime):
+        @classmethod
+        def now(cls, tz=None): return real.now(tz).replace(hour=clock["h"], minute=1)
+    J.datetime = At
+    try:
+        s.state.kv("held_updates", json.dumps([{"id": "h1", "content": "From Fern", "helper": "fern"}]))
+        s.state.kv("briefed", ""); down["left"] = 3
+        await s.tick_briefing(patchy); assert not out
+        await s.tick_briefing(patchy); assert "morning" in out[0][0] or "Welcome" in out[0][0], out
+        assert any("From Fern" in t for t, _ in out) and s.state.kv("held_updates") == "[]", out
+        n = len(out); await s.tick_briefing(patchy); assert len(out) == n; show("briefing sent once the signal is back")
+        s.state.kv("briefed", ""); down["left"] = 3
+        await s.tick_briefing(patchy); clock["h"] = 12; down["left"] = 0
+        await s.tick_briefing(patchy); await s.tick_briefing(patchy)
+        assert len(out) == 1 and "didn't go out" in out[0][0], out; show("briefing missed: says so once")
+    finally:
+        J.datetime = real
 
 
 async def main():
@@ -1124,6 +1276,8 @@ async def main():
         J.datetime = real
     pushed = [o for o in out if o[0].startswith("PUSH") and "December 2026 in money" in o[0]]
     assert len(pushed) == 1, out; show("monthly check-in, once")
+
+    await dropped_connections(show)
 
     print("\nALL CHECKS PASSED")
 

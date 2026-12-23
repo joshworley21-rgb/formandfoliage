@@ -78,6 +78,8 @@ Environment (put these in /opt/sitelog/secretary.env, chmod 600):
 
 import asyncio
 import base64
+import contextvars
+import functools
 import html
 import difflib
 import json
@@ -106,7 +108,7 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
-from telegram.error import BadRequest, NetworkError
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 
 TZ = ZoneInfo("Europe/London")
 log = logging.getLogger("jwgs")
@@ -125,6 +127,117 @@ def env(name, default=None, required=False):
 
 class CrmError(Exception):
     """A problem worth showing to the owner in plain words."""
+
+
+# ---- dropped connections ----
+#
+# A connection can drop after the CRM has saved something but before it says so.
+# Everything the bot creates therefore carries an id made here, and is saved with
+# "ignore it if that id is already there", so asking twice never saves twice.
+
+RETRY_WAITS = (1, 3)  # seconds before each further try
+
+
+class Press:
+    """One tap of a button: the ids it makes, and whether it has changed anything yet.
+    A second tap of the same button makes the same ids, so it can't double up."""
+
+    def __init__(self, key):
+        self.key, self.made, self.changed = key, 0, False
+
+
+PRESS = contextvars.ContextVar("press", default=None)
+
+
+def new_id():
+    press = PRESS.get()
+    if not press:
+        return str(uuid.uuid4())
+    press.made += 1
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"jwgs:{press.key}:{press.made}"))
+
+
+def note_change():
+    press = PRESS.get()
+    if press:
+        press.changed = True
+
+
+def is_blip(e):
+    """A dropped connection or a busy server: worth another try, unlike a refusal."""
+    return (isinstance(e, (httpx.TransportError, RetryAfter))
+            or isinstance(e, NetworkError) and not isinstance(e, BadRequest))
+
+
+def plain_error(e):
+    if isinstance(e, CrmError):
+        return str(e)
+    if is_blip(e):
+        return "the connection dropped"
+    return f"something went wrong ({type(e).__name__})"
+
+
+class SteadyBot:
+    """The bot, for messages it sends on its own: tries again through a short drop,
+    and counts what got through, so a job that sent nothing can be run again."""
+
+    def __init__(self, bot):
+        self._bot, self.sent = bot, 0
+
+    def __getattr__(self, name):
+        return getattr(self._bot, name)
+
+    async def send_message(self, *args, **kwargs):
+        for wait in (*RETRY_WAITS, None):
+            try:
+                result = await self._bot.send_message(*args, **kwargs)
+                self.sent += 1
+                return result
+            except TelegramError as e:
+                if wait is None or not is_blip(e):
+                    raise
+                await asyncio.sleep(wait)
+
+
+class SteadyContext:
+    def __init__(self, context):
+        self._context, self.bot = context, SteadyBot(context.bot)
+
+    def __getattr__(self, name):
+        return getattr(self._context, name)
+
+
+def scheduled(mark, what):
+    """For the once-a-day (or week, or month) messages. Each marks itself done before
+    it starts; if the connection is down and nothing got through, the mark comes off
+    so the next minute tries again. If its time passes first, he's told it was missed."""
+    def wrap(tick):
+        @functools.wraps(tick)
+        async def run(self, context):
+            before = self.state.kv(mark) or ""
+            late = f"late:{mark}"
+            steady = SteadyContext(context)
+            try:
+                await tick(self, steady)
+            except Exception as e:
+                if is_blip(e) and not steady.bot.sent:
+                    log.warning("%s didn't go, will try again: %r", what, e)
+                    self.state.kv(mark, before)
+                    self.state.kv(late, datetime.now(TZ).date().isoformat())
+                elif is_blip(e):  # no exc_info: a plain blip isn't passed on to him, and this should be
+                    log.error("%s stopped part-way when the connection dropped (%s)", what, type(e).__name__)
+                else:
+                    log.exception("%s failed", what)
+                return
+            if (self.state.kv(mark) or "") == before or not self.state.kv(late):
+                return
+            missed_on, chat = self.state.kv(late), self.owner_chat()
+            if not steady.bot.sent and chat and missed_on == datetime.now(TZ).date().isoformat():
+                await steady.bot.send_message(
+                    chat, f"⚠️ {what} didn't go out today: I couldn't get a connection in time.")
+            self.state.kv(late, "")
+        return run
+    return wrap
 
 
 class Supabase:
@@ -212,31 +325,61 @@ class Supabase:
 
     # ---- data ----
 
-    async def rest(self, method, table, params=None, body=None, prefer=None):
-        headers = await self._headers({"Prefer": prefer} if prefer else None)
-        r = await self.http.request(method, f"{self.url}/rest/v1/{table}",
-                                    params=params, json=body, headers=headers)
-        if r.status_code == 401:
-            self.session["expires_at"] = 0  # force a fresh sign-in, then retry once
-            headers = await self._headers({"Prefer": prefer} if prefer else None)
-            r = await self.http.request(method, f"{self.url}/rest/v1/{table}",
-                                        params=params, json=body, headers=headers)
+    async def rest(self, method, table, params=None, body=None, prefer=None, again=None):
+        """again: safe to repeat if the connection drops. Reading, changing a row to given
+        values and deleting all are; adding is only through create()."""
+        waits = RETRY_WAITS if (method != "POST" if again is None else again) else ()
+        for wait in (*waits, None):
+            try:
+                r = await self._rest_once(method, table, params, body, prefer)
+                if r.status_code == 401:
+                    self.session["expires_at"] = 0  # force a fresh sign-in, then retry once
+                    r = await self._rest_once(method, table, params, body, prefer)
+                break
+            except httpx.TransportError:
+                if wait is None:
+                    raise
+                await asyncio.sleep(wait)
         if r.status_code >= 400:
             raise CrmError(f"The CRM said no ({r.status_code}): {r.text[:300]}")
+        if method != "GET":
+            note_change()
         return r.json() if r.content else None
+
+    async def _rest_once(self, method, table, params, body, prefer):
+        r = await self.http.request(method, f"{self.url}/rest/v1/{table}", params=params, json=body,
+                                    headers=await self._headers({"Prefer": prefer} if prefer else None))
+        if r.status_code in (502, 503, 504):  # busy, not a refusal
+            raise httpx.RemoteProtocolError(f"The CRM is busy ({r.status_code})", request=r.request)
+        return r
+
+    async def create(self, table, body):
+        """Add a row (or rows) that carry their own id. Safe to repeat."""
+        assert all(row.get("id") for row in (body if isinstance(body, list) else [body]))
+        await self.rest("POST", table, body=body, prefer="resolution=ignore-duplicates,return=minimal", again=True)
 
     async def select(self, table, params):
         return await self.rest("GET", table, params=params) or []
 
-    async def fn(self, name, body):
-        r = await self.http.post(f"{self.url}/functions/v1/{name}", json=body,
-                                 headers=await self._headers(), timeout=120)
+    async def fn(self, name, body, again=False):
+        """again: the function knows a repeated requestId, so asking twice is safe."""
+        for wait in (*(RETRY_WAITS[:1] if again else ()), None):
+            try:
+                r = await self.http.post(f"{self.url}/functions/v1/{name}", json=body,
+                                         headers=await self._headers(), timeout=120)
+                break
+            except httpx.TransportError:
+                if wait is None:
+                    raise
+                await asyncio.sleep(wait)
         try:
             data = r.json()
         except ValueError:
             data = {}
         if r.status_code >= 400 or (isinstance(data, dict) and data.get("error")):
             raise CrmError((data or {}).get("error") or f"{name} failed ({r.status_code})")
+        if name in ("create-invoice", "invoice-payments", "send-invoice-email", "team"):
+            note_change()
         return data
 
     async def upload(self, bucket, path, content, content_type):
@@ -434,8 +577,9 @@ def _remembered(fn):
 class Crm:
     last_list = (0.0, "")
 
-    def __init__(self, sb: Supabase):
+    def __init__(self, sb: Supabase, state=None):
         self.sb = sb
+        self.state = state
         self._clients = []
         self._clients_at = 0
 
@@ -515,8 +659,12 @@ class Crm:
         # the app and invoice-lines.ts expect (they take materials back off for the work line).
         amount = self.amount_for(client, hours) if amount is None else round_js(amount)
         materials = round_js(materials or 0)
-        visit_id = str(uuid.uuid4())
-        await self.sb.rest("POST", "visits", body={
+        visit_id = new_id()
+        # Found first: if this can't be read, nothing has been saved yet.
+        job = next((j for j in await self.jobs_on(d)
+                    if j["client_id"] == client["id"]
+                    and (j["status"] == "scheduled" and not j["visit_id"] or j["visit_id"] == visit_id)), None)
+        await self.sb.create("visits", {
             "id": visit_id,
             "user_id": self.sb.user_id,
             "client_id": client["id"],
@@ -528,16 +676,43 @@ class Crm:
             "amount": round_js(amount + materials),
             "billed": False,
             "missed": False,
-        }, prefer="return=minimal")
-        job = next((j for j in await self.jobs_on(d)
-                    if j["client_id"] == client["id"] and j["status"] == "scheduled" and not j["visit_id"]), None)
+        })
         if job:
-            await self.sb.rest("PATCH", "scheduled_jobs", params={"id": f"eq.{job['id']}"},
-                               body={"status": "done", "visit_id": visit_id}, prefer="return=minimal")
+            try:
+                await self.close_job(job["id"], visit_id)
+            except (CrmError, httpx.TransportError):
+                # The hours are saved, so this mustn't look like a failure: he'd log them again.
+                log.warning("Hours saved, but couldn't close the job yet", exc_info=True)
+                self.save_to_close(self.to_close() + [[job["id"], visit_id]])
         return visit_id, amount, job["id"] if job else None
 
-    async def undo_visit(self, visit_id, job_id=None):
-        rows = await self.sb.select("visits", {"select": "id,billed,invoice_id", "id": f"eq.{visit_id}"})
+    async def close_job(self, job_id, visit_id):
+        await self.sb.rest("PATCH", "scheduled_jobs", params={"id": f"eq.{job_id}"},
+                           body={"status": "done", "visit_id": visit_id}, prefer="return=minimal")
+
+    # Jobs whose hours are logged but that couldn't be marked done at the time.
+
+    def to_close(self):
+        return json.loads(self.state.kv("jobs_to_close") or "[]") if self.state else []
+
+    def save_to_close(self, pairs):
+        if self.state:
+            self.state.kv("jobs_to_close", json.dumps(pairs))
+
+    async def close_waiting_jobs(self):
+        for pair in self.to_close():
+            job_id, visit_id = pair
+            visits = await self.sb.select("visits", {"select": "id", "id": f"eq.{visit_id}"})
+            jobs = await self.sb.select("scheduled_jobs", {"select": "id,status,visit_id", "id": f"eq.{job_id}"})
+            if visits and jobs and jobs[0]["status"] == "scheduled" and not jobs[0]["visit_id"]:
+                await self.close_job(job_id, visit_id)
+            self.save_to_close([p for p in self.to_close() if p != pair])
+
+    async def undo_visit(self, visit_id, job_id=None, materials=None):
+        """materials: what was logged with the hours. Anything bought since stays, on a
+        materials-only visit."""
+        rows = await self.sb.select("visits", {
+            "select": "id,billed,invoice_id,materials_cost,materials_note", "id": f"eq.{visit_id}"})
         if not rows:
             return "That visit has already gone."
         if rows[0].get("billed") or rows[0].get("invoice_id"):
@@ -545,19 +720,25 @@ class Crm:
         if job_id:
             await self.sb.rest("PATCH", "scheduled_jobs", params={"id": f"eq.{job_id}", "visit_id": f"eq.{visit_id}"},
                                body={"status": "scheduled", "visit_id": None}, prefer="return=minimal")
+        added = 0 if materials is None else round_js(float(rows[0].get("materials_cost") or 0) - materials)
+        if added > 0:
+            await self.sb.rest("PATCH", "visits", params={"id": f"eq.{visit_id}"}, body={
+                "hours": 0, "description": "Materials", "materials_cost": added, "amount": added,
+            }, prefer="return=minimal")
+            return f"Hours undone. I've kept the {money(added)} of materials you added."
         await self.sb.rest("DELETE", "visits", params={"id": f"eq.{visit_id}"}, prefer="return=minimal")
         return "Undone."
 
     async def add_garden_note(self, client, note, due_on=None):
-        await self.sb.rest("POST", "garden_notes", body={
-            "id": str(uuid.uuid4()),
+        await self.sb.create("garden_notes", {
+            "id": new_id(),
             "user_id": self.sb.user_id,
             "client_id": client["id"],
             "note": note[:600],
             "noted_on": datetime.now(TZ).date().isoformat(),
             "due_on": due_on,
             "done": False,
-        }, prefer="return=minimal")
+        })
 
     async def job_for_photo(self, client_id, d: date):
         """The client's job that day, or failing that their most recent job up to then."""
@@ -572,12 +753,13 @@ class Crm:
         return rows[0]["id"] if rows else None
 
     async def save_photo(self, job_id, content, caption=None, ext="jpg", mime="image/jpeg"):
-        path = f"{self.sb.user_id}/{job_id}/{uuid.uuid4()}.{ext}"
+        path = f"{self.sb.user_id}/{job_id}/{new_id()}.{ext}"
         await self.sb.upload("job-photos", path, content, mime)
-        await self.sb.rest("POST", "job_photos", body={
+        await self.sb.create("job_photos", {
+            "id": new_id(),
             "user_id": self.sb.user_id, "job_id": job_id,
             "storage_path": path, "caption": (caption or "").strip() or None,
-        }, prefer="return=minimal")
+        })
 
     # -- materials (same rules as the app's voice assistant) --
 
@@ -598,27 +780,51 @@ class Crm:
                 "materials_note": joined,
                 "amount": round_js(float(v["amount"] or 0) + amount),
             }, prefer="return=minimal")
-            return {"visit": v["id"], "created": False, "before": {
-                "materials_cost": v["materials_cost"], "materials_note": v.get("materials_note"), "amount": v["amount"]}}
-        visit_id = str(uuid.uuid4())
-        await self.sb.rest("POST", "visits", body={
+            return {"visit": v["id"], "amount": round_js(amount), "note": note, "op": secrets.token_urlsafe(6)}
+        visit_id = new_id()
+        await self.sb.create("visits", {
             "id": visit_id, "user_id": self.sb.user_id, "client_id": client["id"], "visit_date": today,
             "hours": 0, "description": note[:1].upper() + note[1:], "materials_cost": round_js(amount),
             "amount": round_js(amount), "billed": False, "missed": False,
-        }, prefer="return=minimal")
-        return {"visit": visit_id, "created": True}
+        })
+        return {"visit": visit_id, "amount": round_js(amount), "note": note, "op": secrets.token_urlsafe(6)}
 
     async def undo_materials(self, undo):
-        rows = await self.sb.select("visits", {"select": "id,billed,invoice_id", "id": f"eq.{undo['visit']}"})
+        """Take off just what was added, leaving anything added to the visit since."""
+        done = f"mat_undone:{undo.get('op')}"
+        if undo.get("op") and self.state and self.state.kv(done):
+            return "That's already undone."
+        rows = await self.sb.select("visits", {
+            "select": "id,hours,amount,materials_cost,materials_note,description,billed,invoice_id",
+            "id": f"eq.{undo['visit']}"})
         if not rows:
             return "That's already gone."
-        if rows[0].get("billed") or rows[0].get("invoice_id"):
+        v = rows[0]
+        if v.get("billed") or v.get("invoice_id"):
             return "That's on an invoice now, so change it in the app."
-        if undo["created"]:
-            await self.sb.rest("DELETE", "visits", params={"id": f"eq.{undo['visit']}"}, prefer="return=minimal")
+        if "amount" not in undo:  # a button from before this version
+            if undo["created"]:
+                await self.sb.rest("DELETE", "visits", params={"id": f"eq.{v['id']}"}, prefer="return=minimal")
+            else:
+                await self.sb.rest("PATCH", "visits", params={"id": f"eq.{v['id']}"}, body=undo["before"],
+                                   prefer="return=minimal")
+            return "Undone."
+        cost = max(0.0, round_js(float(v.get("materials_cost") or 0) - undo["amount"]))
+        amount = max(0.0, round_js(float(v.get("amount") or 0) - undo["amount"]))
+        if not float(v.get("hours") or 0) and amount <= 0:
+            await self.sb.rest("DELETE", "visits", params={"id": f"eq.{v['id']}"}, prefer="return=minimal")
         else:
-            await self.sb.rest("PATCH", "visits", params={"id": f"eq.{undo['visit']}"}, body=undo["before"],
-                               prefer="return=minimal")
+            body = {"materials_cost": cost, "amount": amount}
+            notes = f", {v.get('materials_note') or ''}, "
+            if f", {undo['note']}, " in notes:
+                left = notes[::-1].replace(f", {undo['note']}, "[::-1], " ,", 1)[::-1]
+                body["materials_note"] = left.strip(", ") or None
+            elif (v.get("description") or "").lower() == undo["note"].lower():
+                # It was a materials-only visit named after this; name it after what's left.
+                body["description"] = v.get("materials_note") or "Materials"
+            await self.sb.rest("PATCH", "visits", params={"id": f"eq.{v['id']}"}, body=body, prefer="return=minimal")
+        if undo.get("op") and self.state:
+            self.state.kv(done, "1")
         return "Undone."
 
     # -- payments --
@@ -633,7 +839,7 @@ class Crm:
         return await self.sb.fn("invoice-payments", {
             "action": "record", "invoiceId": invoice_id, "requestId": request_id,
             "pence": pence, "expectedPence": expected_pence,
-        })
+        }, again=True)
 
     # -- bookings --
 
@@ -650,12 +856,12 @@ class Crm:
         return out
 
     async def book_job(self, client, start, minutes, note=None):
-        job_id = str(uuid.uuid4())
-        await self.sb.rest("POST", "scheduled_jobs", body={
+        job_id = new_id()
+        await self.sb.create("scheduled_jobs", {
             "id": job_id, "user_id": self.sb.user_id, "client_id": client["id"],
             "starts_at": utc(start), "duration_minutes": minutes, "status": "scheduled",
             "notes": (note or "").strip() or None,
-        }, prefer="return=minimal")
+        })
         return job_id
 
     async def unbook_job(self, job_id):
@@ -757,7 +963,7 @@ class Crm:
         return await self.sb.fn("create-invoice", {
             "clientId": client_id, "visitIds": visit_ids,
             "expectedTotal": expected_total, "requestId": request_id,
-        })
+        }, again=True)
 
     async def day_text(self, d: date, title, weather=None):
         jobs = [j for j in await self.jobs_on(d) if j["status"] != "cancelled"]
@@ -1029,7 +1235,10 @@ class Crm:
     async def save_quote(self, d):
         """A draft quote in the app, numbered like the app's own. Items with no
         price go in at £0 for him to fill in before sending."""
-        number = await self.sb.rest("POST", "rpc/next_quote_number", body={"_user_id": self.sb.user_id})
+        quote_id = new_id()
+        saved = await self.sb.select("quotes", {"select": "number", "id": f"eq.{quote_id}"})  # a second tap
+        number = saved[0]["number"] if saved else await self.sb.rest(
+            "POST", "rpc/next_quote_number", body={"_user_id": self.sb.user_id})
         settings = (await self.sb.select("settings", {
             "select": "quote_validity_days,quote_terms", "user_id": f"eq.{self.sb.user_id}"}) or [{}])[0]
         client = await self.client(d["client"]) if d.get("client") else None
@@ -1037,8 +1246,7 @@ class Crm:
         subtotal = round_js(sum(i["quantity"] * (i["unit_price"] or 0) for i in items))
         vat = round_js(subtotal * float(d.get("vat_rate") or 0) / 100)
         today = datetime.now(TZ).date()
-        quote_id = str(uuid.uuid4())
-        await self.sb.rest("POST", "quotes", body={
+        await self.sb.create("quotes", {
             "id": quote_id, "user_id": self.sb.user_id, "client_id": client["id"] if client else None,
             "number": number, "contact_name": client["name"] if client else d["name"],
             "contact_email": (client or {}).get("email"), "contact_phone": (client or {}).get("phone"),
@@ -1047,12 +1255,12 @@ class Crm:
             "valid_until": (today + timedelta(days=int(settings.get("quote_validity_days") or 30))).isoformat(),
             "subtotal": subtotal, "vat_amount": vat, "total": round_js(subtotal + vat), "status": "draft",
             "notes": d.get("notes") or None, "terms": settings.get("quote_terms"),
-        }, prefer="return=minimal")
-        await self.sb.rest("POST", "quote_items", body=[{
-            "id": str(uuid.uuid4()), "user_id": self.sb.user_id, "quote_id": quote_id,
+        })
+        await self.sb.create("quote_items", [{
+            "id": new_id(), "user_id": self.sb.user_id, "quote_id": quote_id,
             "description": i["description"], "quantity": i["quantity"], "unit_price": i["unit_price"] or 0,
             "amount": round_js(i["quantity"] * (i["unit_price"] or 0)), "sort_order": n,
-        } for n, i in enumerate(items)], prefer="return=minimal")
+        } for n, i in enumerate(items)])
         return {"number": number, "total": round_js(subtotal + vat)}
 
     # -- the monthly money check-in --
@@ -1766,6 +1974,11 @@ class State:
             c.execute("INSERT INTO pending VALUES(?,?,?)", (key, json.dumps(data), time.time()))
         return key
 
+    def restore(self, key, data):
+        """Put back a button that was used but didn't work."""
+        with self.db() as c:
+            c.execute("INSERT OR REPLACE INTO pending VALUES(?,?,?)", (key, json.dumps(data), time.time()))
+
     def get(self, key, pop=False):
         with self.db() as c:
             row = c.execute("SELECT data FROM pending WHERE key=?", (key,)).fetchone()
@@ -2191,7 +2404,7 @@ class Secretary:
             env("CRM_EMAIL", required=True), env("CRM_PASSWORD"), env("SUPABASE_SERVICE_ROLE_KEY"),
             data_dir,
         )
-        self.crm = Crm(self.sb)
+        self.crm = Crm(self.sb, self.state)
         self.groq = env("GROQ_API_KEY")
         self.gemini = env("GEMINI_API_KEY")
         self.briefing = env("BRIEFING_TIME", "07:00")
@@ -2228,9 +2441,12 @@ class Secretary:
 
     async def fail(self, update, e):
         log.exception("Failed")
-        msg = str(e) if isinstance(e, CrmError) else f"Something went wrong ({type(e).__name__})."
+        msg = plain_error(e)
         self.missed(update.effective_message.text or "", msg)
-        await update.effective_message.reply_text(f"Sorry, {msg[0].lower() + msg[1:]}")
+        msg = msg[:1].lower() + msg[1:]
+        if is_blip(e):
+            msg += ". Check /done before asking again, in case it went through"
+        await self.say(update.effective_message, f"Sorry, {msg.rstrip('.')}.")
 
     def missed(self, asked, why):
         """Something he asked for that didn't happen: kept for Friday's list."""
@@ -2408,19 +2624,30 @@ class Secretary:
             sent = r.get("notified_at")
             if sent and datetime.fromisoformat(sent.replace("Z", "+00:00")) >= due:
                 continue
+            # Send first, then tell the CRM. What's gone is also noted here, so if the CRM
+            # can't be told straight away he still only gets it once.
+            told = f"rem_told:{r['id']}"
+            if self.state.kv(told) != r["due_at"]:
+                done = self.state.put({"t": "rem_done", "id": r["id"], "text": r["text"]})
+                later = self.state.put({"t": "rem_later", "id": r["id"], "text": r["text"],
+                                        "due_at": r["due_at"], "repeat": r.get("repeat") or "none"})
+                every = f"\n({REPEAT_WORDS[r['repeat']]})" if r.get("repeat") in REPEAT_WORDS else ""
+                try:
+                    await context.bot.send_message(chat, f"⏰ {r['text']}{every}", reply_markup=InlineKeyboardMarkup([[
+                        InlineKeyboardButton("✓ Done", callback_data=done),
+                        InlineKeyboardButton("Tomorrow", callback_data=later)]]))
+                except TelegramError as e:
+                    if is_blip(e):
+                        log.warning("Couldn't send a reminder, will try again: %r", e)
+                    else:
+                        log.exception("Reminder failed")
+                    continue
+                self.state.kv(told, r["due_at"])
             try:
                 await self.sb.rest("PATCH", "owner_reminders", params={"id": f"eq.{r['id']}"},
                                    body={"notified_at": now.isoformat()}, prefer="return=minimal")
             except Exception:
                 log.warning("Couldn't mark reminder sent", exc_info=True)
-                continue
-            done = self.state.put({"t": "rem_done", "id": r["id"], "text": r["text"]})
-            later = self.state.put({"t": "rem_later", "id": r["id"], "text": r["text"],
-                                    "due_at": r["due_at"], "repeat": r.get("repeat") or "none"})
-            every = f"\n({REPEAT_WORDS[r['repeat']]})" if r.get("repeat") in REPEAT_WORDS else ""
-            await context.bot.send_message(chat, f"⏰ {r['text']}{every}", reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("✓ Done", callback_data=done),
-                InlineKeyboardButton("Tomorrow", callback_data=later)]]))
 
     async def _move_local_reminders(self):
         """Once: reminders set before the shared list existed move into it."""
@@ -2638,8 +2865,13 @@ class Secretary:
     async def run_routed(self, update, context, msg, data):
         """Do it: run what the interpreter read, and remember the wording."""
         await msg.edit_text(f"{msg.text}\n✓ Doing it")
-        ran = []
-        for c in data["commands"]:
+        ran = data.setdefault("ran", [])
+        press = PRESS.get()
+        first = data.get("next", 0)
+        for n, c in enumerate(data["commands"][first:], first):
+            data["next"] = n  # if this one fails, trying again starts here
+            if press:
+                press.key, press.made, press.changed = f"{press.key.split('#')[0]}#{n}", 0, False
             if await self.try_known(update, context, msg, c):
                 ran.append(c)
             else:
@@ -2680,7 +2912,6 @@ class Secretary:
             snooze = self.state.kv(f"qn:{q['id']}")
             if not force and snooze and date.fromisoformat(snooze) > today:
                 continue
-            self.state.kv(f"qn:{q['id']}", (today + timedelta(days=7)).isoformat())
             first = (q.get("contact_name") or "there").split()[0]
             nudge = (f"Hi {first}, just checking you got the quote I sent on "
                      f"{date.fromisoformat(q['sent_on']):%-d %b} ({q['number']}, {money(q['total'])}). Happy to answer "
@@ -2699,22 +2930,24 @@ class Secretary:
                                          f"Sent {q['age']} day{'s' if q['age'] != 1 else ''} ago, no answer yet."
                                          + ("" if wa else f"\n\n{nudge}"),
                                    reply_markup=InlineKeyboardMarkup(rows))
+            self.state.kv(f"qn:{q['id']}", (today + timedelta(days=7)).isoformat())
             sent += 1
             if sent >= 5:
                 break
         for q in await self.crm.quotes_accepted_unbooked():
             if not force and self.state.kv(f"qb:{q['id']}"):
                 continue
-            self.state.kv(f"qb:{q['id']}", today.isoformat())
             await bot.send_message(chat, f"🎉 {q['contact_name']} said yes to {q['number']} ({money(q['total'])}), "
                                          "and nothing's booked yet.",
                                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
                                        "Find a day", callback_data=self.state.put(
                                            {"t": "qt_book", "client": q["client_id"], "number": q["number"]}))]]))
+            self.state.kv(f"qb:{q['id']}", today.isoformat())
             sent += 1
         if force and not sent:
             await bot.send_message(chat, "No quotes waiting on an answer. 👍")
 
+    @scheduled("followups", "The quote follow-ups")
     async def tick_followups(self, context):
         """Once a day, a little after the briefing: quotes to chase or book."""
         now = datetime.now(TZ)
@@ -2725,10 +2958,7 @@ class Secretary:
         chat = self.owner_chat()
         if not chat or now.hour > h + 6 or self.away_until():
             return
-        try:
-            await self.quote_followups(context.bot, chat)
-        except Exception:
-            log.exception("Quote follow-ups failed")
+        await self.quote_followups(context.bot, chat)
 
     async def cmd_rates(self, update, context):
         if self.ok(update):
@@ -2796,7 +3026,7 @@ class Secretary:
             await self.send_panel(msg, inv["id"], inv["client_id"])
         elif t == "inv_email":
             await msg.edit_text(f"{msg.text}\n📧 Emailing {data['to']}…")
-            r = await self.crm.email_invoice(inv["id"], data.get("request") or str(uuid.uuid4()))
+            r = await self.crm.email_invoice(inv["id"], data.get("request") or new_id())
             if r.get("sent"):
                 self.did(f"Emailed {inv['number']} to {r.get('to', data['to'])}")
                 await msg.reply_text(f"✓ {inv['number']} emailed to {r.get('to', data['to'])} and marked as sent.")
@@ -2852,7 +3082,7 @@ class Secretary:
         hourly = next((ln["unitPrice"] for ln in lines if ln["quantity"] > 1), 0)
         key = self.state.put({"t": "oneoff_make", "client": client["id"] if client else None, "name": name,
                               "address": o.get("address"), "rate": hourly, "lines": lines, "total": total,
-                              "request": str(uuid.uuid4())})
+                              "request": new_id()})
         cancel = self.state.put({"t": "inv_cancel"})
         await msg.reply_text("\n".join(body), reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("Create draft", callback_data=key),
@@ -2861,16 +3091,16 @@ class Secretary:
     async def make_one_off(self, msg, data):
         cid = data.get("client")
         if not cid:
-            cid = str(uuid.uuid4())
-            await self.sb.rest("POST", "clients", body={
+            cid = new_id()
+            await self.sb.create("clients", {
                 "id": cid, "user_id": self.sb.user_id, "name": data["name"], "address": data.get("address"),
                 "billing_mode": "hourly", "hourly_rate": data.get("rate") or 0, "fixed_price": 0,
-            }, prefer="return=minimal")
+            })
             self.crm._clients_at = 0
         r = await self.sb.fn("create-invoice", {
             "clientId": cid, "visitIds": [], "lines": data["lines"],
             "expectedTotal": data["total"], "requestId": data["request"],
-        })
+        }, again=True)
         self.did(f"Draft invoice {r.get('number', '')} for {data['name']} · {money(r.get('total'))}")
         added = "" if data.get("client") else f" {data['name']} is in Clients now."
         await msg.edit_text(f"{msg.text}\n✓ Draft invoice {r.get('number', '')} made.{added}")
@@ -3069,9 +3299,9 @@ class Secretary:
         when = "" if h["day"] == datetime.now(TZ).date() else f" on {h['day']:%a %d %b}"
         extra = " · closed the booked job" if job_id else ""
         extra += await self.double_note(client, h["day"], visit_id)
-        key = self.state.put({"t": "undo", "visit": visit_id, "job": job_id})
+        key = self.state.put({"t": "undo", "visit": visit_id, "job": job_id, "materials": 0})
         self.did(f"Logged {hours_label(h['hours'])} at {client['name']}{when} · {money(amount)}",
-                 {"t": "undo", "visit": visit_id, "job": job_id})
+                 {"t": "undo", "visit": visit_id, "job": job_id, "materials": 0})
         await msg.reply_text(
             f"✓ Logged {hours_label(h['hours'])} at {client['name']}{when} · {money(amount)}{extra}",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]),
@@ -3118,7 +3348,7 @@ class Secretary:
         double = await self.double_note(client, pv["day"], visit_id)
         if double:
             lines.append(double.strip())
-        undo = {"t": "undo", "visit": visit_id, "job": job_id}
+        undo = {"t": "undo", "visit": visit_id, "job": job_id, "materials": extra}
         self.did(f"Logged {client['name']} {when} · {money(amount + extra)}", undo)
         await msg.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("Undo", callback_data=self.state.put(undo))]]))
@@ -3205,7 +3435,7 @@ class Secretary:
         after = "paid in full" if rest <= 0 else f"{money(rest)} still to pay"
         key = self.state.put({"t": "pay_do", "client": client["id"], "invoice": bill["id"], "number": bill["number"],
                               "pence": int(round(amount * 100)), "expected": int(round(balance * 100)),
-                              "request": str(uuid.uuid4()), "after": after})
+                              "request": new_id(), "after": after})
         cancel = self.state.put({"t": "inv_cancel"})
         await msg.reply_text(
             f"💷 Record {money(amount)} from {client['name']} against {bill['number']}? That leaves it {after}.",
@@ -3415,7 +3645,7 @@ class Secretary:
         if not client.get("email"):
             lines.append("⚠️ No email address on this client, so you'll need to add one in the app before sending.")
         key = self.state.put({"t": "inv_make", "client": client["id"], "visits": [v["id"] for v in visits],
-                              "total": total, "request": str(uuid.uuid4())})
+                              "total": total, "request": new_id()})
         cancel = self.state.put({"t": "inv_cancel"})
         await msg.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("Create draft", callback_data=key),
@@ -4114,12 +4344,16 @@ class Secretary:
         if not data:
             await q.answer("That button has expired.")
             return
-        await q.answer()
+        try:
+            await q.answer()
+        except TelegramError:
+            log.info("Couldn't answer a tap", exc_info=True)  # only stops the button's spinner
         msg = q.message
+        token = PRESS.set(Press(q.data))
         try:
             t = data["t"]
             if t == "undo":
-                result = await self.crm.undo_visit(data["visit"], data.get("job"))
+                result = await self.crm.undo_visit(data["visit"], data.get("job"), data.get("materials"))
                 await msg.edit_text(f"{msg.text}\n↩️ {result}")
             elif t == "hours_pick":
                 c = await self.crm.client(data["client"])
@@ -4214,9 +4448,9 @@ class Secretary:
                 d = date.fromisoformat(data["day"]) if data.get("day") else datetime.now(TZ).date()
                 visit_id, amount, job_id = await self.crm.log_visit(c, data["hours"], d, data.get("note"))
                 await self._card_done(data)
-                key = self.state.put({"t": "undo", "visit": visit_id, "job": job_id})
+                key = self.state.put({"t": "undo", "visit": visit_id, "job": job_id, "materials": 0})
                 self.did(f"Logged {hours_label(data['hours'])} at {c['name']} · {money(amount)}",
-                         {"t": "undo", "visit": visit_id, "job": job_id})
+                         {"t": "undo", "visit": visit_id, "job": job_id, "materials": 0})
                 await msg.edit_text(f"{msg.text}\n✓ Logged · {money(amount)}" + (" · closed the booked job" if job_id else ""),
                                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]))
             elif t == "posts_view":
@@ -4282,11 +4516,11 @@ class Secretary:
                     c = await self.crm.client(cid)
                     name = c["name"] if c else "?"
                     try:
-                        r = await self.crm.create_draft_invoice(cid, want["visits"], want["total"], str(uuid.uuid4()))
+                        r = await self.crm.create_draft_invoice(cid, want["visits"], want["total"], new_id())
                         made.append(f"✓ {name} · {r.get('number', '')} · {money(r.get('total'))}")
                         self.did(f"Draft invoice {r.get('number', '')} · {money(r.get('total'))}")
-                    except CrmError as e:
-                        failed.append(f"✗ {name}: {e}")
+                    except (CrmError, httpx.TransportError) as e:
+                        failed.append(f"✗ {name}: {plain_error(e)}")
                 text = "\n".join(made + failed)
                 await msg.edit_text(f"{msg.text.removesuffix(chr(10) * 2 + 'Making the drafts…')}\n\n{text}\n\n"
                                     "Check and send them from Billing → Drafts in the app.")
@@ -4344,9 +4578,9 @@ class Secretary:
                     await msg.edit_text(f"{msg.text}\n(already sorted)")
                     return
                 visit_id, amount, job_id = await self.crm.log_visit(c, data["hours"], d, job.get("notes"))
-                key = self.state.put({"t": "undo", "visit": visit_id, "job": job_id})
+                key = self.state.put({"t": "undo", "visit": visit_id, "job": job_id, "materials": 0})
                 self.did(f"Logged {hours_label(data['hours'])} at {c['name']} · {money(amount)}",
-                         {"t": "undo", "visit": visit_id, "job": job_id})
+                         {"t": "undo", "visit": visit_id, "job": job_id, "materials": 0})
                 await msg.edit_text(f"{msg.text}\n✓ Logged {hours_label(data['hours'])} · {money(amount)}",
                                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Undo", callback_data=key)]]))
             elif t == "mv_pick":
@@ -4415,14 +4649,14 @@ class Secretary:
             elif t == "client_add":
                 c = data["c"]
                 rate = c.get("rate") or {}
-                cid = str(uuid.uuid4())
-                await self.sb.rest("POST", "clients", body={
+                cid = new_id()
+                await self.sb.create("clients", {
                     "id": cid, "user_id": self.sb.user_id, "name": c["name"], "address": c.get("address"),
                     "phone": c.get("phone"), "email": c.get("email"),
                     "billing_mode": "fixed" if rate.get("mode") == "fixed" else "hourly",
                     "hourly_rate": rate["amount"] if rate.get("mode") == "hourly" else 0,
                     "fixed_price": rate["amount"] if rate.get("mode") == "fixed" else 0,
-                }, prefer="return=minimal")
+                })
                 self.crm._clients_at = 0  # look again next time
                 self.did(f"Added client {c['name']}", {"t": "client_unadd", "client": cid, "name": c["name"]})
                 await msg.edit_text(f"{msg.text}\n\n✓ Added. They're in the app's Clients now.")
@@ -4451,18 +4685,18 @@ class Secretary:
             elif t == "series_do":
                 client = await self.crm.client(data["client"])
                 first = datetime.fromisoformat(data["when"])
-                sid = str(uuid.uuid4())
-                await self.sb.rest("POST", "job_series", body={
+                sid = new_id()
+                await self.sb.create("job_series", {
                     "id": sid, "user_id": self.sb.user_id, "client_id": data["client"], "frequency": data["repeat"],
                     "start_date": first.date().isoformat(), "start_time": first.strftime("%H:%M"),
                     "duration_minutes": data["minutes"], "notes": data.get("note"), "active": True,
-                }, prefer="return=minimal")
+                })
                 runs = series_dates(first, data["repeat"])
-                await self.sb.rest("POST", "scheduled_jobs", body=[{
-                    "id": str(uuid.uuid4()), "user_id": self.sb.user_id, "client_id": data["client"], "series_id": sid,
+                await self.sb.create("scheduled_jobs", [{
+                    "id": new_id(), "user_id": self.sb.user_id, "client_id": data["client"], "series_id": sid,
                     "starts_at": utc(at), "duration_minutes": data["minutes"], "status": "scheduled",
                     "notes": data.get("note"),
-                } for at in runs], prefer="return=minimal")
+                } for at in runs])
                 name = client["name"] if client else "them"
                 self.did(f"Booked {name} {FREQ_WORDS[data['repeat']]} ({len(runs)} visits from {first:%a %-d %b})",
                          {"t": "series_undo", "series": sid, "name": name})
@@ -4499,7 +4733,29 @@ class Secretary:
                 await msg.edit_text(f"{msg.text}\n(cancelled)")
         except Exception as e:
             log.exception("Button failed")
-            await msg.reply_text(f"Sorry, that didn't work: {e}")
+            if isinstance(e, TelegramError) and PRESS.get().changed:
+                # It worked; only the message saying so didn't get through.
+                await self.say(msg, "✓ That's done, but I lost the connection while telling you. /done lists it.")
+                return
+            # Leave the button working. A second tap makes the same ids, so nothing is saved twice.
+            self.state.restore(q.data, data)
+            await self.say(msg, f"Sorry, that didn't work: {plain_error(e)}.".replace("..", "."),
+                           InlineKeyboardMarkup([[InlineKeyboardButton("Try again", callback_data=q.data)]]))
+        finally:
+            PRESS.reset(token)
+
+    @staticmethod
+    async def say(msg, text, reply_markup=None):
+        """Tell him, trying again through a short drop. Never raises."""
+        for wait in (*RETRY_WAITS, None):
+            try:
+                await msg.reply_text(text, reply_markup=reply_markup)
+                return
+            except Exception:
+                if wait is None:
+                    log.warning("Couldn't tell the owner: %s", text, exc_info=True)
+                    return
+                await asyncio.sleep(wait)
 
     async def _card_done(self, data):
         try:
@@ -4533,22 +4789,32 @@ class Secretary:
         first_run = self.state.kv("updates_started") is None
         with self.state.db() as c:
             fresh = [r for r in rows if not c.execute("SELECT 1 FROM seen WHERE id=?", (r["id"],)).fetchone()]
-            for r in fresh:
-                c.execute("INSERT OR IGNORE INTO seen VALUES(?)", (r["id"],))
         self.state.kv("updates_started", "1")
         if first_run:
-            return  # don't replay the backlog the first time
-        send = lambda text, **kw: context.bot.send_message(chat, text, **kw)
-        held = []
+            self.mark_seen(*fresh)  # don't replay the backlog the first time
+            return
+        send = functools.partial(SteadyBot(context.bot).send_message, chat)
         for r in sorted(fresh, key=lambda r: r.get("created_at", "")):
             # Only what can't wait pings straight away: urgent posts, new enquiries
             # and missed calls. The rest waits for the morning or evening message.
-            if self.updates_mode == "instant" or needs_you_now(r):
+            if not (self.updates_mode == "instant" or needs_you_now(r)):
+                self.hold_updates([r])
+                self.mark_seen(r)
+                continue
+            # Marked as seen only once it's gone, so a dropped connection can't lose an enquiry.
+            try:
                 await self.show_row(send, r, prefix="❗ " if r.get("urgent") else "")
-            else:
-                held.append(r)
-        if held:
-            self.hold_updates(held)
+            except Exception as e:
+                if is_blip(e):
+                    log.warning("Couldn't forward an update, will try again: %r", e)
+                    return
+                # Telegram or the CRM refused this one: say so rather than try for ever.
+                log.exception("Couldn't show an update from the team")
+            self.mark_seen(r)
+
+    def mark_seen(self, *rows):
+        with self.state.db() as c:
+            c.executemany("INSERT OR IGNORE INTO seen VALUES(?)", [(r["id"],) for r in rows])
 
     def hold_updates(self, rows):
         kept = json.loads(self.state.kv("held_updates") or "[]")
@@ -4560,7 +4826,7 @@ class Secretary:
         kept = json.loads(self.state.kv("held_updates") or "[]")
         if not kept:
             return
-        self.state.kv("held_updates", "[]")
+        # Taken off the list only as each part goes, so a dropped connection keeps the rest.
         send = lambda text, **kw: context.bot.send_message(chat, text, **kw)
         parts = [part for part in (self.row_html(r, after_briefing=True) for r in kept) if part]
         if parts:
@@ -4571,10 +4837,15 @@ class Secretary:
                 await context.bot.send_message(chat, f"📬 From the team ({len(parts)})")
                 for part in parts:
                     await self.send(send, part, html=True)
+        kept = [{**r, "content": ""} for r in kept if r.get("actions")]
+        self.state.kv("held_updates", json.dumps(kept))
         for r in kept:
-            for i, action in enumerate(r.get("actions") or []):
+            for i, action in enumerate(r["actions"]):
                 if not action.get("done"):
                     await self.show_card(send, r["id"], i, action)
+                    action["done"] = True
+                    self.state.kv("held_updates", json.dumps(kept))
+        self.state.kv("held_updates", "[]")
 
     def row_html(self, row, after_briefing=False):
         """A team post as one short block: bold name and role, then what they said.
@@ -4594,6 +4865,7 @@ class Secretary:
         role = ROLES.get(helper) if who == SPEAKERS.get(helper) else None
         return f"<b>{esc(who)}</b>" + (f" · {esc(role)}" if role else "") + f"\n{bold_html(content)}"
 
+    @scheduled("briefed", "The morning briefing")
     async def tick_briefing(self, context):
         if not self.briefing or self.briefing == "off":
             return
@@ -4612,31 +4884,29 @@ class Secretary:
         welcome = bool(self.state.kv("away_until"))
         if welcome:
             await self.end_away()
-        try:
-            parts = ["☀️ Welcome back" if welcome else "☀️ Good morning",
-                     await self.crm.day_text(now.date(), "Today", self.weather)]
-            money_lines = []
-            unbilled = await self.crm.unbilled_text()
-            if not unbilled.startswith("Nothing"):
-                money_lines.append("• " + unbilled.splitlines()[0])
-            owed = await self.crm.owed_text()
-            money_lines += ["• " + l for l in owed.splitlines() if l.startswith("Overdue")]
-            if money_lines:
-                parts.append("💷 Money\n" + "\n".join(money_lines))
-            if now.weekday() == 0:
-                goals = await self.goals_text()
-                if goals:
-                    parts.append("🎯 This week's goals\n" + "\n".join(goals))
-            name = self.persona()
-            if name and not welcome:
-                parts[0] = f"☀️ Good morning from {name}"
-            await context.bot.send_message(chat, "\n\n".join(parts))
-            await self.flush_updates(context, chat)
-            await self.suggestions(context, chat, monday=now.weekday() == 0)
-        except Exception:
-            log.exception("Briefing failed")
+        parts = ["☀️ Welcome back" if welcome else "☀️ Good morning",
+                 await self.crm.day_text(now.date(), "Today", self.weather)]
+        money_lines = []
+        unbilled = await self.crm.unbilled_text()
+        if not unbilled.startswith("Nothing"):
+            money_lines.append("• " + unbilled.splitlines()[0])
+        owed = await self.crm.owed_text()
+        money_lines += ["• " + l for l in owed.splitlines() if l.startswith("Overdue")]
+        if money_lines:
+            parts.append("💷 Money\n" + "\n".join(money_lines))
+        if now.weekday() == 0:
+            goals = await self.goals_text()
+            if goals:
+                parts.append("🎯 This week's goals\n" + "\n".join(goals))
+        name = self.persona()
+        if name and not welcome:
+            parts[0] = f"☀️ Good morning from {name}"
+        await context.bot.send_message(chat, "\n\n".join(parts))
+        await self.flush_updates(context, chat)
+        await self.suggestions(context, chat, monday=now.weekday() == 0)
 
 
+@scheduled("eod", "The evening check")
 async def _tick_end_of_day(self, context):
     if not self.eod or self.eod == "off":
         return
@@ -4650,47 +4920,45 @@ async def _tick_end_of_day(self, context):
     chat = self.owner_chat()
     if not chat:
         return
-    try:
-        open_jobs = [j for j in await self.crm.jobs_on(now.date()) if j["status"] == "scheduled" and not j["visit_id"]]
-        for j in open_jobs:
-            c = await self.crm.client(j["client_id"])
-            if not c:
-                continue
-            hours = round(j["duration_minutes"] / 60, 2)
-            log_key = self.state.put({"t": "eod_log", "client": c["id"], "job": j["id"],
-                                      "day": now.date().isoformat(), "hours": hours})
-            skip = self.state.put({"t": "eod_skip"})
-            await context.bot.send_message(
-                chat, f"🕕 {c['name']}\n{hours_label(hours)} booked today, not logged yet.\n\n"
-                      f"Worked different hours? Type: log {hours_label(max(hours - 1, 1) if hours != 1 else 2)} "
-                      f"at {c['name'].split()[0]}",
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton(f"Log {hours_label(hours)}", callback_data=log_key),
-                    InlineKeyboardButton("Not now", callback_data=skip)]]))
-        tomorrow_date = now.date() + timedelta(days=1)
-        tomorrow = await self.crm.day_text(tomorrow_date, "Tomorrow", self.weather)
-        intro = "All of today's work is logged. ✓\n\n" if not open_jobs else ""
-        await context.bot.send_message(chat, intro + tomorrow)
-        await self.flush_updates(context, chat)
-        for j in await self.crm.jobs_on(tomorrow_date):
-            if j["status"] != "scheduled":
-                continue
-            c = await self.crm.client(j["client_id"])
-            if not c:
-                continue
-            warn = await self.weather.for_job(c.get("address"), job_start(j), j["duration_minutes"])
-            if not warn:
-                continue
-            slots = await self.dry_slots(c, j)
-            if not slots:
-                continue
-            row = [InlineKeyboardButton(f"{d:%a %-d}", callback_data=self.state.put(
-                {"t": "mv_slot", "client": c["id"], "job": j["id"], "new": d.isoformat()})) for d in slots]
-            await context.bot.send_message(
-                chat, f"{warn} for {c['name']} tomorrow. Move it? These days look dry and free:",
-                reply_markup=InlineKeyboardMarkup([row]))
-    except Exception:
-        log.exception("End-of-day check failed")
+    await self.crm.close_waiting_jobs()
+    open_jobs = [j for j in await self.crm.jobs_on(now.date()) if j["status"] == "scheduled" and not j["visit_id"]]
+    for j in open_jobs:
+        c = await self.crm.client(j["client_id"])
+        if not c:
+            continue
+        hours = round(j["duration_minutes"] / 60, 2)
+        log_key = self.state.put({"t": "eod_log", "client": c["id"], "job": j["id"],
+                                  "day": now.date().isoformat(), "hours": hours})
+        skip = self.state.put({"t": "eod_skip"})
+        await context.bot.send_message(
+            chat, f"🕕 {c['name']}\n{hours_label(hours)} booked today, not logged yet.\n\n"
+                  f"Worked different hours? Type: log {hours_label(max(hours - 1, 1) if hours != 1 else 2)} "
+                  f"at {c['name'].split()[0]}",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(f"Log {hours_label(hours)}", callback_data=log_key),
+                InlineKeyboardButton("Not now", callback_data=skip)]]))
+    tomorrow_date = now.date() + timedelta(days=1)
+    tomorrow = await self.crm.day_text(tomorrow_date, "Tomorrow", self.weather)
+    intro = "All of today's work is logged. ✓\n\n" if not open_jobs else ""
+    await context.bot.send_message(chat, intro + tomorrow)
+    await self.flush_updates(context, chat)
+    for j in await self.crm.jobs_on(tomorrow_date):
+        if j["status"] != "scheduled":
+            continue
+        c = await self.crm.client(j["client_id"])
+        if not c:
+            continue
+        warn = await self.weather.for_job(c.get("address"), job_start(j), j["duration_minutes"])
+        if not warn:
+            continue
+        slots = await self.dry_slots(c, j)
+        if not slots:
+            continue
+        row = [InlineKeyboardButton(f"{d:%a %-d}", callback_data=self.state.put(
+            {"t": "mv_slot", "client": c["id"], "job": j["id"], "new": d.isoformat()})) for d in slots]
+        await context.bot.send_message(
+            chat, f"{warn} for {c['name']} tomorrow. Move it? These days look dry and free:",
+            reply_markup=InlineKeyboardMarkup([row]))
 
 
 def disk_report(path="/"):
@@ -4699,6 +4967,7 @@ def disk_report(path="/"):
     return round(100 * used / total), round(free / 1024 ** 3, 1)
 
 
+@scheduled("disk_checked", "The disk check")
 async def _tick_disk(self, context):
     """Daily: warn when the server's disk is getting full (at most once a day, and again if it gets worse)."""
     chat = self.owner_chat()
@@ -4721,7 +4990,6 @@ async def _tick_disk(self, context):
     # Daily when it's critical, otherwise only when it has grown since the last warning.
     if pct < 95 and pct <= last:
         return
-    self.state.kv("disk_warned_pct", str(pct))
     await context.bot.send_message(
         chat,
         f"💽 The server's disk is {pct}% full ({free} GB left).\n"
@@ -4730,6 +4998,7 @@ async def _tick_disk(self, context):
         "Then see what's biggest with:\n"
         "du -xh / 2>/dev/null | sort -h | tail -15"
         + ("\n\n⚠️ Nearly full: the bot and the server can stop working when it runs out." if pct >= 95 else ""))
+    self.state.kv("disk_warned_pct", str(pct))
 
 
 async def _cmd_disk(self, update, context):
@@ -4754,18 +5023,23 @@ async def _tick_health(self, context):
         log.warning("CRM check failed (%s): %s", self.crm_failures, e)
         last = float(self.state.kv("health_warned") or 0)
         if chat and self.crm_failures >= 2 and time.time() - last > 6 * 3600:
-            self.state.kv("health_warned", str(time.time()))
             reason = str(e) if isinstance(e, CrmError) else type(e).__name__
             await context.bot.send_message(
                 chat, f"⚠️ I can't reach the CRM, so hours, notes and photos won't save.\n{reason}\n"
                       "If you changed your password, update CRM_PASSWORD on the VPS and restart me.")
+            self.state.kv("health_warned", str(time.time()))
         return
     if self.crm_failures >= 2 and self.state.kv("health_warned") and chat:
         await context.bot.send_message(chat, "✅ Back in touch with the CRM.")
         self.state.kv("health_warned", "0")
     self.crm_failures = 0
+    try:
+        await self.crm.close_waiting_jobs()
+    except Exception:
+        log.warning("Couldn't close a logged job yet", exc_info=True)
 
 
+@scheduled("weekly", "The Friday summary")
 async def _tick_weekly(self, context):
     """Friday teatime: the week's work, unbilled clients with Invoice buttons, and money owed."""
     if not self.weekly or self.weekly == "off":
@@ -4778,41 +5052,39 @@ async def _tick_weekly(self, context):
     chat = self.owner_chat()
     if not chat or now.hour > h + 4 or self.away_until():
         return
-    try:
-        await context.bot.send_message(chat, "📊 " + await self.crm.week_text())
-        rows = await self.crm.sb.select("visits", {
-            "select": "id,client_id,amount", "billed": "eq.false", "missed": "eq.false", "invoice_id": "is.null"})
-        by, ids = {}, {}
-        for r in rows:
-            by[r["client_id"]] = by.get(r["client_id"], 0) + float(r["amount"])
-            ids.setdefault(r["client_id"], []).append(r["id"])
-        buttons = []
-        billable = {cid: {"visits": ids[cid], "total": round_js(a)} for cid, a in by.items() if a > 0}
-        if len(billable) > 1:
-            buttons.append([InlineKeyboardButton(f"✓ Make all {len(billable)} drafts · {money(sum(by.values()))}",
-                                                 callback_data=self.state.put({"t": "inv_all", "clients": billable}))])
-        for cid, a in sorted(by.items(), key=lambda x: -x[1]):
-            c = await self.crm.client(cid)
-            if c and a > 0:
-                buttons.append([InlineKeyboardButton(f"Invoice {c['name']} · {money(a)}", callback_data=self.state.put(
-                    {"t": "inv_pick", "client": cid, "period": ""}))])
-        if buttons:
-            await context.bot.send_message(chat, f"💷 Finished work not invoiced yet: {money(sum(by.values()))}\n"
-                                                 "Make the drafts here, then check and send them from Billing in the app:",
-                                           reply_markup=InlineKeyboardMarkup(buttons[:12]))
-        owed = await self.crm.owed_text()
-        await context.bot.send_message(chat, owed)
-        goals = await self.goals_text()
-        if goals:
-            await context.bot.send_message(chat, "\n".join(goals))
-    except Exception:
-        log.exception("Weekly summary failed")
+    await context.bot.send_message(chat, "📊 " + await self.crm.week_text())
+    rows = await self.crm.sb.select("visits", {
+        "select": "id,client_id,amount", "billed": "eq.false", "missed": "eq.false", "invoice_id": "is.null"})
+    by, ids = {}, {}
+    for r in rows:
+        by[r["client_id"]] = by.get(r["client_id"], 0) + float(r["amount"])
+        ids.setdefault(r["client_id"], []).append(r["id"])
+    buttons = []
+    billable = {cid: {"visits": ids[cid], "total": round_js(a)} for cid, a in by.items() if a > 0}
+    if len(billable) > 1:
+        buttons.append([InlineKeyboardButton(f"✓ Make all {len(billable)} drafts · {money(sum(by.values()))}",
+                                             callback_data=self.state.put({"t": "inv_all", "clients": billable}))])
+    for cid, a in sorted(by.items(), key=lambda x: -x[1]):
+        c = await self.crm.client(cid)
+        if c and a > 0:
+            buttons.append([InlineKeyboardButton(f"Invoice {c['name']} · {money(a)}", callback_data=self.state.put(
+                {"t": "inv_pick", "client": cid, "period": ""}))])
+    if buttons:
+        await context.bot.send_message(chat, f"💷 Finished work not invoiced yet: {money(sum(by.values()))}\n"
+                                             "Make the drafts here, then check and send them from Billing in the app:",
+                                       reply_markup=InlineKeyboardMarkup(buttons[:12]))
+    owed = await self.crm.owed_text()
+    await context.bot.send_message(chat, owed)
+    goals = await self.goals_text()
+    if goals:
+        await context.bot.send_message(chat, "\n".join(goals))
     text, last = self.misses_text(int(self.state.kv("misses_told") or 0))
     if text:
         await context.bot.send_message(chat, text)
         self.state.kv("misses_told", str(last))
 
 
+@scheduled("monthly", "The monthly summary")
 async def _tick_monthly(self, context):
     """The 1st of the month, after the briefing: last month's money, compared."""
     if (self.monthly or "").lower() == "off":
@@ -4826,15 +5098,13 @@ async def _tick_monthly(self, context):
     chat = self.owner_chat()
     if not chat or now.hour > h + 6:
         return
-    try:
-        await context.bot.send_message(chat, await self.crm.month_text(now.date(), self.tax_percent))
-        if now.month == 1:  # once a year: anyone on an old rate?
-            await self.rates_text(lambda text, reply_markup=None: context.bot.send_message(
-                chat, text, reply_markup=reply_markup))
-    except Exception:
-        log.exception("Monthly check-in failed")
+    await context.bot.send_message(chat, await self.crm.month_text(now.date(), self.tax_percent))
+    if now.month == 1:  # once a year: anyone on an old rate?
+        await self.rates_text(lambda text, reply_markup=None: context.bot.send_message(
+            chat, text, reply_markup=reply_markup))
 
 
+@scheduled("chased", "The payment chasers")
 async def _tick_chasers(self, context):
     """Once a day after the briefing: a polite reminder, ready to send, for invoices 7+ days overdue."""
     now = datetime.now(TZ)
@@ -4845,59 +5115,56 @@ async def _tick_chasers(self, context):
     chat = self.owner_chat()
     if not chat or self.chase_after == "off":
         return
-    try:
-        late = await self.crm.overdue_invoices(int(self.chase_after))
-        business = await self.crm.business_name() if late else ""
-        for inv in late:
-            last = self.state.kv(f"chase:{inv['id']}")
-            if last and date.fromisoformat(last) > now.date() - timedelta(days=7):
-                continue
-            c = await self.crm.client(inv["client_id"])
-            if not c:
-                continue
-            balance = round_js(float(inv["total"]) - float(inv.get("received") or 0))
-            due = date.fromisoformat(inv["due_date"])
-            draft = self.crm.chase_text(c, inv, business, await self.crm.invoice_url(inv["id"]))
-            days = (now.date() - due).days
-            head = f"⏳ {c['name']} · {inv['number']}\n{money(balance)}, {days} days overdue."
-            seen = seen_label(inv)
-            if seen:
-                head += f"\n{seen}"
-            wa = whatsapp_button(c.get("phone"), draft, "💬 Chase on WhatsApp")
-            if wa:
-                await context.bot.send_message(chat, head + "\n\nTap to open their chat with a polite reminder ready to send:",
-                                               reply_markup=InlineKeyboardMarkup([[wa]]))
-            else:
-                extra = f"(No mobile on file. Email: {c['email']})" if c.get("email") else "(No phone or email on file.)"
-                await context.bot.send_message(chat, f"{head}\n{extra}\n\nA reminder to send:")
-                await context.bot.send_message(chat, draft)
-            self.state.kv(f"chase:{inv['id']}", now.date().isoformat())
-        # Sent a few days ago and never opened: maybe it didn't reach them.
-        for inv in await self.crm.unopened_invoices(3):
-            if self.state.kv(f"unseen:{inv['id']}") or self.state.kv(f"chase:{inv['id']}") == now.date().isoformat():
-                continue
-            c = await self.crm.client(inv["client_id"])
-            if not c:
-                continue
-            self.state.kv(f"unseen:{inv['id']}", now.date().isoformat())
-            balance = round_js(float(inv["total"]) - float(inv.get("received") or 0))
-            sent = datetime.fromisoformat(str(inv["sent_at"]).replace("Z", "+00:00"))
-            days = max(1, (now - sent).days)
-            business = business or await self.crm.business_name()
-            url = await self.crm.invoice_url(inv["id"])
-            draft = (f"Hi {first_name(c)}, just checking my invoice for {money(balance)} reached you OK"
-                     + (f": {url}" if url else ".") + f" Thanks, {business}")
-            head = (f"📭 {c['name']} · {inv['number']}\n{money(balance)}, sent {days} days ago, "
-                    "and they haven't opened the link yet.")
-            wa = whatsapp_button(c.get("phone"), draft, "💬 Send a quick nudge")
-            if wa:
-                await context.bot.send_message(chat, head + "\n\nIt may not have reached them. Tap to check:",
-                                               reply_markup=InlineKeyboardMarkup([[wa]]))
-            else:
-                await context.bot.send_message(chat, f"{head}\n\nNo mobile on file. A nudge to send another way:")
-                await context.bot.send_message(chat, draft)
-    except Exception:
-        log.exception("Chasers failed")
+    late = await self.crm.overdue_invoices(int(self.chase_after))
+    business = await self.crm.business_name() if late else ""
+    for inv in late:
+        last = self.state.kv(f"chase:{inv['id']}")
+        if last and date.fromisoformat(last) > now.date() - timedelta(days=7):
+            continue
+        c = await self.crm.client(inv["client_id"])
+        if not c:
+            continue
+        balance = round_js(float(inv["total"]) - float(inv.get("received") or 0))
+        due = date.fromisoformat(inv["due_date"])
+        draft = self.crm.chase_text(c, inv, business, await self.crm.invoice_url(inv["id"]))
+        days = (now.date() - due).days
+        head = f"⏳ {c['name']} · {inv['number']}\n{money(balance)}, {days} days overdue."
+        seen = seen_label(inv)
+        if seen:
+            head += f"\n{seen}"
+        wa = whatsapp_button(c.get("phone"), draft, "💬 Chase on WhatsApp")
+        if wa:
+            await context.bot.send_message(chat, head + "\n\nTap to open their chat with a polite reminder ready to send:",
+                                           reply_markup=InlineKeyboardMarkup([[wa]]))
+        else:
+            extra = f"(No mobile on file. Email: {c['email']})" if c.get("email") else "(No phone or email on file.)"
+            await context.bot.send_message(chat, f"{head}\n{extra}\n\nA reminder to send:")
+            await context.bot.send_message(chat, draft)
+        self.state.kv(f"chase:{inv['id']}", now.date().isoformat())
+    # Sent a few days ago and never opened: maybe it didn't reach them.
+    for inv in await self.crm.unopened_invoices(3):
+        if self.state.kv(f"unseen:{inv['id']}") or self.state.kv(f"chase:{inv['id']}") == now.date().isoformat():
+            continue
+        c = await self.crm.client(inv["client_id"])
+        if not c:
+            continue
+        balance = round_js(float(inv["total"]) - float(inv.get("received") or 0))
+        sent = datetime.fromisoformat(str(inv["sent_at"]).replace("Z", "+00:00"))
+        days = max(1, (now - sent).days)
+        business = business or await self.crm.business_name()
+        url = await self.crm.invoice_url(inv["id"])
+        draft = (f"Hi {first_name(c)}, just checking my invoice for {money(balance)} reached you OK"
+                 + (f": {url}" if url else ".") + f" Thanks, {business}")
+        head = (f"📭 {c['name']} · {inv['number']}\n{money(balance)}, sent {days} days ago, "
+                "and they haven't opened the link yet.")
+        wa = whatsapp_button(c.get("phone"), draft, "💬 Send a quick nudge")
+        if wa:
+            await context.bot.send_message(chat, head + "\n\nIt may not have reached them. Tap to check:",
+                                           reply_markup=InlineKeyboardMarkup([[wa]]))
+        else:
+            await context.bot.send_message(chat, f"{head}\n\nNo mobile on file. A nudge to send another way:")
+            await context.bot.send_message(chat, draft)
+        self.state.kv(f"unseen:{inv['id']}", now.date().isoformat())
 
 
 async def _cmd_update(self, update, context):
@@ -5005,9 +5272,9 @@ async def _post_init(self, app):
     note = self.state.kv("restart_note")
     chat = self.owner_chat()
     if note and chat:
-        self.state.kv("restart_note", "")
         try:
-            await app.bot.send_message(chat, note)
+            await SteadyBot(app.bot).send_message(chat, note)
+            self.state.kv("restart_note", "")
         except Exception:
             log.warning("Couldn't send the restart note", exc_info=True)
 
@@ -5395,10 +5662,9 @@ def _pref_warnings(self, client, when):
 async def _team_note(self, text):
     """Save a line to the Team notes the helpers read, so they know it too. Returns its id."""
     try:
-        note_id = str(uuid.uuid4())
-        await self.sb.rest("POST", "team_notes", body={"id": note_id, "user_id": self.sb.user_id,
-                                                       "content": text[:300], "saved_by": "owner"},
-                           prefer="return=minimal")
+        note_id = new_id()
+        await self.sb.create("team_notes", {"id": note_id, "user_id": self.sb.user_id,
+                                                       "content": text[:300], "saved_by": "owner"})
         return note_id
     except Exception:
         log.warning("Couldn't save a team note", exc_info=True)
