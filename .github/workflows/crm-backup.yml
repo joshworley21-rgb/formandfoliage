@@ -1,15 +1,16 @@
 name: Encrypted CRM backup
 on:
   schedule:
-    - cron: '17 3 * * *'
+    - cron: "17 3 * * *"
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - '.github/workflows/crm-backup.yml'
-      - 'scripts/encrypted-backup.sh'
-      - 'scripts/encrypted-invoice-backup.sh'
-      - 'scripts/fetch-invoice-pdfs.py'
+      - ".github/workflows/crm-backup.yml"
+      - "scripts/encrypted-backup.sh"
+      - "scripts/encrypted-invoice-backup.sh"
+      - "scripts/fetch-invoice-pdfs.py"
+      - "scripts/push-private-backup.sh"
 
 permissions:
   contents: read
@@ -23,6 +24,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      BACKUP_TOKEN: ${{ secrets.CRM_BACKUP_TOKEN }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -41,10 +44,22 @@ jobs:
           PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
           BACKUP_PASSPHRASE: ${{ secrets.CRM_BACKUP_PASSPHRASE }}
         run: bash scripts/encrypted-invoice-backup.sh
-      # Keep the database copy even if the invoice PDFs step fails; the run
-      # still shows red, so a failure is noticed.
+      # This repository is public, and anyone signed in to GitHub can download a
+      # public repository's artifacts. So the copies go to a private one, once
+      # CRM_BACKUP_TOKEN is set (see "Backups" in the README).
+      #
+      # Both steps keep the database copy even if the invoice PDFs step fails;
+      # the run still shows red, so a failure is noticed.
+      - name: Store in the private backup repository
+        if: ${{ !cancelled() && steps.database.outcome == 'success' && env.BACKUP_TOKEN != '' }}
+        env:
+          BACKUP_REPO: ${{ vars.CRM_BACKUP_REPO || format('{0}-backups', github.repository) }}
+        run: bash scripts/push-private-backup.sh
+      - name: Say so while copies are still kept here
+        if: ${{ env.BACKUP_TOKEN == '' }}
+        run: echo "::warning::Encrypted backups are being kept as downloads on this public repository. Set CRM_BACKUP_TOKEN to move them somewhere private (see the README)."
       - name: Retain encrypted archive
-        if: ${{ !cancelled() && steps.database.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.database.outcome == 'success' && env.BACKUP_TOKEN == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: crm-${{ github.run_id }}-${{ github.run_attempt }}

@@ -500,8 +500,9 @@ The `Native Android APK` workflow (`.github/workflows/native-android.yml`) runs
 the unit tests and builds the APK on a GitHub runner. Start it from **Actions →
 Native Android APK → Run workflow**, or push a change under `native-android/`.
 
-- If `android/keystore/release.jks` exists and `ANDROID_KEYSTORE_PASSWORD` is
-  set, it builds a signed release APK. The native app uses the same application
+- The signing key comes from the `ANDROID_KEYSTORE_BASE64` secret (the key file
+  as base64 text), or `android/keystore/release.jks` if that isn't set. With
+  either, and `ANDROID_KEYSTORE_PASSWORD`, it builds a signed release APK. The native app uses the same application
   id and key as the Capacitor app, so it installs over previous builds.
 - Without a key it builds a debug APK, which installs but cannot update over a
   differently-signed build.

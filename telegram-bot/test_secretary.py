@@ -11,9 +11,18 @@ os.environ.update(TELEGRAM_BOT_TOKEN="1:x", ALLOWED_USER_IDS="42", SUPABASE_URL=
                   SUPABASE_ANON_KEY="anon", CRM_EMAIL="josh@example.com", SUPABASE_SERVICE_ROLE_KEY="svc",
                   DATA_DIR=tmp)
 sys.path.insert(0, os.path.dirname(__file__))
+import crm, wording
 import jwgs_secretary as J
 
-TZ = J.TZ
+
+def patch(name, value):
+    """Set something (the clock, the retry waits) in every part of the bot that uses it."""
+    for part in (J, crm, wording):
+        if hasattr(part, name):
+            setattr(part, name, value)
+
+
+TZ = crm.TZ
 now = datetime.now(TZ)
 today = now.date()
 UID = "user-1"
@@ -24,9 +33,9 @@ DB = {
         {"id": "c3", "user_id": UID, "name": "Tom Hale", "greeting_name": "Tommy", "address": "1 High St", "phone": "07700 900123", "billing_mode": "hourly", "hourly_rate": 30, "fixed_price": 0, "active": True, "email": None},
     ],
     "scheduled_jobs": [
-        {"id": "j1", "client_id": "c1", "starts_at": J.utc(now.replace(hour=9, minute=0)), "duration_minutes": 120, "status": "scheduled", "notes": "Hedge", "visit_id": None},
-        {"id": "j2", "client_id": "c2", "starts_at": J.utc(now.replace(hour=13, minute=0)), "duration_minutes": 60, "status": "scheduled", "notes": None, "visit_id": None},
-        {"id": "j0", "client_id": "c3", "starts_at": J.utc(now - timedelta(days=10)), "duration_minutes": 60, "status": "done", "notes": None, "visit_id": None},
+        {"id": "j1", "client_id": "c1", "starts_at": crm.utc(now.replace(hour=9, minute=0)), "duration_minutes": 120, "status": "scheduled", "notes": "Hedge", "visit_id": None},
+        {"id": "j2", "client_id": "c2", "starts_at": crm.utc(now.replace(hour=13, minute=0)), "duration_minutes": 60, "status": "scheduled", "notes": None, "visit_id": None},
+        {"id": "j0", "client_id": "c3", "starts_at": crm.utc(now - timedelta(days=10)), "duration_minutes": 60, "status": "done", "notes": None, "visit_id": None},
     ],
     "visits": [{"id": "v0", "client_id": "c3", "visit_date": str(today), "hours": 2, "amount": 60, "billed": False, "missed": False, "invoice_id": None}],
     "garden_notes": [], "job_photos": [],
@@ -41,6 +50,17 @@ TEAM_REPLY = {}
 WAITING = []
 INVOICES = []
 ROUTE = []  # what the interpreter (bot-route) answers next; empty = unavailable
+
+
+DROPS = []      # [method, path ending, "before" or "after", how many times]
+DROPS_OFF = []
+
+
+def drop(method, path):
+    for d in DROPS:
+        if not DROPS_OFF and d[3] > 0 and d[0] == method and path.endswith(d[1]):
+            d[3] -= 1
+            return d[2]
 
 
 def match(row, k, v):
@@ -72,6 +92,16 @@ def handler(req: httpx.Request):
     q = parse_qsl(u.query)
     body = json.loads(req.content) if req.content and req.headers.get("content-type", "").startswith("application/json") else None
     CALLS.append((req.method, u.path, q, body))
+    lost = drop(req.method, u.path)
+    if lost == "before":
+        raise httpx.ConnectError("no signal")
+    if lost == "after":  # it's saved, but the answer never arrives
+        DROPS_OFF.append(1)
+        try:
+            handler(req)
+        finally:
+            DROPS_OFF.pop()
+        raise httpx.ReadTimeout("no answer")
     if u.hostname == "api.postcodes.io":
         return httpx.Response(200, json={"result": {"latitude": 53.8, "longitude": -1.55}})
     if u.hostname == "api.open-meteo.com":
@@ -106,7 +136,11 @@ def handler(req: httpx.Request):
                 sel = sel[: int(dict(q)["limit"])]
             return httpx.Response(200, json=sel)
         if req.method == "POST":
-            rows.extend(body if isinstance(body, list) else [body])
+            for new in body if isinstance(body, list) else [body]:
+                if new.get("id") and any(r.get("id") == new["id"] for r in rows):
+                    assert "ignore-duplicates" in req.headers.get("prefer", ""), "409 duplicate"
+                    continue
+                rows.append(new)
             return httpx.Response(201)
         if req.method == "PATCH":
             for r in sel:
@@ -144,8 +178,11 @@ def handler(req: httpx.Request):
         return httpx.Response(200, json=ROUTE.pop(0))
     if u.path == "/functions/v1/invoice-payments":
         inv = next(i for i in DB["invoices"] if i["id"] == body["invoiceId"])
+        if body["requestId"] in inv.setdefault("receipts", []):
+            return httpx.Response(200, json={"remaining": inv["total"] - inv["received"]})
         if round((inv["total"] - inv["received"]) * 100) != body["expectedPence"]:
             return httpx.Response(500, json={"error": "Check the current balance before recording a payment"})
+        inv["receipts"].append(body["requestId"])
         inv["received"] += body["pence"] / 100
         if inv["received"] >= inv["total"]: inv["status"] = "paid"
         return httpx.Response(200, json={"remaining": inv["total"] - inv["received"]})
@@ -196,7 +233,7 @@ class Msg:
 class Bot:
     async def send_chat_action(self, *a): pass
     async def send_message(self, chat, t, reply_markup=None, parse_mode=None): out.append((f"PUSH {chat}: {t}", reply_markup))
-    async def send_document(self, chat, document=None, filename=None, caption=None):
+    async def send_document(self, chat, document=None, filename=None, caption=None, **kw):
         out.append((f"DOC {filename} {len(document)}b: {caption}", None))
     async def get_file(self, fid):
         async def dl(): return bytearray(b"jpegdata")
@@ -224,6 +261,165 @@ async def press(data, msg):
     async def ans(*a): pass
     q.answer = ans
     await s.on_button(NS(callback_query=q), ctx)
+
+
+async def dropped_connections(show):
+    """Nothing lost, nothing saved twice, when the signal goes."""
+    patch("RETRY_WAITS", (0, 0))
+    now, day = datetime.now(TZ), str(datetime.now(TZ).date())
+    s.state.kv("away_until", "")
+    s.state.kv("photo_waiting", "")
+    s.state.kv("correcting", "")
+    DB["clients"].append({"id": "d1", "user_id": UID, "name": "Zelda Quill", "address": None, "phone": None, "email": None,
+                          "billing_mode": "hourly", "hourly_rate": 20, "fixed_price": 0, "active": True})
+    s.crm._clients_at = 0
+    mine = lambda: [v for v in DB["visits"] if v["client_id"] == "d1"]
+    label = lambda text: [b for t, m in out if m for row in m.inline_keyboard for b in row if b.text == text][-1].callback_data
+    say = lambda text: s.on_text(upd(Msg(text)), ctx)
+    down = {"left": 0}
+
+    class Patchy(Bot):
+        async def send_message(self, chat, t, reply_markup=None, parse_mode=None):
+            if down["left"] > 0:
+                down["left"] -= 1
+                raise J.NetworkError("no signal")
+            await Bot.send_message(self, chat, t, reply_markup)
+    patchy = NS(bot=Patchy(), args=[])
+    out.clear()
+
+    # Undoing one lot of materials leaves the others, and the hours.
+    await say("log 2 hours at Zelda"); hours_undo = label("Undo")
+    await say("£42 bark for Zelda"); bark = label("Undo")
+    await say("£10 twine for Zelda")
+    v = mine()[0]; assert v["amount"] == 92 and v["materials_cost"] == 52, v
+    again = s.state.put(s.state.get(bark))  # the same Undo, as /done shows it
+    await press(bark, Msg("bark")); await press(again, Msg("bark"))
+    assert v["amount"] == 50 and v["materials_cost"] == 10 and v["materials_note"] == "twine", v
+    await press(hours_undo, Msg("hours"))
+    assert mine() == [v] and v["hours"] == 0 and v["amount"] == 10, v
+    DB["visits"].remove(v)
+    await say("£5 string for Zelda"); a = label("Undo")
+    await say("£6 canes for Zelda"); b = label("Undo")
+    await press(a, Msg("string")); assert mine()[0]["amount"] == 6 and mine()[0]["description"] == "canes", mine()
+    await press(b, Msg("canes")); assert not mine(); show("undoing materials takes off just those")
+
+    # Saved, but the answer never came: asked again, still one visit.
+    DROPS[:] = [["POST", "/visits", "after", 2]]
+    await say("log 1 hour at Zelda"); assert len(mine()) == 1 and "✓ Logged" in out[-1][0], out
+    DB["visits"].remove(mine()[0]); show("hours logged once through a drop")
+
+    # The hours save but the job can't be closed: not called a failure, and closed later.
+    job = {"id": "dj", "client_id": "d1", "starts_at": crm.utc(now.replace(hour=12, minute=0)), "duration_minutes": 60,
+           "status": "scheduled", "notes": None, "visit_id": None}
+    DB["scheduled_jobs"].append(job)
+    DROPS[:] = [["PATCH", "/scheduled_jobs", "before", 3]]
+    await say("log 1 hour at Zelda"); assert "✓ Logged" in out[-1][0] and job["status"] == "scheduled", out
+    await s.tick_health(ctx); assert job["status"] == "done" and job["visit_id"] == mine()[0]["id"], job
+    await press(label("Undo"), Msg("x")); assert job["status"] == "scheduled" and not mine(); show("job closed later")
+
+    # Buttons work a second time, and only once.
+    inv = {"id": "di", "client_id": "d1", "number": "INV-D", "total": 100, "received": 0, "status": "sent",
+           "due_date": day, "issue_date": day}
+    DB["invoices"].append(inv)
+    await say("Zelda paid £40"); key = label("Record it")
+    DROPS[:] = [["POST", "/invoice-payments", "before", 1], ["POST", "/invoice-payments", "after", 1]]
+    await press(key, Msg("Record?")); assert "connection dropped" in out[-1][0] and label("Try again") == key, out
+    await press(key, Msg("Record?")); assert inv["received"] == 40 and "✓ Recorded" in out[-1][0], (inv, out)
+    n = len(DB["scheduled_jobs"]); DROPS[:] = [["POST", "/scheduled_jobs", "after", 3]]
+    key = s.state.put({"t": "book_do", "client": "d1", "when": (now + timedelta(days=5)).isoformat(), "minutes": 60})
+    await press(key, Msg("Book?")); await press(key, Msg("Book?"))
+    assert len(DB["scheduled_jobs"]) == n + 1 and "✓ Booked" in out[-1][0], out
+    show("failed buttons can be tapped again")
+
+    # It worked but Telegram dropped: he's told so, and isn't invited to do it again.
+    class Lost(Msg):
+        async def edit_text(self, *a, **k): raise J.NetworkError("no signal")
+    key = s.state.put({"t": "note_pick", "client": "d1", "note": "prune"})
+    await press(key, Lost("Which client?")); assert "That's done" in out[-1][0] and not s.state.get(key), out
+    out.clear()
+
+    # Several commands: trying again carries on from the one that failed.
+    DB["visits"][:] = [x for x in DB["visits"] if x["client_id"] != "d1"]
+    key = s.state.put({"t": "route_do", "text": "both", "commands": ["log 1 hour at Zelda", "note for Zelda: feed roses"]})
+    DROPS[:] = [["POST", "/garden_notes", "before", 3]]
+    await press(key, Msg("Reading that as")); assert label("Try again") == key
+    await press(key, Msg("Reading that as"))
+    assert len(mine()) == 1 and DB["garden_notes"][-1]["note"] == "feed roses", mine(); show("several commands, one drop")
+    DROPS.clear()
+
+    # An enquiry waits for the signal rather than vanishing.
+    WAITING[:] = [{"id": "dw1", "content": "Enquiry from Ann", "urgent": True, "helper": "ivy", "created_at": "1"},
+                  {"id": "dw2", "content": "Enquiry from Bob", "urgent": True, "helper": "ivy", "created_at": "2"}]
+    down["left"] = 3
+    await s.tick_updates(patchy); assert not out
+    await s.tick_updates(patchy); await s.tick_updates(patchy)
+    assert [("Ann" in t, "Bob" in t) for t, _ in out] == [(True, False), (False, True)], out
+    WAITING.clear(); show("enquiries sent once the signal is back")
+
+    # A reminder too; and if only the CRM can't be told, he still gets it once.
+    r = {"id": "dr", "text": "ring Zelda", "due_at": crm.utc(now - timedelta(minutes=1)), "repeat": "none", "done_at": None, "notified_at": None}
+    DB["owner_reminders"][:] = [r]; down["left"] = 1
+    await s.tick_shared_reminders(patchy); assert not out and not r["notified_at"]
+    DROPS[:] = [["PATCH", "/owner_reminders", "before", 3]]
+    await s.tick_shared_reminders(patchy); await s.tick_shared_reminders(patchy)
+    assert len(out) == 1 and r["notified_at"], (out, r); DROPS.clear(); show("reminder sent once the signal is back")
+
+    # The morning briefing tries again; if the morning passes, he's told.
+    real, clock = J.datetime, {"h": 7}
+    s.briefing = "07:00"
+
+    class At(datetime):
+        @classmethod
+        def now(cls, tz=None): return real.now(tz).replace(hour=clock["h"], minute=1)
+    patch("datetime", At)
+    try:
+        s.state.kv("held_updates", json.dumps([{"id": "h1", "content": "From Fern", "helper": "fern"}]))
+        s.state.kv("briefed", ""); down["left"] = 3
+        await s.tick_briefing(patchy); assert not out
+        await s.tick_briefing(patchy); assert "morning" in out[0][0] or "Welcome" in out[0][0], out
+        assert any("From Fern" in t for t, _ in out) and s.state.kv("held_updates") == "[]", out
+        n = len(out); await s.tick_briefing(patchy); assert len(out) == n; show("briefing sent once the signal is back")
+        s.state.kv("briefed", ""); down["left"] = 3
+        await s.tick_briefing(patchy); clock["h"] = 12; down["left"] = 0
+        await s.tick_briefing(patchy); await s.tick_briefing(patchy)
+        assert len(out) == 1 and "didn't go out" in out[0][0], out; show("briefing missed: says so once")
+    finally:
+        patch("datetime", real)
+
+
+async def updates_and_backups(show):
+    from pathlib import Path
+    folder, answers = Path(s.state.path).parent, Path(tempfile.mkdtemp())
+    out.clear()
+    # The updater runs with none of the bot's keys.
+    assert not {k for k in J.update_env() if "KEY" in k or "TOKEN" in k or "PASSWORD" in k}, J.update_env()
+    # Set up by secure-bot.sh: ask, then pass on the answer, once.
+    os.environ["UPDATE_DIR"] = str(answers)
+    (answers / "result").write_text("UP_TO_DATE old1234")  # last time's answer isn't this time's
+    await s.cmd_update(upd(Msg("/update")), ctx); assert (folder / "update-request").exists()
+    out.clear(); await s.tick_update_result(ctx); assert not out
+    (answers / "result.new").write_text("UPDATED aaa1111 bbb2222\nBetter undo\n")
+    (answers / "result.new").replace(answers / "result")  # as the updater does it
+    await s.tick_update_result(ctx); await s.tick_update_result(ctx)
+    assert len(out) == 1 and "aaa1111 → bbb2222: Better undo" in out[0][0], out; show("update result")
+    for line, nightly, want in [("UP_TO_DATE a", True, ""), ("SKIPPED_BAD a", True, ""), ("ROLLED_BACK a b\nOops", True, "last one is back"),
+                                ("TESTS_FAILED a\nboom", False, "boom"), ("fatal: no network", False, "didn't work")]:
+        got = J.update_text(line.splitlines(), nightly); assert want in got and bool(want) == bool(got), (line, got)
+    del os.environ["UPDATE_DIR"]
+    # A copy in the chat once a week.
+    real = J.datetime
+
+    class Two(datetime):
+        ahead = 0
+        @classmethod
+        def now(cls, tz=None): return real.now(tz).replace(hour=2) + timedelta(days=cls.ahead)
+    patch("datetime", Two)
+    try:
+        for Two.ahead in (0, 1, 7):
+            await s.tick_backup(ctx)
+    finally:
+        patch("datetime", real)
+    assert len(out) == 2 and "DOC secretary-" in out[0][0], out; show("weekly copy of the bot's own file")
 
 
 async def main():
@@ -267,11 +463,11 @@ async def main():
     last = DB["owner_reminders"][-1]
     assert last["repeat"] == "daily" and last["text"] == "charge the batteries" and "every day" in out[-1][0], (last, out[-1])
     show("repeating reminder")
-    assert J.parse_reminder("remind me every friday to clean the mower", now)[2] == "weekly"
-    assert J.parse_reminder("remind me every weekday at 7 to load the van", now)[2] == "weekdays"
+    assert wording.parse_reminder("remind me every friday to clean the mower", now)[2] == "weekly"
+    assert wording.parse_reminder("remind me every weekday at 7 to load the van", now)[2] == "weekdays"
     for t in ["remind me to order gravel in 2 hours", "remind me on friday to invoice Tom",
               "remind me to ring the skip firm at 3", "remind me tonight to check the van", "remind me about stuff"]:
-        print("   ", t, "->", J.parse_reminder(t, now))
+        print("   ", t, "->", wording.parse_reminder(t, now))
 
     TEAM_REPLY.clear()
     TEAM_REPLY.update({"replies": [
@@ -293,8 +489,8 @@ async def main():
     # clearing the rota for time off: one tap cancels the listed jobs, undo restores them
     def booked_jobs():
         return [j for j in DB["scheduled_jobs"] if j.get("status") == "scheduled" and not j.get("visit_id")
-                and j["starts_at"] >= J.utc(datetime.now(J.TZ) + timedelta(minutes=2))]  # not one starting mid-test
-    DB["scheduled_jobs"].append({"id": "j9", "client_id": "c2", "starts_at": J.utc(now + timedelta(days=3)),
+                and j["starts_at"] >= crm.utc(datetime.now(crm.TZ) + timedelta(minutes=2))]  # not one starting mid-test
+    DB["scheduled_jobs"].append({"id": "j9", "client_id": "c2", "starts_at": crm.utc(now + timedelta(days=3)),
                                  "duration_minutes": 60, "status": "scheduled", "notes": None, "visit_id": None})
     booked = booked_jobs()
     assert booked, "the fixtures should have a job booked ahead"
@@ -363,12 +559,12 @@ async def main():
     assert len(out) == 1, out
     assert json.loads(s.state.kv("held_updates")) == []; show("held updates delivered once")
     for said in ("Thanks", "thanks mate!", "Cheers", "ok", "👍", "Thank you very much 🙏", "perfect, thanks"):
-        assert J.is_acknowledgement(said), said
+        assert wording.is_acknowledgement(said), said
     for said in ("Thanks, can you book Hazel Tuesday?", "ok book Hazel", "thanks?", "log 3 hours at Sunny"):
-        assert not J.is_acknowledgement(said), said
+        assert not wording.is_acknowledgement(said), said
     show("thanks gets a reaction, not a reply")
-    assert J.UNLOGGED_RE.search("Are there any un logged visits") and J.UNLOGGED_RE.search("any jobs not logged?")
-    assert not J.UNLOGGED_RE.search("log 3 hours at Sunny")
+    assert wording.UNLOGGED_RE.search("Are there any un logged visits") and wording.UNLOGGED_RE.search("any jobs not logged?")
+    assert not wording.UNLOGGED_RE.search("log 3 hours at Sunny")
     out.clear()
     await s.on_text(upd(Msg("Are there any unlogged visits")), ctx)
     assert out and ("not logged yet" in out[0][0] or "Every booked visit" in out[0][0]), out
@@ -383,16 +579,16 @@ async def main():
     assert v["materials_note"] == "Waste removed" and v["hours"] == 8 and v["visit_date"].endswith("-12-04"), v
     assert v["description"] == "Hedge cutting, full day" and "Total £410.00" in out[0][0], out
     show("priced visit with waste")
-    assert J.parse_priced_visit("add a visit for Tom on Monday", today) is None  # no price: a booking, not this
+    assert wording.parse_priced_visit("add a visit for Tom on Monday", today) is None  # no price: a booking, not this
 
     # time off: parsed, quiet mornings, welcome back
     sat = date(2026, 12, 19)
-    assert J.parse_day("11th Jan 2027", sat) == date(2027, 1, 11)
-    assert J.parse_day("January 11", sat) == date(2027, 1, 11)
-    assert J.parse_day("monday", sat) == date(2026, 12, 21)
-    assert J.parse_day("the 2nd", sat) == date(2027, 1, 2)
-    assert J.AWAY_RE.match("I'm now off until 11th Jan 2027") and J.AWAY_RE.match("im on holiday till monday")
-    assert not J.AWAY_RE.match("off to Hazel's now")
+    assert wording.parse_day("11th Jan 2027", sat) == date(2027, 1, 11)
+    assert wording.parse_day("January 11", sat) == date(2027, 1, 11)
+    assert wording.parse_day("monday", sat) == date(2026, 12, 21)
+    assert wording.parse_day("the 2nd", sat) == date(2027, 1, 2)
+    assert wording.AWAY_RE.match("I'm now off until 11th Jan 2027") and wording.AWAY_RE.match("im on holiday till monday")
+    assert not wording.AWAY_RE.match("off to Hazel's now")
     out.clear()
     await s.on_text(upd(Msg("I'm now off until 11th Jan 2099")), ctx)
     assert any("Enjoy the time off" in t for t, m in out) and s.away_until() == date(2099, 1, 11), out
@@ -406,14 +602,14 @@ async def main():
     # the wordings that once went wrong are time off now, whatever's tacked on
     for words in ("Book me off till the 4th January", "I'm off now, not working till the 4th can you remove everything from the rota",
                   "I'm off till the 4th, clear the rota", "please book me off until 4 Jan 2099"):
-        m = J.AWAY2_RE.match(words) or J.AWAY_RE.match(words)
-        assert m and J.parse_day(m.group("when"), date(2026, 12, 20)).day == 4, words
+        m = J.AWAY2_RE.match(words) or wording.AWAY_RE.match(words)
+        assert m and wording.parse_day(m.group("when"), date(2026, 12, 20)).day == 4, words
     for words in ("book Hazel off the list", "not working at Hazel's till 4", "mark Hazel as paid", "I'm not back at Hazel's till Friday"):
-        assert not J.AWAY2_RE.match(words) and not J.TIME_OFF_Q.match(words), words
+        assert not J.AWAY2_RE.match(words) and not wording.TIME_OFF_Q.match(words), words
     for words in ("What time off have you booked for me?", "when am I back?", "am I off", "have I got any time off booked"):
-        assert J.TIME_OFF_Q.match(words), words
+        assert wording.TIME_OFF_Q.match(words), words
     for words in ("when am I back at Hazel's?", "am I off to Hazel's?", "what's on tomorrow", "what holidays are there in May"):
-        assert not J.TIME_OFF_Q.match(words), words
+        assert not wording.TIME_OFF_Q.match(words), words
     # what time off: read from what's saved and the rota, no AI
     out.clear(); n_calls = len(CALLS)
     await s.on_text(upd(Msg("What time off have you booked for me?")), ctx)
@@ -423,7 +619,7 @@ async def main():
     DB["scheduled_jobs"][:] = []
     await s.on_text(upd(Msg("when am I back?")), ctx)
     assert "Sunday 11 January 2099" in out[0][0] and "nothing is booked" in out[-1][0], out
-    DB["scheduled_jobs"][:] = real_jobs + [{"id": "j9", "client_id": "c2", "starts_at": J.utc(now + timedelta(days=3)),
+    DB["scheduled_jobs"][:] = real_jobs + [{"id": "j9", "client_id": "c2", "starts_at": crm.utc(now + timedelta(days=3)),
                                           "duration_minutes": 60, "status": "scheduled", "notes": None, "visit_id": None}]
     out.clear(); await s.on_text(upd(Msg("when am I back?")), ctx)
     assert "nothing is booked" not in str(out) and any(b[0].startswith("Cancel ") for b in buttons()), out
@@ -434,30 +630,30 @@ async def main():
 
     # acting on several clients waits for Do it, and "them" is never remembered
     J_LIST = ["invoice Hazel Brooks", "invoice Tom Fisher"]
-    assert J.steps_need_ok(J_LIST) and not J.steps_need_ok(J_LIST[:1]) and not J.steps_need_ok(["who owes me", "what's on tomorrow"])
+    assert wording.steps_need_ok(J_LIST) and not wording.steps_need_ok(J_LIST[:1]) and not wording.steps_need_ok(["who owes me", "what's on tomorrow"])
     # "them" is the list just shown, worked out without the AI, however many clients there are
     LIST = "Not invoiced yet: £967.50\n\n• Hazel Brooks: £810.00\n• Tom Fisher: £157.50"
     OWED = "Owed: £90.00 on 3 invoices\n\n• Tom Fisher · JW-1: £30.00 ⚠️ overdue\n   👀 seen\n• Tom Fisher · JW-2: £30.00\n• Rose Patel · JW-3: £30.00"
     for words in ("Raise them all", "invoice them all please", "ok bill all of them", "raise those", "invoice both", "bill the lot"):
-        assert J.them_commands(words, LIST) == J_LIST, words
-    assert J.them_commands("chase them both", OWED) == ["chase Tom Fisher", "chase Rose Patel"]
-    assert J.them_commands("chase them all", LIST) is None and J.them_commands("raise them all", "") is None
+        assert wording.them_commands(words, LIST) == J_LIST, words
+    assert wording.them_commands("chase them both", OWED) == ["chase Tom Fisher", "chase Rose Patel"]
+    assert wording.them_commands("chase them all", LIST) is None and wording.them_commands("raise them all", "") is None
     for words in ("invoice Hazel", "raise Hazel's rate", "invoice all visits to sunny", "bill Tom £250 for the fence", "raise all my rates"):
-        assert not J.THEM_RE.match(words), words
+        assert not wording.THEM_RE.match(words), words
     # other wordings: anyone the AI adds from outside the list is dropped
     everyone = ["Hazel Brooks", "Tom Fisher", "Rose Patel"]
     guess = [{"command": f"invoice {n}"} for n in everyone]
-    assert J.keep_to_list("get those people invoiced", guess, LIST, everyone) == guess[:2]
-    assert J.keep_to_list("get those invoiced and rose too", guess, LIST, everyone) == guess
-    assert J.keep_to_list("log 2 hours for her", guess[2:], LIST, everyone) == guess[2:]
+    assert wording.keep_to_list("get those people invoiced", guess, LIST, everyone) == guess[:2]
+    assert wording.keep_to_list("get those invoiced and rose too", guess, LIST, everyone) == guess
+    assert wording.keep_to_list("log 2 hours for her", guess[2:], LIST, everyone) == guess[2:]
     # only wrong names left: everyone on the list to invoice, but nothing else is guessed
-    assert J.keep_to_list("get invoices done for those people please", guess[2:], LIST, everyone) == guess[:2]
-    assert J.keep_to_list("invoice those people", [{"command": "invoice Nobody Known"}], LIST, everyone) == guess[:2]
-    assert J.keep_to_list("invoice those people", [{"command": "invoice Hazel"}], LIST, everyone) == [{"command": "invoice Hazel"}]
-    assert J.keep_to_list("cancel those", [{"command": "Rose Patel cancelled"}], LIST, everyone) == []
-    assert J.keep_to_list("do those", [], LIST, everyone) == []
-    assert J.recent_for("invoice those people", ["invoice Rose"], LIST) == [] and J.recent_for("and her too", ["x"], LIST) == ["x"]
-    assert J.recent_for("invoice those people", ["x"], "") == ["x"]
+    assert wording.keep_to_list("get invoices done for those people please", guess[2:], LIST, everyone) == guess[:2]
+    assert wording.keep_to_list("invoice those people", [{"command": "invoice Nobody Known"}], LIST, everyone) == guess[:2]
+    assert wording.keep_to_list("invoice those people", [{"command": "invoice Hazel"}], LIST, everyone) == [{"command": "invoice Hazel"}]
+    assert wording.keep_to_list("cancel those", [{"command": "Rose Patel cancelled"}], LIST, everyone) == []
+    assert wording.keep_to_list("do those", [], LIST, everyone) == []
+    assert wording.recent_for("invoice those people", ["invoice Rose"], LIST) == [] and wording.recent_for("and her too", ["x"], LIST) == ["x"]
+    assert wording.recent_for("invoice those people", ["x"], "") == ["x"]
     # the whole way through, with the AI naming the wrong person
     s.crm.last_list = (time.time(), LIST)
     ROUTE.append({"steps": [{"command": "invoice Rose Patel"}], "question": None, "team": False})
@@ -484,14 +680,14 @@ async def main():
     s.state.kv("route_examples", json.dumps([{"text": "raise them all", "commands": J_LIST}]))
     assert s.learned() == [], "one learned before this rule is ignored too"
     s.state.kv("route_examples", saved or "[]")
-    assert not J.points_elsewhere("invoice all visits to sunny", ["invoice Sunny"])
+    assert not wording.points_elsewhere("invoice all visits to sunny", ["invoice Sunny"])
     show("several clients: asks first, never remembered")
 
     # what couldn't be done is kept for Friday
     with s.state.db() as c:
         c.execute("DELETE FROM misses")
-    assert J.says_cant("I can’t clear the rota directly") and J.says_cant("Sorry, I couldn't do that just now")
-    assert not J.says_cant("I can't see any jobs then") and not J.says_cant("Hazel can't do Friday")
+    assert wording.says_cant("I can’t clear the rota directly") and wording.says_cant("Sorry, I couldn't do that just now")
+    assert not wording.says_cant("I can't see any jobs then") and not wording.says_cant("Hazel can't do Friday")
     s.note_cant("clear the rota", {"content": "I can't clear the rota directly."})
     s.note_cant("clear the rota", {"content": "I can't clear the rota directly."})
     s.note_cant("what's on", {"content": "Two jobs tomorrow."})
@@ -500,13 +696,13 @@ async def main():
     await s.cmd_misses(upd(Msg("/misses")), ctx); show("what I couldn't do")
 
     # errors reach the owner once, without secrets; dropped connections don't
-    J.ALERTS.waiting.clear(); J.log.addHandler(J.ALERTS)
+    J.ALERTS.waiting.clear(); crm.log.addHandler(J.ALERTS)
     def broke(message, error):
         try:
             raise error
         except Exception:
-            J.log.error(message, exc_info=True)
-    J.log.propagate = False
+            crm.log.error(message, exc_info=True)
+    crm.log.propagate = False
     broke("Briefing failed", ValueError("bad 123456789:" + "A" * 35))
     broke("Briefing failed", ValueError("bad 123456789:" + "A" * 35))
     broke("Polling", J.NetworkError("Bad Gateway")); broke("Failed", ValueError("he was told"))
@@ -519,7 +715,7 @@ async def main():
     assert not out, "not twice in 6 hours"
     await s.on_error(None, NS(error=KeyError("x"))); await s.tick_alerts(ctx)
     assert "Something in the bot broke" in out[0][0], out; out.clear()
-    J.log.propagate = True; J.log.removeHandler(J.ALERTS)
+    crm.log.propagate = True; crm.log.removeHandler(J.ALERTS)
 
     # past mistakes read again: right answers pass, the old wrong one is caught
     cases = json.loads(J.REPLAY_FILE.read_text())
@@ -535,7 +731,7 @@ async def main():
     s.sb.fn = always_team
     passed, total, wrong, unreachable = await s.replay()
     s.sb.fn = keep_fn
-    assert total == len(cases) and passed == sum(bool(c.get("team") or J.them_commands(c["text"], c.get("last_answer", ""))) for c in cases) and len(wrong) == total - passed and not unreachable
+    assert total == len(cases) and passed == sum(bool(c.get("team") or wording.them_commands(c["text"], c.get("last_answer", ""))) for c in cases) and len(wrong) == total - passed and not unreachable
     assert "for those people" in J.replay_text((passed, total, wrong, unreachable))
     out.clear()
 
@@ -557,9 +753,9 @@ async def main():
         await s.on_text(upd(Msg(said)), ctx)
         assert out and expect in out[0][0], (said, out[:1])
     assert not asked, asked
-    assert J.parse_hours("logged 4 hrs at Sunny today, cut hedges")["who"] == "Sunny"
-    assert J.parse_hours("did 2.5h at Tom's yesterday")["who"] == "Tom"
-    assert J.parse_materials("add £20 green waste to Hazel")["who"] == "Hazel"
+    assert wording.parse_hours("logged 4 hrs at Sunny today, cut hedges")["who"] == "Sunny"
+    assert wording.parse_hours("did 2.5h at Tom's yesterday")["who"] == "Tom"
+    assert wording.parse_materials("add £20 green waste to Hazel")["who"] == "Hazel"
     s.sb.fn = real_fn
     show("everyday questions answered without the team")
 
@@ -576,7 +772,7 @@ async def main():
     assert out[-1][0].startswith("🔁 Book Jane Smith every 2 weeks at 10:00 for 2h"), out[-1][0]
     await press(buttons()[0][1], Msg(out[-1][0]))
     runs = [j for j in DB["scheduled_jobs"] if j["client_id"] == jane["id"]]
-    assert len(runs) == J.SERIES_COUNT and len({j["series_id"] for j in runs}) == 1 and DB["job_series"][-1]["frequency"] == "fortnightly"
+    assert len(runs) == wording.SERIES_COUNT and len({j["series_id"] for j in runs}) == 1 and DB["job_series"][-1]["frequency"] == "fortnightly"
     show("new client, rate and repeat booking")
     assert J.drop_briefing_repeats("Morning. 1 new enquiry: Jan. 5 emails waiting for a reply. Today: 1 job, first at 13:00. "
                                    "£70.00 overdue on 1 invoice. £1,160.00 of finished work still to invoice.") == \
@@ -600,12 +796,12 @@ async def main():
 
     # invoices
     for t in ["Invoice all visits to Tom Hale", "invoice everything for Tom Hale", "bill all the work for Tom Hale"]:
-        m = J.INVOICE_RE.match(t)
+        m = wording.INVOICE_RE.match(t)
         assert m and m.group("who") == "Tom Hale", (t, m and m.groupdict())
     show("'invoice all visits to X' is an invoice, not a question for the team")
     for t in ["invoice Tom Hale", "can you make an invoice for Tom Hale for last month", "invoice Zebedee",
               "invoice Tom was paid?"]:
-        print("   ", t, "->", J.INVOICE_RE.match(t) and J.INVOICE_RE.match(t).groupdict())
+        print("   ", t, "->", wording.INVOICE_RE.match(t) and wording.INVOICE_RE.match(t).groupdict())
     TEAM_REPLY.clear(); TEAM_REPLY.update({"replies": [{"id": "m9", "speaker": "basil", "content": "Tom paid on Monday.", "actions": []}]})
     await s.on_text(upd(Msg("invoice Tom was paid?")), ctx); show("question about invoices goes to the team")
     await s.on_text(upd(Msg("invoice Tom Hale for last month")), ctx); show("nothing last month")
@@ -673,7 +869,7 @@ async def main():
 
     # ---- health ----
     real = s.sb.select
-    async def broken(*a, **k): raise J.CrmError("Sign-in failed (400): invalid_grant")
+    async def broken(*a, **k): raise crm.CrmError("Sign-in failed (400): invalid_grant")
     s.sb.select = broken
     await s.tick_health(ctx); assert not out
     await s.tick_health(ctx); await s.tick_health(ctx)
@@ -692,16 +888,16 @@ async def main():
 
     # ---- move / cancel ----
     tomorrow9 = (now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
-    DB["scheduled_jobs"].append({"id": "jt", "client_id": "c1", "starts_at": J.utc(tomorrow9), "duration_minutes": 120,
+    DB["scheduled_jobs"].append({"id": "jt", "client_id": "c1", "starts_at": crm.utc(tomorrow9), "duration_minutes": 120,
                                  "status": "scheduled", "notes": None, "visit_id": None, "series_id": "s1"})
     await s.on_text(upd(Msg("move Hazel to the day after tomorrow")), ctx); show("move: unclear target")
     target = (now + timedelta(days=3))
-    await s.on_text(upd(Msg(f"move Hazel to {J.WEEKDAYS[target.weekday()]} at 10")), ctx)
+    await s.on_text(upd(Msg(f"move Hazel to {wording.WEEKDAYS[target.weekday()]} at 10")), ctx)
     mvk = dict(buttons()).get("Move it") or dict(buttons()).get("Move anyway"); show("move preview")
     await press(mvk, Msg("📅")); jt = next(j for j in DB["scheduled_jobs"] if j["id"] == "jt")
-    assert J.job_start(jt).hour == 10 and J.job_start(jt).date() == target.date()
+    assert crm.job_start(jt).hour == 10 and crm.job_start(jt).date() == target.date()
     und = dict(buttons())["Undo"]; show("moved")
-    await press(und, Msg("📅")); assert J.job_start(jt) == tomorrow9; show("moved back")
+    await press(und, Msg("📅")); assert crm.job_start(jt) == tomorrow9; show("moved back")
     await s.on_text(upd(Msg("Hazel cancelled tomorrow")), ctx)
     cxk = dict(buttons())["Cancel the job"]; show("cancel preview")
     await press(cxk, Msg("❌")); assert jt["status"] == "cancelled"
@@ -717,7 +913,7 @@ async def main():
     assert slot, "expected dry-day buttons"
     await press(slot[0][1], Msg("🌧"))
     mv = dict(buttons()); show("picked a dry day")
-    await press(mv.get("Move it") or mv.get("Move anyway"), Msg("📅")); assert J.job_start(jt).date() != tomorrow9.date(); show("moved to dry day")
+    await press(mv.get("Move it") or mv.get("Move anyway"), Msg("📅")); assert crm.job_start(jt).date() != tomorrow9.date(); show("moved to dry day")
 
     # ---- Friday summary ----
     s.weekly = f"{now.hour:02d}:00"; s.state.kv("weekly", "")
@@ -727,11 +923,11 @@ async def main():
         def now(cls, tz=None):
             d = real_now.now(tz)
             return d + timedelta(days=(4 - d.weekday()) % 7)
-    J.datetime = FakeDT
+    patch("datetime", FakeDT)
     try:
         await s.tick_weekly(ctx)
     finally:
-        J.datetime = real_now
+        patch("datetime", real_now)
     show("friday summary")
 
     # ---- chasers ----
@@ -755,13 +951,13 @@ async def main():
     show("unopened nudge")
     s.state.kv("chased", ""); await s.tick_chasers(ctx); assert not out  # only once
     seen_at = (datetime.now(utc) - timedelta(hours=2, minutes=5)).isoformat()
-    assert J.seen_label({"link_created": True, "link_last_opened_at": seen_at, "link_open_count": 2}) == \
+    assert crm.seen_label({"link_created": True, "link_last_opened_at": seen_at, "link_open_count": 2}) == \
         "👀 seen 2h ago, opened 2 times"
-    assert J.seen_label({"link_created": True}) == "📭 not opened yet"
-    assert J.seen_label({"link_created": False}) == ""
+    assert crm.seen_label({"link_created": True}) == "📭 not opened yet"
+    assert crm.seen_label({"link_created": False}) == ""
 
     # ---- tidy post ideas ----
-    post = J.social_post_html("Instagram", {"title": "Garden tidy up", "caption": "Cleared a garden in Bierton.\n\nThanks Josh",
+    post = crm.social_post_html("Instagram", {"title": "Garden tidy up", "caption": "Cleared a garden in Bierton.\n\nThanks Josh",
                                             "hashtags": ["#bierton", "gardener"], "photoIdea": "Bags of leaves <ready>"}, 2, 3)
     print(post)
     assert post.startswith("📣 <b>Instagram post 2 of 3</b> · Garden tidy up\n📷 <i>Bags of leaves &lt;ready&gt;</i>")
@@ -792,7 +988,7 @@ async def main():
 
     # ================= assistant features =================
     # ---- memory ----
-    off = J.WEEKDAYS[(now + timedelta(days=2)).weekday()]
+    off = wording.WEEKDAYS[(now + timedelta(days=2)).weekday()]
     await s.on_text(upd(Msg(f"remember I don't work {off}s")), ctx)
     assert DB["team_notes"][-1]["content"].lower().startswith("josh: i don't work"); show("remember day off")
     await s.on_text(upd(Msg("remember Hazel likes afternoons")), ctx); show("remember client time")
@@ -800,7 +996,7 @@ async def main():
     await s.on_text(upd(Msg("remember the side gate at Mill Lane sticks")), ctx); show("remember a plain fact")
     await s.on_text(upd(Msg(f"book Hazel {off}")), ctx)
     assert "13:00" in out[-1][0] and "day off" in out[-1][0]; show("booking respects memory")
-    await s.on_text(upd(Msg(f"book Tom Fisher {J.WEEKDAYS[(now + timedelta(days=3)).weekday()]}")), ctx)
+    await s.on_text(upd(Msg(f"book Tom Fisher {wording.WEEKDAYS[(now + timedelta(days=3)).weekday()]}")), ctx)
     assert "08:00" in out[-1][0]; show("start time used")
     await s.on_text(upd(Msg("remember to ring the skip firm at 3")), ctx)
     assert "remind you" in out[-1][0]; show("remember to... is a reminder")
@@ -886,7 +1082,7 @@ async def main():
     # Nor the day off set up above (two days on), so the two don't clash.
     day = next(now + timedelta(days=n) for n in range(1, 8)
                if (now + timedelta(days=n)).weekday() != 6 and str((now + timedelta(days=n)).weekday() + 1) != off_iso)
-    wd, iso = J.WEEKDAYS[day.weekday()], str(day.weekday() + 1)
+    wd, iso = wording.WEEKDAYS[day.weekday()], str(day.weekday() + 1)
     await s.on_text(upd(Msg(f"remember I don't work {wd}s")), ctx)
     assert iso not in DB["settings"][0]["working_days"].split(","); show("remember into the CRM")
     await s.on_text(upd(Msg(f"forget I don't work {wd}s")), ctx)
@@ -939,9 +1135,9 @@ async def main():
     DB["visits"].pop(); show("corrected and learned")
 
     # Read-only or self-confirming commands don't need Do it.
-    assert not J.needs_ok("invoice Sunny") and not J.needs_ok("Tom paid £120") and not J.needs_ok("what's on tomorrow")
-    assert not J.needs_ok("who owes me") and not J.needs_ok("Hazel's phone number") and not J.needs_ok("chase Peter")
-    assert J.needs_ok("log 3 hours at Hazel") and J.needs_ok("book Hazel Tuesday 9am for 3 hours") and J.needs_ok("Hazel cancelled")
+    assert not wording.needs_ok("invoice Sunny") and not wording.needs_ok("Tom paid £120") and not wording.needs_ok("what's on tomorrow")
+    assert not wording.needs_ok("who owes me") and not wording.needs_ok("Hazel's phone number") and not wording.needs_ok("chase Peter")
+    assert wording.needs_ok("log 3 hours at Hazel") and wording.needs_ok("book Hazel Tuesday 9am for 3 hours") and wording.needs_ok("Hazel cancelled")
 
     # A double: the same client again that day is flagged, with Undo to hand.
     ROUTE.append({"steps": [{"command": "log 2 hours at Hazel Brooks"}], "question": None, "team": False})
@@ -975,9 +1171,9 @@ async def main():
     await s.on_text(upd(Msg("write me a poem about hedges")), ctx)  # ROUTE empty: interpreter down
     assert [c for c in CALLS if c[1] == "/functions/v1/team"][-1][3]["text"] == "write me a poem about hedges"
     show("chat still reaches the team")
-    assert J.looks_multi("log 3 hours at Hazel and invoice Sunny") and J.looks_multi("Tom paid £120. Also chase Peter")
-    assert not J.looks_multi("Can you add a hedge cutting visit for sunny, Full day £350. Plus waste removed at £60. 4th December")
-    assert not J.looks_multi("note for Hazel: cut back the laurel and add mulch")
+    assert wording.looks_multi("log 3 hours at Hazel and invoice Sunny") and wording.looks_multi("Tom paid £120. Also chase Peter")
+    assert not wording.looks_multi("Can you add a hedge cutting visit for sunny, Full day £350. Plus waste removed at £60. 4th December")
+    assert not wording.looks_multi("note for Hazel: cut back the laurel and add mulch")
 
     # Invoice checks: two visits the same day, cheap work, and a booked day never logged.
     out.clear()
@@ -987,7 +1183,7 @@ async def main():
         DB["visits"].append({"id": vid, "user_id": UID, "client_id": "c1", "visit_date": day, "hours": 4,
                              "description": None, "materials_cost": 0, "amount": 40, "billed": False,
                              "invoice_id": None, "missed": False})
-    DB["scheduled_jobs"].append({"id": "jchk", "client_id": "c1", "starts_at": J.utc(now - timedelta(days=5)),
+    DB["scheduled_jobs"].append({"id": "jchk", "client_id": "c1", "starts_at": crm.utc(now - timedelta(days=5)),
                                  "duration_minutes": 120, "status": "scheduled", "notes": None, "visit_id": None})
     notes = await s.crm.invoice_checks(hz, [v for v in DB["visits"] if v["id"] in ("chk1", "chk2")])
     print("   ", notes)
@@ -1032,7 +1228,7 @@ async def main():
     assert "📄 Check the PDF" in dict(buttons()), out[-1]  # and it can go straight out
     show("one-off invoice for someone new")
     # "invoice Tom Hale, £250 for the fence": an existing client, but not his logged visits.
-    assert J.INVOICE_RE.match("invoice Tom Hale £250 for the fence")
+    assert wording.INVOICE_RE.match("invoice Tom Hale £250 for the fence")
     ROUTE.append({"steps": [{"one_off": {"client": "Tom Hale", "address": None, "lines": [
         {"description": "Fence", "quantity": 1, "unit_price": 250, "date": None}]}}]})
     await s.on_text(upd(Msg("invoice Tom Hale £250 for the fence")), ctx)
@@ -1061,7 +1257,7 @@ async def main():
     await press(dict(buttons())["📧 Email it to jo@example.com"], Msg("Send it now"))
     assert jo_inv["status"] == "sent" and "emailed to jo@example.com and marked as sent" in out[-1][0], out[-1]
     show("email from here")
-    assert not J.needs_ok("send Hazel's invoice")
+    assert not wording.needs_ok("send Hazel's invoice")
 
     # ---- quotes waiting a week: nudge, then yes → find a day ----
     DB["quotes"].append({"id": "qw1", "client_id": "c1", "number": "Q-0003", "contact_name": "Hazel Brooks",
@@ -1089,7 +1285,7 @@ async def main():
     await press(btn["Set £27.00"], Msg(row[0]))
     assert "Change Hazel Brooks from £25.00/h to £27.00/h?" in out[-1][0], out[-1]
     show("rates check")
-    assert J.gap_words(14) == "every 2 weeks" and J.gap_words(30) == "every month" and J.gap_words(10) == "every 10 days"
+    assert wording.gap_words(14) == "every 2 weeks" and wording.gap_words(30) == "every month" and wording.gap_words(10) == "every 10 days"
 
     # ---- receipts: a photo with no caption is read, then he picks the client ----
     ROUTE.append({"receipt": True, "total": 42.5, "what": "bark mulch", "supplier": "B&Q"})
@@ -1117,13 +1313,16 @@ async def main():
         @classmethod
         def now(cls, tz=None):
             return J.datetime(2027, 1, 1, 9, 0, tzinfo=tz)
-    real = J.datetime; J.datetime = FirstOfMonth
+    real = J.datetime; patch("datetime", FirstOfMonth)
     try:
         await s.tick_monthly(ctx); await s.tick_monthly(ctx)
     finally:
-        J.datetime = real
+        patch("datetime", real)
     pushed = [o for o in out if o[0].startswith("PUSH") and "December 2026 in money" in o[0]]
     assert len(pushed) == 1, out; show("monthly check-in, once")
+
+    await dropped_connections(show)
+    await updates_and_backups(show)
 
     print("\nALL CHECKS PASSED")
 

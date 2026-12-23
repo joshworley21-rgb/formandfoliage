@@ -1,0 +1,9 @@
+[Unit]
+Description=JWGS Secretary: fetch, test and switch to the latest version
+
+[Service]
+Type=oneshot
+TimeoutStartSec=20min
+ExecStartPre=/bin/rm -f /opt/sitelog/secretary_data/update-request
+# The answer goes in a folder only root can write to; the bot reads it.
+ExecStart=/bin/bash -c 'bash /opt/formandfoliage/telegram-bot/update.sh > /opt/sitelog/update/result.new 2>&1; chmod 644 /opt/sitelog/update/result.new; mv /opt/sitelog/update/result.new /opt/sitelog/update/result'
