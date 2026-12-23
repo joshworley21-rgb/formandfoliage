@@ -110,6 +110,12 @@ Its notes, goals and history (`state.db`) are copied each night to
 lost (`BACKUP_TO_CHAT=off` stops that). To restore one: stop the bot, save it as
 `/opt/sitelog/secretary_data/state.db`, `chown sitelog:` it, and start the bot.
 
+## The files
+
+- `jwgs_secretary.py`: the bot itself, its buttons and its daily messages
+- `crm.py`: signing in to, reading and saving to the CRM, and the weather
+- `wording.py`: what messages mean; new phrasings go here
+
 ## Tests
 
 `python test_secretary.py` runs every feature against a stand-in Supabase,
