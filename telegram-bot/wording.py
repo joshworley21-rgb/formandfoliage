@@ -595,6 +595,33 @@ OWED_Q = Q(r"^\s*(?:who owes(?: me)?(?: money)?|what am i owed|what'?s owed(?: t
            r"any(?:one)? (?:overdue|late payers?|unpaid invoices)|unpaid invoices)\s*\??\s*$")
 UNBILLED_Q = Q(r"^\s*(?:what'?s |what is |anything )?(?:not (?:yet )?invoiced|unbilled|ready to (?:invoice|bill)|left to invoice|to invoice|"
                r"still to (?:invoice|bill))(?: yet)?\s*\??\s*$")
+# "profit this month", "what's my revenue after tax last week?", "take home this month"
+_SPAN = r"(?P<span>today|(?:so far )?(?:this|last) (?:week|month))"
+MONEY_Q = Q(r"^\s*(?:what'?s|whats|what is|what was|show(?: me)?|how much(?: is| was)?)?\s*(?:my |our |the )?"
+            r"(?P<what>(?:net )?profit|revenue|turnover|earnings|income|take[- ]?home(?: pay)?|after[- ]tax)"
+            r"(?: (?:figure|profit|earnings))?(?:,? (?:and|&) (?P<also>profit|revenue))?"
+            r"(?:,? (?:after|less|minus) tax)?(?: (?:for|from))?(?: " + _SPAN + r")?(?:,? (?:after|less|minus) tax)?"
+            r"(?: so far)?\s*\??\s*$")
+
+
+def money_question(m, today):
+    """A profit or revenue question, as the figure to work out and its dates."""
+    what = m["what"].lower()
+    metric = "earned" if what in ("revenue", "turnover", "earnings", "income") and not m["also"] else "profit"
+    span = (m["span"] or "this month").lower().replace("so far ", "")
+    if span == "today":
+        start = end = today
+    elif span.endswith("week"):
+        start = today - timedelta(days=today.weekday() + (7 if span.startswith("last") else 0))
+        end = min(today, start + timedelta(days=6))
+    elif span == "last month":
+        end = today.replace(day=1) - timedelta(days=1)
+        start = end.replace(day=1)
+    else:
+        start, end = today.replace(day=1), today
+    return metric, start.isoformat(), end.isoformat()
+
+
 REMINDERS_Q = Q(r"^\s*(?:what are |show |list |any )?(?:my )?reminders\s*\??\s*$")
 CONTACT_Q = [Q(r"^\s*(?:what'?s|whats|what is|give me|send me|get|find)?\s*(?P<who>[^?]+?)(?:'s|’s|s')\s+"
                r"(?P<what>phone(?: number)?|number|mobile|email(?: address)?|address|postcode)\s*\??\s*$"),

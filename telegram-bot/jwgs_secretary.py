@@ -110,7 +110,7 @@ from wording import (
     parse_materials, parse_move, parse_new_client, parse_payment, parse_priced_visit, parse_rate_change,
     parse_reminder, parse_series, points_elsewhere, QUOTES_Q, RATES_Q, recent_for, REMINDERS_Q, REPEAT_WORDS,
     says_cant, SEND_INV_RE, series_dates, steps_need_ok, them_commands, THEM_RE, TIME_OFF_Q, TODAY_Q,
-    UNBILLED_Q, UNDO_Q, UNLOGGED_RE, WEEKDAYS,
+    money_question, MONEY_Q, UNBILLED_Q, UNDO_Q, UNLOGGED_RE, WEEKDAYS,
 )
 
 
@@ -280,6 +280,7 @@ class Secretary:
             self.tax_percent = float(env("TAX_RESERVE_PERCENT", "26") or 0)
         except ValueError:
             self.tax_percent = 26.0
+        self.crm.tax_percent = self.tax_percent
         self.chase_after = env("CHASE_AFTER_DAYS", "7")
         self.weather = Weather(self.sb.http, self.state, env("HOME_POSTCODE"))
         self.crm_failures = 0
@@ -722,7 +723,7 @@ class Secretary:
         if not self.ok(update):
             return
         try:
-            await update.message.reply_text(await self.crm.month_text(datetime.now(TZ).date(), self.tax_percent))
+            await update.message.reply_text(await self.crm.month_text(datetime.now(TZ).date()))
         except Exception as e:
             await self.fail(update, e)
 
@@ -1700,6 +1701,10 @@ class Secretary:
             return True
         if OWED_Q.match(text):
             await self.cmd_owed(update, context)
+            return True
+        m = MONEY_Q.match(text)
+        if m:
+            await msg.reply_text(await self.crm.stats_text(*money_question(m, datetime.now(TZ).date())))
             return True
         if UNBILLED_Q.match(text):
             await reply(await self.crm.unbilled_text())
@@ -2962,7 +2967,7 @@ async def _tick_monthly(self, context):
     chat = self.owner_chat()
     if not chat or now.hour > h + 6:
         return
-    await context.bot.send_message(chat, await self.crm.month_text(now.date(), self.tax_percent))
+    await context.bot.send_message(chat, await self.crm.month_text(now.date()))
     if now.month == 1:  # once a year: anyone on an old rate?
         await self.rates_text(lambda text, reply_markup=None: context.bot.send_message(
             chat, text, reply_markup=reply_markup))

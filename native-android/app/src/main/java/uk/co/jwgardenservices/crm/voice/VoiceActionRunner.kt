@@ -32,6 +32,10 @@ import uk.co.jwgardenservices.crm.data.repository.updateInvoiceDraft
 import uk.co.jwgardenservices.crm.domain.BillingSource
 import uk.co.jwgardenservices.crm.domain.atTime
 import uk.co.jwgardenservices.crm.domain.BusinessSnapshot
+import uk.co.jwgardenservices.crm.domain.AfterTax
+import uk.co.jwgardenservices.crm.domain.TaxPot
+import uk.co.jwgardenservices.crm.domain.afterTax
+import uk.co.jwgardenservices.crm.domain.annualRunningCosts
 import uk.co.jwgardenservices.crm.domain.buildBusinessSnapshot
 import uk.co.jwgardenservices.crm.domain.coachInsights
 import uk.co.jwgardenservices.crm.domain.coachScore
@@ -3095,7 +3099,22 @@ class VoiceActionRunner(
         }
         return "${money(snapshot.netProfit)} left this month from " +
             "${money(snapshot.monthIncome)} of work, about $margin percent after materials, " +
-            "labour and running costs.$overheadNote"
+            "labour and running costs.${afterTaxLine(snapshot, costs)}$overheadNote"
+    }
+
+    private suspend fun afterTaxLine(snapshot: BusinessSnapshot, costs: List<RunningCost>): String {
+        val prefs = uk.co.jwgardenservices.crm.core.TaxReservePrefs
+        val invoices = repository.observeInvoices().first()
+        val visits = repository.observeVisits().first()
+        val rule = AfterTax.rule(prefs.fromProfit.value, prefs.ratePercent.value, prefs.fullInvoice.value) {
+            TaxPot.work(
+                invoices, visits, costs.annualRunningCosts(), LocalDate.now(),
+                prefs.expectedProfit.value.takeIf { it > 0 }, costs,
+            )
+        } ?: return ""
+        val after = snapshot.afterTax(rule)
+        if (after.tax <= 0.0) return ""
+        return " After putting aside about ${money(after.tax)} for tax, that's ${money(after.profit)}."
     }
 
     private suspend fun breakEven(): String {

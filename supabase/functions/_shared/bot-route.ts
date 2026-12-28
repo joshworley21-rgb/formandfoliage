@@ -16,7 +16,7 @@ export const METRICS = [
   "unbilled", // work not invoiced yet
   "top_clients", // clients ranked by work done
   "costs", // running costs
-  "profit", // work done minus running costs
+  "profit", // work done minus materials and running costs, before and after tax
 ] as const;
 export type Metric = (typeof METRICS)[number];
 
@@ -119,6 +119,7 @@ for his own time.
 runs 6 April to 5 April: say so only if he says "tax year"), "November",
 "last week" become dates using today's date. No period means from/to null.
 "How much did I make/earn" is earned. "How much have I been paid" is received.
+"After tax", "take home" and "what's left" are profit; "revenue after tax" is earned.
 
 Rules:
 - Use the client names from the list exactly as written there; fix typos and

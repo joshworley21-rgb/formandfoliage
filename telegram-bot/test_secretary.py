@@ -387,6 +387,39 @@ async def dropped_connections(show):
         patch("datetime", real)
 
 
+async def after_tax(show):
+    """Work done and profit, before and after tax."""
+    out.clear()
+    kept = {t: DB.get(t, []) for t in ("visits", "running_costs")}
+    today = datetime.now(TZ).date(); first = today.replace(day=1)
+    visit = lambda day, amount, mats: {"id": f"t{day}{amount}", "client_id": "c1", "visit_date": str(day), "hours": 10, "amount": amount,
+                                       "materials_cost": mats, "missed": False, "billed": False, "invoice_id": None}
+    last = first - timedelta(days=1)
+    DB["visits"] = [visit(today, 1000, 100), visit(last, 500, 0)]
+    DB["running_costs"] = [{"id": "x", "amount": 50, "frequency": "one_off", "spent_on": str(today)},
+                           {"id": "y", "amount": 999, "frequency": "one_off", "spent_on": str(first - timedelta(days=80))}]
+    try:
+        # 26% of the £900 after materials is £234.
+        for text in ("profit this month", "What's my profit and revenue this month after tax?", "after tax", "take home this month?"):
+            await s.on_text(upd(Msg(text)), ctx)
+            assert "£850.00 profit before tax" in out[-1][0] and "£616.00 profit, £766.00 of the work done (£234.00" in out[-1][0], (text, out[-1])
+        await s.on_text(upd(Msg("revenue after tax this month")), ctx)
+        assert "£1,000.00" in out[-1][0] and "about £766.00 of the work done" in out[-1][0], out[-1]
+        await s.on_text(upd(Msg("profit last month")), ctx); assert "£370.00 profit" in out[-1][0], out[-1]
+        assert "After tax: about £766.00" in await s.crm.week_text() or last >= today - timedelta(days=today.weekday())
+        text = await s.crm.month_text(today); assert "Profit: about £500.00 before tax" in text and "£370.00 profit" in text, text
+        for text in ("profit from Hazel's hedge", "note for Hazel: income tax letter", "how do I make more profit?"):
+            assert not wording.MONEY_Q.match(text), text
+        s.crm.tax_percent = 0
+        await s.on_text(upd(Msg("profit this month")), ctx); assert "After tax" not in out[-1][0], out[-1]
+        # Nothing earned: no tax, and no minus signs where they'd mislead.
+        s.crm.tax_percent = 26.0; DB["visits"] = []
+        await s.on_text(upd(Msg("profit this month")), ctx); assert "After tax" not in out[-1][0], out[-1]
+    finally:
+        DB.update(kept)
+    show("profit and revenue after tax")
+
+
 async def updates_and_backups(show):
     from pathlib import Path
     folder, answers = Path(s.state.path).parent, Path(tempfile.mkdtemp())
@@ -1304,7 +1337,7 @@ async def main():
     s.state.kv("photo_waiting", ""); show("not a receipt after all")
 
     # ---- the monthly money check-in ----
-    text = await s.crm.month_text(today, 26)
+    text = await s.crm.month_text(today)
     print("   ", text.replace("\n", "\n    "))
     assert "£-" not in text and text.startswith("📅 ") and "Work done:" in text and "Still to invoice:" in text and "Running costs" in text
     await s.cmd_month(upd(Msg("/month")), ctx); assert out[-1][0].startswith("📅 "); out.clear()
@@ -1323,6 +1356,7 @@ async def main():
 
     await dropped_connections(show)
     await updates_and_backups(show)
+    await after_tax(show)
 
     print("\nALL CHECKS PASSED")
 

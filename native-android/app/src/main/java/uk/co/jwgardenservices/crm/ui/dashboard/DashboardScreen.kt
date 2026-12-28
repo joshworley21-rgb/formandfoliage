@@ -76,6 +76,7 @@ import uk.co.jwgardenservices.crm.domain.money
 import uk.co.jwgardenservices.crm.domain.moneyCompact
 import uk.co.jwgardenservices.crm.domain.rotaWeekTotals
 import uk.co.jwgardenservices.crm.domain.monthlyRunningCosts
+import uk.co.jwgardenservices.crm.domain.oneOffsBetween
 import uk.co.jwgardenservices.crm.domain.overdueInvoices
 import uk.co.jwgardenservices.crm.domain.parseDate
 import uk.co.jwgardenservices.crm.domain.parseTimestamp
@@ -172,6 +173,15 @@ fun DashboardScreen(
     )
     val weekProjected = weekTotals.income
     val monthProjected = monthTotals.income
+    val taxRule = uk.co.jwgardenservices.crm.ui.common.rememberTaxRule(state.invoices, state.visits, state.runningCosts, today)
+    val weekAfterTax = taxRule?.let {
+        uk.co.jwgardenservices.crm.domain.AfterTax.work(it, weekTotals.income, weekTotals.materials, weekOverheads, weekTotals.net)
+    }
+    // What's left of the work value, for the figures on the green card.
+    fun workAfterTax(income: Double, materials: Double, costs: Double) = taxRule?.takeIf { income > 0.0 }?.let {
+        uk.co.jwgardenservices.crm.domain.AfterTax.work(it, income, materials, costs, 0.0).revenue
+    }
+    val monthCosts = state.runningCosts.monthlyRunningCosts() + state.runningCosts.oneOffsBetween(month.atDay(1), today)
 
     val scheduled = state.jobs.filter { it.status == "scheduled" }
     val weekJobs = scheduled.filter { job ->
@@ -356,12 +366,18 @@ fun DashboardScreen(
                             label = "This week",
                             amount = if (projected) weekProjected else weekIncome,
                             detail = if (projected) "done + booked" else visitCount(weekVisits.size),
+                            afterTax = workAfterTax(if (projected) weekProjected else weekIncome, weekMaterials, weekOverheads),
                             modifier = Modifier.weight(1f),
                         )
                         WorkValueFigure(
                             label = "This month",
                             amount = if (projected) monthProjected else monthIncome,
                             detail = if (projected) "done + booked" else visitCount(monthVisits.size),
+                            afterTax = workAfterTax(
+                                if (projected) monthProjected else monthIncome,
+                                monthVisits.sumOf { it.materialsCost },
+                                monthCosts,
+                            ),
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -411,6 +427,7 @@ fun DashboardScreen(
                             topClientValue = topClient?.value ?: 0.0,
                             hoursDone = weekVisits.sumOf { it.hours },
                             totals = weekTotals,
+                            afterTax = weekAfterTax,
                             weekHours = weekHours,
                         )
                         HomeTab.Weather -> Box(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp)) {
@@ -463,7 +480,14 @@ private fun visitCount(n: Int) = if (n == 1) "1 logged visit" else "$n logged vi
 
 /** One figure on the green Work value card: what, how much, and from how many visits. */
 @Composable
-private fun WorkValueFigure(label: String, amount: Double, detail: String, modifier: Modifier = Modifier) {
+private fun WorkValueFigure(
+    label: String,
+    amount: Double,
+    detail: String,
+    modifier: Modifier = Modifier,
+    /** What's left once tax is put aside; null to leave it out. */
+    afterTax: Double? = null,
+) {
     val palette = JwTheme.colors
     Column(modifier = modifier) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = palette.onForestMuted)
@@ -474,6 +498,14 @@ private fun WorkValueFigure(label: String, amount: Double, detail: String, modif
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        afterTax?.let {
+            Text(
+                text = "~${moneyCompact(it)} after tax",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.onForestMuted,
+            )
+        }
         Text(
             text = detail,
             style = MaterialTheme.typography.bodySmall,
@@ -499,6 +531,7 @@ private fun WeekPanel(
     topClientValue: Double,
     hoursDone: Double,
     totals: uk.co.jwgardenservices.crm.domain.RotaWeekTotals,
+    afterTax: uk.co.jwgardenservices.crm.domain.AfterTax.Figures?,
     weekHours: Double,
 ) {
     val delta = weekNet - lastWeekNet
@@ -544,6 +577,10 @@ private fun WeekPanel(
         if (totals.materials > 0.0) SummaryRow("Materials", money(totals.materials))
         if (weekOverheads > 0.0) SummaryRow("Running costs", money(weekOverheads))
         SummaryRow("Net profit", money(totals.net), emphasis = true)
+        if (afterTax != null && afterTax.tax > 0.0) {
+            SummaryRow("Tax to put aside", "~${money(afterTax.tax)}")
+            SummaryRow("Profit after tax", "~${money(afterTax.profit)}", emphasis = true)
+        }
     }
 }
 

@@ -86,6 +86,7 @@ import uk.co.jwgardenservices.crm.domain.CostCategory
 import uk.co.jwgardenservices.crm.domain.CostFrequency
 import uk.co.jwgardenservices.crm.domain.annualRunningCosts
 import uk.co.jwgardenservices.crm.domain.oneOffsBetween
+import uk.co.jwgardenservices.crm.domain.afterTax
 import uk.co.jwgardenservices.crm.domain.buildBusinessSnapshot
 import uk.co.jwgardenservices.crm.domain.coachInsights
 import uk.co.jwgardenservices.crm.domain.coachScore
@@ -201,6 +202,7 @@ fun BusinessRunningScreen(
             today = today,
         )
     }
+    val taxRule = uk.co.jwgardenservices.crm.ui.common.rememberTaxRule(state.invoices, state.visits, costs, today)
     val score = remember(snapshot) { coachScore(snapshot) }
     val scoreParts = remember(snapshot) { coachScoreParts(snapshot) }
     val insights = remember(snapshot, costs, state.clients) {
@@ -282,7 +284,7 @@ fun BusinessRunningScreen(
                 contentPadding = listPadding,
                 verticalArrangement = Arrangement.spacedBy(JwTokens.sectionGap),
             ) {
-                item { NetBand(snapshot) }
+                item { NetBand(snapshot, taxRule?.let(snapshot::afterTax)) }
                 item {
                     HealthCard(
                         score = score,
@@ -778,7 +780,7 @@ private fun CostItemRow(cost: RunningCost, onEdit: () -> Unit, onDelete: () -> U
 }
 
 @Composable
-private fun NetBand(snapshot: BusinessSnapshot) {
+internal fun NetBand(snapshot: BusinessSnapshot, afterTax: uk.co.jwgardenservices.crm.domain.AfterTax.Figures?) {
     ForestCard(modifier = Modifier.fillMaxWidth()) {
         SectionLabel("This month · net position", onForest = true)
         Spacer(Modifier.height(6.dp))
@@ -807,6 +809,18 @@ private fun NetBand(snapshot: BusinessSnapshot) {
             }
             if (snapshot.monthlyCosts > 0.0) {
                 ForestFigure("Running", moneyCompact(snapshot.monthlyCosts), Modifier.weight(1f), ink)
+            }
+        }
+        if (afterTax != null && afterTax.tax > 0.0) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val ink = JwTheme.colors.onForestMuted
+                ForestFigure("Profit after tax", "~" + moneyCompact(afterTax.profit), Modifier.weight(1f), ink)
+                ForestFigure("Work after tax", "~" + moneyCompact(afterTax.revenue), Modifier.weight(1f), ink)
+                ForestFigure("Tax aside", "~" + moneyCompact(afterTax.tax), Modifier.weight(1f), ink)
             }
         }
         if (snapshot.monthInvoiced > 0.0) {

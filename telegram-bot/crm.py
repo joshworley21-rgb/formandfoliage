@@ -495,6 +495,7 @@ class Crm:
     def __init__(self, sb: Supabase, state=None):
         self.sb = sb
         self.state = state
+        self.tax_percent = 0.0  # what he puts aside for tax; set from TAX_RESERVE_PERCENT
         self._clients = []
         self._clients_at = 0
 
@@ -906,7 +907,7 @@ class Crm:
         today = datetime.now(TZ).date()
         monday = today - timedelta(days=today.weekday() + 7 * weeks_back)
         rows = await self.sb.select("visits", {
-            "select": "client_id,hours,amount,missed",
+            "select": "client_id,hours,amount,materials_cost,missed",
             "and": f"(visit_date.gte.{monday},visit_date.lt.{monday + timedelta(days=7)})",
             "missed": "eq.false",
         })
@@ -918,7 +919,8 @@ class Crm:
             by[r["client_id"]] = (h + float(r["hours"]), a + float(r["amount"]))
         th = sum(h for h, _ in by.values())
         ta = sum(a for _, a in by.values())
-        lines = [f"📊 Week of {monday:%a %d %b}", f"{hours_label(th)} · {money(ta)}", ""]
+        after = self.after_tax(ta, sum(float(r.get("materials_cost") or 0) for r in rows))
+        lines = [f"📊 Week of {monday:%a %d %b}", f"{hours_label(th)} · {money(ta)}", *([after] if after else []), ""]
         for cid, (h, a) in sorted(by.items(), key=lambda x: -x[1][1]):
             c = await self.client(cid)
             lines.append(f"• {c['name'] if c else '?'}: {hours_label(h)} · {money(a)}")
@@ -968,6 +970,16 @@ class Crm:
 
     COST_PER_YEAR = {"weekly": 52, "fortnightly": 26, "monthly": 12, "quarterly": 4, "annual": 1, "one_off": 0}
 
+    def after_tax(self, work, materials, profit=None):
+        """What's left once tax is put aside: his percentage of the work less its materials,
+        as the app's tax pot does it. "" when there's none to take off."""
+        tax = round_js(max(0.0, work - materials) * self.tax_percent / 100)
+        if tax <= 0:
+            return ""
+        left = (f"about {money(work - tax)} of the work done" if profit is None else
+                f"about {money(profit - tax)} profit, {money(work - tax)} of the work done")
+        return f"🧮 After tax: {left} ({money(tax)} put aside at {self.tax_percent:g}%)"
+
     @_remembered
     async def stats_text(self, metric, frm=None, to=None, client_name=None):
         """One figures question answered from the CRM. Plain sums, no AI."""
@@ -1005,8 +1017,10 @@ class Crm:
                 mats = sum(float(r["materials_cost"] or 0) for r in rows)
                 extra = f", including {money(mats)} of materials" if mats else ""
                 rate = f" · {money((earned - mats) / hours)}/h on average" if hours and earned > mats else ""
+                after = self.after_tax(earned, mats)
                 return (f"💷 Work done{who} {span}: {money(earned)}{extra}\n"
-                        f"{len(rows)} visit{'s' if len(rows) != 1 else ''} · {hours_label(hours)}{rate}")
+                        f"{len(rows)} visit{'s' if len(rows) != 1 else ''} · {hours_label(hours)}{rate}"
+                        + (f"\n{after}" if after else ""))
             if metric == "hours":
                 return f"⏱ {hours_label(hours)} worked{who} {span}, over {len(rows)} visit{'s' if len(rows) != 1 else ''}."
             if metric == "visits":
@@ -1028,9 +1042,12 @@ class Crm:
                 return "\n".join(lines)
             costs = await self.costs_between(start, end)
             mats = sum(float(r["materials_cost"] or 0) for r in rows)
-            return (f"📈 {span.capitalize()}: work done {money(earned)}, running costs about {money(costs)}"
-                    f" → {money(earned - costs)} before tax"
-                    + (f" (materials you charged, {money(mats)}, are in the work done)" if mats else "") + ".")
+            profit = round_js(earned - mats - costs)
+            after = self.after_tax(earned, mats, profit)
+            return (f"📈 {span[:1].upper() + span[1:]}: work done {money(earned)}"
+                    + (f", less {money(mats)} of materials" if mats else "")
+                    + f", running costs about {money(costs)} → {money(profit)} profit before tax."
+                    + (f"\n{after}" if after else ""))
         if metric == "costs":
             costs = await self.costs_between(start, end)
             return f"🔧 Running costs {span}: about {money(costs)}, from what's in the app's Business page."
@@ -1053,11 +1070,14 @@ class Crm:
         return "I can't work that one out yet."
 
     async def costs_between(self, start, end):
-        rows = await self.sb.select("running_costs", {"select": "amount,frequency"})
+        rows = await self.sb.select("running_costs", {"select": "amount,frequency,spent_on"})
         days = (end - start).days + 1
         per_year = sum(float(r["amount"]) * self.COST_PER_YEAR.get((r.get("frequency") or "monthly").lower(), 12)
                        for r in rows)
-        return round_js(per_year * days / 365)
+        # One-off expenses count in full, on the day they were paid.
+        one_offs = sum(float(r["amount"]) for r in rows if (r.get("frequency") or "").lower() == "one_off"
+                       and r.get("spent_on") and start <= date.fromisoformat(r["spent_on"][:10]) <= end)
+        return round_js(per_year * days / 365 + one_offs)
 
     # -- sending invoices without the app: the server draws the PDF --
 
@@ -1192,6 +1212,7 @@ class Crm:
             "and": f"(paid_at.gte.{start}T00:00:00Z,paid_at.lt.{end + timedelta(days=1)}T00:00:00Z)"})
         return {
             "work": round_js(sum(float(v["amount"]) for v in visits)),
+            "materials": round_js(sum(float(v.get("materials_cost") or 0) for v in visits)),
             "hours": sum(float(v["hours"]) for v in visits),
             "visits": len(visits),
             "net_invoiced": round_js(sum(float(i.get("subtotal") or i["total"]) for i in invoiced)),
@@ -1199,7 +1220,7 @@ class Crm:
             "costs": await self.costs_between(start, end),
         }
 
-    async def month_text(self, today, tax_percent):
+    async def month_text(self, today):
         """Last month's money, against the month before and a year before."""
         end = today.replace(day=1) - timedelta(days=1)
         start = end.replace(day=1)
@@ -1225,10 +1246,16 @@ class Crm:
                  f"⏱ {hours_label(now['hours'])} over {now['visits']} visit{'s' if now['visits'] != 1 else ''}"
                  + (f" · {money(now['work'] / now['hours'])}/h" if now["hours"] else ""),
                  f"✅ Paid to you: {money(now['paid'])}",
-                 f"🔧 Running costs: about {money(now['costs'])} → {money(now['work'] - now['costs'])} before tax"]
-        if tax_percent > 0 and now["net_invoiced"] > 0:
-            lines.append(f"🏦 Put aside for tax: about {money(now['net_invoiced'] * tax_percent / 100)} "
-                         f"({tax_percent:g}% of the {money(now['net_invoiced'])} invoiced, before VAT)")
+                 (f"🧾 Materials: {money(now['materials'])}\n" if now["materials"] else "")
+                 + f"🔧 Running costs: about {money(now['costs'])}",
+                 f"📈 Profit: about {money(now['work'] - now['materials'] - now['costs'])} before tax"]
+        after = self.after_tax(now["work"], now["materials"], now["work"] - now["materials"] - now["costs"])
+        if after:
+            lines.append(after)
+        if self.tax_percent > 0 and now["net_invoiced"] > 0:
+            lines.append(f"🏦 For the pot from last month's invoices: about "
+                         f"{money(now['net_invoiced'] * self.tax_percent / 100)} "
+                         f"({self.tax_percent:g}% of the {money(now['net_invoiced'])} invoiced, before VAT)")
         unbilled = await self.sb.select("visits", {
             "select": "amount", "billed": "eq.false", "missed": "eq.false", "invoice_id": "is.null"})
         owed = await self.sb.select("invoices", {"select": "total,received", "status": "eq.sent"})
