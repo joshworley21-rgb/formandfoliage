@@ -400,7 +400,8 @@ async def after_tax(show):
                            {"id": "y", "amount": 999, "frequency": "one_off", "spent_on": str(first - timedelta(days=80))}]
     try:
         # 26% of the £900 after materials is £234.
-        for text in ("profit this month", "What's my profit and revenue this month after tax?", "after tax", "take home this month?"):
+        for text in ("profit this month", "What's my profit and revenue this month after tax?", "after tax", "take home this month?",
+                     "How much have I earnt this month after tax"):
             await s.on_text(upd(Msg(text)), ctx)
             assert "£850.00 profit before tax" in out[-1][0] and "£616.00 profit, £766.00 of the work done (£234.00" in out[-1][0], (text, out[-1])
         await s.on_text(upd(Msg("revenue after tax this month")), ctx)
@@ -408,8 +409,29 @@ async def after_tax(show):
         await s.on_text(upd(Msg("profit last month")), ctx); assert "£370.00 profit" in out[-1][0], out[-1]
         assert "After tax: about £766.00" in await s.crm.week_text() or last >= today - timedelta(days=today.weekday())
         text = await s.crm.month_text(today); assert "Profit: about £500.00 before tax" in text and "£370.00 profit" in text, text
-        for text in ("profit from Hazel's hedge", "note for Hazel: income tax letter", "how do I make more profit?"):
-            assert not wording.MONEY_Q.match(text), text
+        d = date(2026, 12, 28)  # a Monday
+        month, week = ("2026-12-01", "2026-12-28"), ("2026-12-28", "2026-12-28")
+        for text, want in {
+            "How much have I earnt this month after tax": ("profit", *month),
+            "how much have i earned this month": ("earned", *month),
+            "How much did we make last week after tax?": ("profit", "2026-12-21", "2026-12-27"),
+            "what have I made this week": ("earned", *week),
+            "What’s my take-home pay this month?": ("profit", *month),
+            "how much tax should I put aside this month": None,  # "should" isn't known: the interpreter's
+            "how much do I put aside for tax this month": ("profit", *month),
+            "what will I have left after tax this month": ("profit", *month),
+            "revenue after tax last month": ("earned", "2026-11-01", "2026-11-30"),
+            "How much did I earn in November after tax": ("profit", "2026-11-01", "2026-11-30"),
+            "profit last december": ("profit", "2025-12-01", "2025-12-31"),
+            "profit this tax year": ("profit", "2026-04-06", "2026-12-28"),
+            "income last year": ("earned", "2025-01-01", "2025-12-31"),
+            "after tax": ("profit", *month), "profit": ("profit", *month),
+            "profit from Hazel's hedge": None, "note for Hazel: income tax letter": None, "how do I make more profit?": None,
+            "how much have I earned from Hazel this month": None, "how much have I been paid this month": None,
+            "what is income tax": None, "what have I got on this week": None, "what is on today": None, "take £20 off": None,
+            "what's left to invoice": None, "am I off this week": None, "what's left today": None, "how much is the work": None, "earned 3 hours": None,
+        }.items():
+            assert wording.money_question(text, d) == want, (text, wording.money_question(text, d))
         s.crm.tax_percent = 0
         await s.on_text(upd(Msg("profit this month")), ctx); assert "After tax" not in out[-1][0], out[-1]
         # Nothing earned: no tax, and no minus signs where they'd mislead.

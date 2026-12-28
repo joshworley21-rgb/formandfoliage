@@ -110,7 +110,7 @@ from wording import (
     parse_materials, parse_move, parse_new_client, parse_payment, parse_priced_visit, parse_rate_change,
     parse_reminder, parse_series, points_elsewhere, QUOTES_Q, RATES_Q, recent_for, REMINDERS_Q, REPEAT_WORDS,
     says_cant, SEND_INV_RE, series_dates, steps_need_ok, them_commands, THEM_RE, TIME_OFF_Q, TODAY_Q,
-    money_question, MONEY_Q, UNBILLED_Q, UNDO_Q, UNLOGGED_RE, WEEKDAYS,
+    money_question, UNBILLED_Q, UNDO_Q, UNLOGGED_RE, WEEKDAYS,
 )
 
 
@@ -1702,9 +1702,9 @@ class Secretary:
         if OWED_Q.match(text):
             await self.cmd_owed(update, context)
             return True
-        m = MONEY_Q.match(text)
-        if m:
-            await msg.reply_text(await self.crm.stats_text(*money_question(m, datetime.now(TZ).date())))
+        figures = money_question(text, today)
+        if figures:
+            await reply(await self.crm.stats_text(*figures))
             return True
         if UNBILLED_Q.match(text):
             await reply(await self.crm.unbilled_text())

@@ -595,30 +595,70 @@ OWED_Q = Q(r"^\s*(?:who owes(?: me)?(?: money)?|what am i owed|what'?s owed(?: t
            r"any(?:one)? (?:overdue|late payers?|unpaid invoices)|unpaid invoices)\s*\??\s*$")
 UNBILLED_Q = Q(r"^\s*(?:what'?s |what is |anything )?(?:not (?:yet )?invoiced|unbilled|ready to (?:invoice|bill)|left to invoice|to invoice|"
                r"still to (?:invoice|bill))(?: yet)?\s*\??\s*$")
-# "profit this month", "what's my revenue after tax last week?", "take home this month"
-_SPAN = r"(?P<span>today|(?:so far )?(?:this|last) (?:week|month))"
-MONEY_Q = Q(r"^\s*(?:what'?s|whats|what is|what was|show(?: me)?|how much(?: is| was)?)?\s*(?:my |our |the )?"
-            r"(?P<what>(?:net )?profit|revenue|turnover|earnings|income|take[- ]?home(?: pay)?|after[- ]tax)"
-            r"(?: (?:figure|profit|earnings))?(?:,? (?:and|&) (?P<also>profit|revenue))?"
-            r"(?:,? (?:after|less|minus) tax)?(?: (?:for|from))?(?: " + _SPAN + r")?(?:,? (?:after|less|minus) tax)?"
-            r"(?: so far)?\s*\??\s*$")
+# His own takings, however he puts it: "profit this month", "How much have I earnt this
+# month after tax", "what did we make last week?". Rather than list the phrasings, every
+# word must be one of these, so a client's name or anything else sends it elsewhere.
+_MONTH_WORDS = set(MONTHS) | {"january", "february", "march", "april", "june", "july", "august", "september", "sept",
+                              "october", "november", "december"}
+_PROFIT_WORDS = {"profit", "profits", "takehome"}
+_WORK_WORDS = {"revenue", "turnover", "earnings", "income", "takings"}
+_EARN_WORDS = {"earn", "earned", "earnt", "earning", "made", "make", "making", "take", "taken"}
+_MONEY_FILLER = set("""how much money whats what is was were are am have has had ive weve did do does will i we me my our the
+    a an and in for from of on to so far been be it all that show tell give get got please hi hey work figure figures number
+    total overall roughly about business ill home pay put set after before less minus without tax taxes taxed net gross
+    once taking off out with over now actually really just this last past month week year months weeks today yesterday
+    current currently""".split())
 
 
-def money_question(m, today):
-    """A profit or revenue question, as the figure to work out and its dates."""
-    what = m["what"].lower()
-    metric = "earned" if what in ("revenue", "turnover", "earnings", "income") and not m["also"] else "profit"
-    span = (m["span"] or "this month").lower().replace("so far ", "")
-    if span == "today":
-        start = end = today
-    elif span.endswith("week"):
-        start = today - timedelta(days=today.weekday() + (7 if span.startswith("last") else 0))
+def money_question(text, today):
+    """A question about his own earnings or profit, as (figure, first day, last day); else None."""
+    said = re.sub(r"take[- ]home", "takehome", re.sub(r"['’]", "", text.lower()))
+    if re.search(r"[^a-z\s?.,!&-]", said):
+        return None
+    words = re.findall(r"[a-z]+", said)
+    # "September" as "sep" or in full; "may" and "march" only after "in", "for" or "last".
+    months = [i for i, w in enumerate(words) if w[:3] in MONTHS and w in _MONTH_WORDS
+              and (w not in ("may", "march", "mar") or i and words[i - 1] in ("in", "for", "last", "during"))]
+    known = _PROFIT_WORDS | _WORK_WORDS | _EARN_WORDS | _MONEY_FILLER | {"during", "left", "keep", "aside"}
+    if len(months) > 1 or any(w not in known for i, w in enumerate(words) if i not in months):
+        return None
+    has = set(words)
+    taxed = bool(has & {"tax", "taxes", "taxed"}) and "tax year" not in said
+    after = taxed and bool(has & {"aside", "after", "before", "less", "minus", "without", "once"})
+    span = bool(months or has & {"today", "yesterday", "week", "month", "year"})
+    whose = bool(has & {"i", "ive", "ill", "we", "weve", "my", "our"})
+    if not (has & (_PROFIT_WORDS | _WORK_WORDS) or after or has & _EARN_WORDS and whose):
+        return None
+    # "What is income tax" and "what's turnover" aren't about his month.
+    if not (span or whose or after or len(words) <= 2 and not taxed):
+        return None
+    if has & {"months", "weeks"}:
+        return None
+    # Asked about tax without saying work or revenue: the profit answer gives both.
+    metric = "profit" if has & _PROFIT_WORDS or taxed and not has & _WORK_WORDS else "earned"
+    last = bool(has & {"last", "past"})
+    start, end = today.replace(day=1), today
+    if months:
+        n = MONTHS.index(words[months[0]][:3]) + 1
+        start = date(today.year - (n > today.month or last and n == today.month), n, 1)
+        end = min(today, (start + timedelta(days=31)).replace(day=1) - timedelta(days=1))
+    elif "today" in has:
+        start = today
+    elif "yesterday" in has:
+        start = end = today - timedelta(days=1)
+    elif "week" in has:
+        start = today - timedelta(days=today.weekday() + 7 * last)
         end = min(today, start + timedelta(days=6))
-    elif span == "last month":
-        end = today.replace(day=1) - timedelta(days=1)
+    elif "year" in has:
+        first = (4, 6) if "tax year" in said else (1, 1)
+        start = date(today.year, *first)
+        if start > today:
+            start = date(today.year - 1, *first)
+        if last:
+            start, end = date(start.year - 1, *first), start - timedelta(days=1)
+    elif last:
+        end = start - timedelta(days=1)
         start = end.replace(day=1)
-    else:
-        start, end = today.replace(day=1), today
     return metric, start.isoformat(), end.isoformat()
 
 
