@@ -494,10 +494,38 @@ async def updates_and_backups(show):
     (answers / "result.new").replace(answers / "result")  # as the updater does it
     await s.tick_update_result(ctx); await s.tick_update_result(ctx)
     assert len(out) == 1 and "aaa1111 → bbb2222: Better undo" in out[0][0], out; show("update result")
+    out.clear()
     for line, nightly, want in [("UP_TO_DATE a", True, ""), ("SKIPPED_BAD a", True, ""), ("ROLLED_BACK a b\nOops", True, "last one is back"),
                                 ("TESTS_FAILED a\nboom", False, "boom"), ("fatal: no network", False, "didn't work")]:
         got = J.update_text(line.splitlines(), nightly); assert want in got and bool(want) == bool(got), (line, got)
     del os.environ["UPDATE_DIR"]
+
+    # Without secure-bot.sh, the bot runs the updater and restarts itself. Git's own notices
+    # come first at times; and an update that missed its restart gets it next time.
+    noise = "Auto packing the repository in background for optimum performance.\nSee \"git help gc\" for manual housekeeping.\n"
+    said, restarts = {}, []
+
+    class Ran:
+        async def communicate(self): return said["text"].encode(), None
+
+    async def run_updater(*a, **k): return Ran()
+    was = J.asyncio.create_subprocess_exec, J.restart_bot, J.version_here, s.running
+    J.asyncio.create_subprocess_exec, J.restart_bot = run_updater, lambda: restarts.append(1)
+    try:
+        s.running, J.version_here = "a" * 40, lambda: "a" * 40
+        for said["text"], restarted, want in [(noise + "UPDATED aaa1111 bbb2222\nBetter undo\n", 1, "passed its checks"),
+                                              (noise + "UP_TO_DATE aaa1111\n", 0, "Already on the latest"),
+                                              (noise + "TESTS_FAILED bbb2222\nboom", 0, "stayed on this one"),
+                                              ("fatal: no network", 0, "didn't work")]:
+            restarts.clear(); await s.cmd_update(upd(Msg("/update")), ctx)
+            assert len(restarts) == restarted and want in out[-1][0], (said, out[-1])
+        J.version_here = lambda: "b" * 40
+        said["text"] = "UP_TO_DATE bbb2222"
+        await s.cmd_update(upd(Msg("/update")), ctx); assert restarts and "wasn't running yet" in out[-1][0], out[-1]
+        s.state.kv("restart_note", "")
+    finally:
+        J.asyncio.create_subprocess_exec, J.restart_bot, J.version_here, s.running = was
+    out.clear(); show("update through git's notices")
     # A copy in the chat once a week.
     real = J.datetime
 
