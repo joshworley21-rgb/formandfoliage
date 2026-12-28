@@ -22,7 +22,9 @@ main() {
 
   cd "$REPO"
   before=$(git rev-parse HEAD)
-  git fetch -q --depth 1 origin main
+  # Git's own tidying-up is done apart, silently: the bot reads what's printed here.
+  git -c gc.auto=0 -c maintenance.auto=false fetch -q --depth 1 origin main
+  git gc --auto --quiet >/dev/null 2>&1 || true
   after=$(git rev-parse FETCH_HEAD)
 
   if [ "$before" = "$after" ]; then

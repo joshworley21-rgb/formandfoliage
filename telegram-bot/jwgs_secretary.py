@@ -259,6 +259,7 @@ class Secretary:
         return "instant" if mode == "instant" else "bundle"
 
     def __init__(self):
+        self.running = version_here()
         self.allowed = {int(x) for x in env("ALLOWED_USER_IDS", "").split(",") if x.strip()}
         data_dir = Path(env("DATA_DIR", "secretary_data"))
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -3077,11 +3078,40 @@ async def _tick_update_result(self, context):
             return
         lines = ["NO_ANSWER", "The updater didn't answer. On the VPS: journalctl -u sitelog-update -n 30"]
     else:
-        lines = result.read_text(errors="replace").strip().splitlines() or ["NO_ANSWER"]
+        lines = update_lines(result.read_text(errors="replace")) or ["NO_ANSWER"]
     text = update_text(lines, nightly=asked["why"] == "nightly")
     if text:
         await SteadyBot(context.bot).send_message(chat, text)
     self.state.kv("update_asked", "null")
+
+
+UPDATE_RESULTS = ("UPDATED", "UP_TO_DATE", "SKIPPED_BAD", "ROLLED_BACK", "TESTS_FAILED")
+
+
+def update_lines(text):
+    """What the updater said, from its result on: git can print notices of its own first."""
+    lines = text.strip().splitlines()
+    at = next((i for i, line in enumerate(lines) if line.startswith(UPDATE_RESULTS)), 0)
+    return lines[at:]
+
+
+def version_here():
+    """The version of the files on disk, or None if that isn't plain (not a checkout of one)."""
+    try:
+        head = (Path(__file__).resolve().parent.parent / ".git" / "HEAD").read_text().strip()
+    except OSError:
+        return None
+    return head if re.fullmatch(r"[0-9a-f]{40}", head) else None
+
+
+def left_behind(self):
+    """The files are newer than the bot that's running: an update that never got its restart."""
+    here = version_here()
+    return bool(here and self.running and here != self.running)
+
+
+def restart_bot():
+    subprocess.Popen(["systemctl", "restart", env("SERVICE_NAME", "sitelog")], start_new_session=True)
 
 
 def update_text(lines, nightly):
@@ -3120,16 +3150,20 @@ async def _cmd_update(self, update, context):
         "bash", str(script), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         env=update_env())
     out, _ = await proc.communicate()
-    text = out.decode(errors="replace").strip()
+    text = "\n".join(update_lines(out.decode(errors="replace")))
     first = text.splitlines()[0] if text else ""
-    if first.startswith("UP_TO_DATE"):
+    if first.startswith("UP_TO_DATE") and left_behind(self):
+        self.state.kv("restart_note", f"✅ Now running the latest version ({first.split()[1]}).")
+        await update.message.reply_text("The latest version is here but wasn't running yet. Restarting, back in a few seconds…")
+        restart_bot()
+    elif first.startswith("UP_TO_DATE"):
         await update.message.reply_text(f"Already on the latest version ({first.split()[1]}).")
     elif first.startswith("UPDATED"):
         _, old, new = first.split()[:3]
         title = text.splitlines()[1] if len(text.splitlines()) > 1 else ""
         self.state.kv("restart_note", f"✅ Updated {old} → {new}: {title}")
         await update.message.reply_text(f"New version {new} passed its checks. Restarting, back in a few seconds…")
-        subprocess.Popen(["systemctl", "restart", env("SERVICE_NAME", "sitelog")], start_new_session=True)
+        restart_bot()
     elif first.startswith("TESTS_FAILED"):
         await update.message.reply_text("The new version failed its checks, so I've stayed on this one.\n\n"
                                         + "\n".join(text.splitlines()[1:])[-1500:])
@@ -3158,18 +3192,22 @@ async def _tick_auto_update(self, context):
         "bash", str(script), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         env=update_env())
     out, _ = await proc.communicate()
-    lines = out.decode(errors="replace").strip().splitlines()
+    lines = update_lines(out.decode(errors="replace"))
     first = lines[0] if lines else ""
     if first.startswith("UPDATED"):
         title = lines[1] if len(lines) > 1 else ""
         self.state.kv("restart_note", f"🌙 Updated overnight: {title}" if title else "🌙 Updated overnight.")
-        subprocess.Popen(["systemctl", "restart", env("SERVICE_NAME", "sitelog")], start_new_session=True)
+        restart_bot()
     elif first.startswith("TESTS_FAILED"):
         chat = self.owner_chat()
         if chat:
             await context.bot.send_message(chat, "A new version was ready overnight but failed its checks, "
                                                  "so I've stayed on this one. Nothing for you to do.")
-    elif not first.startswith("UP_TO_DATE"):
+    elif first.startswith("UP_TO_DATE"):
+        if left_behind(self):
+            self.state.kv("restart_note", "🌙 Updated overnight.")
+            restart_bot()
+    else:
         log.warning("Auto-update didn't work: %s", " | ".join(lines[-5:]))
 
 
