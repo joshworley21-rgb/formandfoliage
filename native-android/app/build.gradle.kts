@@ -269,9 +269,9 @@ val downloadSherpa by tasks.registering {
 // lexicon and espeak-ng-data. Only the English pieces are extracted; the
 // Chinese dictionaries and FSTs are skipped.
 val kokoroDir = "src/main/assets/kokoro-multi-lang-v1_0"
-val kokoroArchiveSha = "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653"
+val kokoroArchiveSha = "986f8279096a8feeba7debbb229c9d878cb52caed46ad53279b2a0557bf121d7"
 val kokoroFiles: Map<String, String> = mapOf(
-    "model.int8.onnx" to "75635ea3b85a32d00094dcdd61a258aba87c160f7c264c304a7b3ae9d734195e",
+    "model.int8.onnx" to "6bd8278f9da7ef00b4efba1478b05a8d284187dc3de441685ffe23e96c13ec61",
     "voices.bin" to "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29",
     "tokens.txt" to "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425",
     "lexicon-us-en.txt" to "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14",
