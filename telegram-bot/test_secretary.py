@@ -400,7 +400,8 @@ async def after_tax(show):
                            {"id": "y", "amount": 999, "frequency": "one_off", "spent_on": str(first - timedelta(days=80))}]
     try:
         # 26% of the £900 after materials is £234.
-        for text in ("profit this month", "What's my profit and revenue this month after tax?", "after tax", "take home this month?"):
+        for text in ("profit this month", "What's my profit and revenue this month after tax?", "after tax", "take home this month?",
+                     "How much have I earnt this month after tax"):
             await s.on_text(upd(Msg(text)), ctx)
             assert "£850.00 profit before tax" in out[-1][0] and "£616.00 profit, £766.00 of the work done (£234.00" in out[-1][0], (text, out[-1])
         await s.on_text(upd(Msg("revenue after tax this month")), ctx)
@@ -408,8 +409,29 @@ async def after_tax(show):
         await s.on_text(upd(Msg("profit last month")), ctx); assert "£370.00 profit" in out[-1][0], out[-1]
         assert "After tax: about £766.00" in await s.crm.week_text() or last >= today - timedelta(days=today.weekday())
         text = await s.crm.month_text(today); assert "Profit: about £500.00 before tax" in text and "£370.00 profit" in text, text
-        for text in ("profit from Hazel's hedge", "note for Hazel: income tax letter", "how do I make more profit?"):
-            assert not wording.MONEY_Q.match(text), text
+        d = date(2026, 12, 28)  # a Monday
+        month, week = ("2026-12-01", "2026-12-28"), ("2026-12-28", "2026-12-28")
+        for text, want in {
+            "How much have I earnt this month after tax": ("profit", *month),
+            "how much have i earned this month": ("earned", *month),
+            "How much did we make last week after tax?": ("profit", "2026-12-21", "2026-12-27"),
+            "what have I made this week": ("earned", *week),
+            "What’s my take-home pay this month?": ("profit", *month),
+            "how much tax should I put aside this month": None,  # "should" isn't known: the interpreter's
+            "how much do I put aside for tax this month": ("profit", *month),
+            "what will I have left after tax this month": ("profit", *month),
+            "revenue after tax last month": ("earned", "2026-11-01", "2026-11-30"),
+            "How much did I earn in November after tax": ("profit", "2026-11-01", "2026-11-30"),
+            "profit last december": ("profit", "2025-12-01", "2025-12-31"),
+            "profit this tax year": ("profit", "2026-04-06", "2026-12-28"),
+            "income last year": ("earned", "2025-01-01", "2025-12-31"),
+            "after tax": ("profit", *month), "profit": ("profit", *month),
+            "profit from Hazel's hedge": None, "note for Hazel: income tax letter": None, "how do I make more profit?": None,
+            "how much have I earned from Hazel this month": None, "how much have I been paid this month": None,
+            "what is income tax": None, "what have I got on this week": None, "what is on today": None, "take £20 off": None,
+            "what's left to invoice": None, "am I off this week": None, "what's left today": None, "how much is the work": None, "earned 3 hours": None,
+        }.items():
+            assert wording.money_question(text, d) == want, (text, wording.money_question(text, d))
         s.crm.tax_percent = 0
         await s.on_text(upd(Msg("profit this month")), ctx); assert "After tax" not in out[-1][0], out[-1]
         # Nothing earned: no tax, and no minus signs where they'd mislead.
@@ -418,6 +440,43 @@ async def after_tax(show):
     finally:
         DB.update(kept)
     show("profit and revenue after tax")
+
+
+async def coming_in(show):
+    """What this month comes to once everyone's paid."""
+    out.clear()
+    kept = {t: DB.get(t, []) for t in ("visits", "invoices")}
+    today = datetime.now(TZ).date()
+    inv = lambda i, status, total, received=0, net=None, due=None, paid=None: {
+        "id": i, "client_id": "c1", "number": i, "status": status, "total": total, "subtotal": net or total, "received": received,
+        "due_date": str(due or today), "issue_date": str(today), "paid_at": paid}
+    DB["invoices"] = [inv("a", "paid", 1935, 1935, paid=f"{today}T12:00:00+00:00"),
+                      inv("b", "sent", 810), inv("c", "sent", 600, 100), inv("d", "sent", 70, due=today - timedelta(days=12)),
+                      inv("e", "draft", 1025), inv("f", "void", 999)]
+    DB["visits"] = []
+    ask = "What should come i  this month once all\noutstanding invoices are paid?"
+    try:
+        await s.on_text(upd(Msg(ask)), ctx); text = out[-1][0]
+        for want in ("Paid in so far: £1,935.00", "Still owed: £1,380.00 on 3 invoices (£70.00 overdue)",
+                     "Once those are paid: £3,315.00\n   🧮 about £2,453.10 after putting £861.90 aside", "Not sent yet: £1,025.00 on 1 draft",
+                     "With that too: £4,340.00\n   🧮 about £3,211.60"):
+            assert want in text, (want, text)
+        # VAT isn't his, so no income tax on it; and work not on an invoice yet counts in the second total.
+        DB["invoices"] = [inv("v", "sent", 120, net=100)]
+        DB["visits"] = [{"id": "vv", "client_id": "c1", "amount": 50, "billed": False, "missed": False, "invoice_id": None}]
+        await s.on_text(upd(Msg("how much money is coming in this month?")), ctx); text = out[-1][0]
+        assert "£120.00\n   🧮 about £94.00" in text and "Not invoiced yet: £50.00" in text and "too: £170.00" in text, text
+        DB["invoices"], DB["visits"] = [], []
+        await s.on_text(upd(Msg(ask)), ctx); assert "Once those are paid: £0.00" in out[-1][0] and "too" not in out[-1][0], out[-1]
+    finally:
+        DB.update(kept)
+    for text in ("how much will I have after tax once everyone pays", "expected income this month", "what will I get if all invoices are paid"):
+        assert wording.coming_in_question(text), text
+    for text in ("what's coming up this month", "when do I get paid", "has Hazel paid", "outstanding invoices", "what's on this month",
+                 "how much came in last month", "how much have I been paid this month", "how much have I earnt this month after tax",
+                 "what if Hazel pays late", "is anyone coming in today", "profit this month", "who owes me money", "after tax"):
+        assert not wording.coming_in_question(text), text
+    show("what's coming in this month")
 
 
 async def updates_and_backups(show):
@@ -1357,6 +1416,7 @@ async def main():
     await dropped_connections(show)
     await updates_and_backups(show)
     await after_tax(show)
+    await coming_in(show)
 
     print("\nALL CHECKS PASSED")
 

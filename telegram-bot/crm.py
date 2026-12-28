@@ -986,6 +986,8 @@ class Crm:
         today = datetime.now(TZ).date()
         if metric == "owed":
             return await self.owed_text()
+        if metric == "expected" and not client_name:
+            return await self.coming_in_text(today)
         if metric == "unbilled":
             return await self.unbilled_text()
         client = None
@@ -1068,6 +1070,47 @@ class Crm:
             got = sum(float(r.get("received") or r["total"]) for r in rows)
             return f"✅ Paid to you{who} {span}: {money(got)} on {len(rows)} invoice{'s' if len(rows) != 1 else ''}."
         return "I can't work that one out yet."
+
+    async def coming_in_text(self, today):
+        """This month's money: paid in, still owed, and not sent yet, with the totals."""
+        start, end = today.replace(day=1), today + timedelta(days=1)
+        fields = "total,received,subtotal,due_date"
+        paid = await self.sb.select("invoices", {
+            "select": fields, "and": f"(paid_at.gte.{start}T00:00:00Z,paid_at.lt.{end}T00:00:00Z)"})
+        sent = await self.sb.select("invoices", {"select": fields, "status": "eq.sent"})
+        drafts = await self.sb.select("invoices", {"select": fields, "status": "eq.draft"})
+        visits = await self.sb.select("visits", {
+            "select": "amount", "billed": "eq.false", "missed": "eq.false", "invoice_id": "is.null"})
+
+        def add_up(rows, amount):
+            """The money, and the part of it that isn't VAT."""
+            gross = [(amount(r), float(r["total"]), float(r.get("subtotal") or r["total"])) for r in rows]
+            return (round_js(sum(a for a, _, _ in gross)),
+                    round_js(sum(a * net / total if total else a for a, total, net in gross)))
+        balance = lambda r: max(0.0, float(r["total"]) - float(r.get("received") or 0))
+        sent = [r for r in sent if balance(r) > 0]
+        got, got_net = add_up(paid, lambda r: float(r.get("received") or r["total"]))
+        owed, owed_net = add_up(sent, balance)
+        late = add_up([r for r in sent if r.get("due_date") and r["due_date"] < today.isoformat()], balance)[0]
+        draft, draft_net = add_up(drafts, balance)
+        unbilled = round_js(sum(float(v["amount"] or 0) for v in visits))
+
+        def total(label, gross, net):
+            tax = round_js(net * self.tax_percent / 100)
+            return f"{label}: {money(gross)}" + (
+                f"\n   🧮 about {money(gross - tax)} after putting {money(tax)} aside for tax" if tax > 0 else "")
+        n = lambda rows, what: f"{len(rows)} {what}{'s' if len(rows) != 1 else ''}"
+        lines = [f"💷 {today:%B}", f"• Paid in so far: {money(got)}",
+                 f"• Still owed: {money(owed)} on {n(sent, 'invoice')}" + (f" ({money(late)} overdue)" if late else ""),
+                 "", total("Once those are paid", got + owed, got_net + owed_net)]
+        if draft or unbilled:
+            lines.append("")
+            if draft:
+                lines.append(f"• Not sent yet: {money(draft)} on {n(drafts, 'draft')}")
+            if unbilled:
+                lines.append(f"• Not invoiced yet: {money(unbilled)} of work")
+            lines += ["", total("With that too", got + owed + draft + unbilled, got_net + owed_net + draft_net + unbilled)]
+        return "\n".join(lines)
 
     async def costs_between(self, start, end):
         rows = await self.sb.select("running_costs", {"select": "amount,frequency,spent_on"})
