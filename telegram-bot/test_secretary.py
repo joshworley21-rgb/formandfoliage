@@ -442,6 +442,43 @@ async def after_tax(show):
     show("profit and revenue after tax")
 
 
+async def coming_in(show):
+    """What this month comes to once everyone's paid."""
+    out.clear()
+    kept = {t: DB.get(t, []) for t in ("visits", "invoices")}
+    today = datetime.now(TZ).date()
+    inv = lambda i, status, total, received=0, net=None, due=None, paid=None: {
+        "id": i, "client_id": "c1", "number": i, "status": status, "total": total, "subtotal": net or total, "received": received,
+        "due_date": str(due or today), "issue_date": str(today), "paid_at": paid}
+    DB["invoices"] = [inv("a", "paid", 1935, 1935, paid=f"{today}T12:00:00+00:00"),
+                      inv("b", "sent", 810), inv("c", "sent", 600, 100), inv("d", "sent", 70, due=today - timedelta(days=12)),
+                      inv("e", "draft", 1025), inv("f", "void", 999)]
+    DB["visits"] = []
+    ask = "What should come i  this month once all\noutstanding invoices are paid?"
+    try:
+        await s.on_text(upd(Msg(ask)), ctx); text = out[-1][0]
+        for want in ("Paid in so far: £1,935.00", "Still owed: £1,380.00 on 3 invoices (£70.00 overdue)",
+                     "Once those are paid: £3,315.00\n   🧮 about £2,453.10 after putting £861.90 aside", "Not sent yet: £1,025.00 on 1 draft",
+                     "With that too: £4,340.00\n   🧮 about £3,211.60"):
+            assert want in text, (want, text)
+        # VAT isn't his, so no income tax on it; and work not on an invoice yet counts in the second total.
+        DB["invoices"] = [inv("v", "sent", 120, net=100)]
+        DB["visits"] = [{"id": "vv", "client_id": "c1", "amount": 50, "billed": False, "missed": False, "invoice_id": None}]
+        await s.on_text(upd(Msg("how much money is coming in this month?")), ctx); text = out[-1][0]
+        assert "£120.00\n   🧮 about £94.00" in text and "Not invoiced yet: £50.00" in text and "too: £170.00" in text, text
+        DB["invoices"], DB["visits"] = [], []
+        await s.on_text(upd(Msg(ask)), ctx); assert "Once those are paid: £0.00" in out[-1][0] and "too" not in out[-1][0], out[-1]
+    finally:
+        DB.update(kept)
+    for text in ("how much will I have after tax once everyone pays", "expected income this month", "what will I get if all invoices are paid"):
+        assert wording.coming_in_question(text), text
+    for text in ("what's coming up this month", "when do I get paid", "has Hazel paid", "outstanding invoices", "what's on this month",
+                 "how much came in last month", "how much have I been paid this month", "how much have I earnt this month after tax",
+                 "what if Hazel pays late", "is anyone coming in today", "profit this month", "who owes me money", "after tax"):
+        assert not wording.coming_in_question(text), text
+    show("what's coming in this month")
+
+
 async def updates_and_backups(show):
     from pathlib import Path
     folder, answers = Path(s.state.path).parent, Path(tempfile.mkdtemp())
@@ -1379,6 +1416,7 @@ async def main():
     await dropped_connections(show)
     await updates_and_backups(show)
     await after_tax(show)
+    await coming_in(show)
 
     print("\nALL CHECKS PASSED")
 

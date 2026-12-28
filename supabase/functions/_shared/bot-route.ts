@@ -13,6 +13,7 @@ export const METRICS = [
   "invoiced", // invoices issued
   "received", // money received on invoices
   "owed", // unpaid invoices now
+  "expected", // this month: paid in so far, plus what's owed, in draft and not invoiced
   "unbilled", // work not invoiced yet
   "top_clients", // clients ranked by work done
   "costs", // running costs
@@ -120,6 +121,7 @@ runs 6 April to 5 April: say so only if he says "tax year"), "November",
 "last week" become dates using today's date. No period means from/to null.
 "How much did I make/earn" is earned. "How much have I been paid" is received.
 "After tax", "take home" and "what's left" are profit; "revenue after tax" is earned.
+"What should come in once everyone's paid" is expected.
 
 Rules:
 - Use the client names from the list exactly as written there; fix typos and

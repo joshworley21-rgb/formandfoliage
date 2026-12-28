@@ -610,6 +610,23 @@ _MONEY_FILLER = set("""how much money whats what is was were are am have has had
     current currently""".split())
 
 
+_COMING_WORDS = _MONEY_FILLER | set("""should would come comes coming due expect expects expected expecting when if assuming
+    every everyone everybody everything outstanding open unpaid invoice invoices paid pays cleared settled cash income
+    altogether plus including drafts draft sent owed left""".split())
+
+
+def coming_in_question(text):
+    """"What should come in this month once all outstanding invoices are paid?" """
+    words = set(re.findall(r"[a-z]+", re.sub(r"['’]", "", text.lower())))
+    if re.search(r"[\d£]", text) or not words <= _COMING_WORDS or words & {"last", "past", "yesterday", "week", "weeks", "year", "today"}:
+        return False
+    if not words & {"how", "what", "whats", "total", "expected", "money"}:
+        return False
+    coming = words & {"come", "comes", "coming", "expect", "expected", "expecting"}
+    once_paid = words & {"once", "when", "if", "assuming", "after"} and words & {"paid", "pays", "pay", "cleared", "settled"}
+    return bool(coming and words & {"much", "money", "cash", "income", "month", "invoice", "invoices", "paid"} or once_paid)
+
+
 def money_question(text, today):
     """A question about his own earnings or profit, as (figure, first day, last day); else None."""
     said = re.sub(r"take[- ]home", "takehome", re.sub(r"['’]", "", text.lower()))

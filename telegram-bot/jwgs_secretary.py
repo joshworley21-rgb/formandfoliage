@@ -104,6 +104,7 @@ from crm import (
     whatsapp_button, whatsapp_number,
 )
 from wording import (
+    coming_in_question,
     AWAY2_RE, AWAY_RE, BACK_RE, CHASE_Q, CONTACT_Q, FREE_ON_Q, FREE_Q, FREQ_WORDS, gap_words, HELP_Q,
     INVOICE_RE, is_acknowledgement, keep_to_list, LAST_Q, listed_names, looks_multi, MISSED_Q, month_range,
     NEXT_Q, NOTE_ALT_RE, NOTE_RE, ON_Q, OWED_Q, parse_booking, parse_cancel, parse_day, parse_hours,
@@ -1701,6 +1702,9 @@ class Secretary:
             return True
         if OWED_Q.match(text):
             await self.cmd_owed(update, context)
+            return True
+        if coming_in_question(text):
+            await reply(await self.crm.stats_text("expected"))
             return True
         figures = money_question(text, today)
         if figures:
