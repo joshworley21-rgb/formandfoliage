@@ -226,6 +226,26 @@ class ScreenshotTest {
         }
     }
 
+    @Test fun netBandLight() = shoot("net_band", dark = false) {
+        val snapshot = uk.co.jwgardenservices.crm.domain.buildBusinessSnapshot(
+            invoices = emptyList(), jobs = emptyList(), clients = emptyList(), costs = emptyList(),
+            visits = listOf(
+                uk.co.jwgardenservices.crm.data.model.Visit(
+                    id = "v", userId = "u", clientId = "c", visitDate = "2026-12-10", hours = 60.0,
+                    amount = 2_480.0, materialsCost = 180.0,
+                ),
+            ),
+            today = java.time.LocalDate.of(2026, 12, 28),
+        )
+        val rule = uk.co.jwgardenservices.crm.domain.AfterTax.Rule(26.0, uk.co.jwgardenservices.crm.domain.AfterTax.Basis.AfterMaterials)
+        Column(Modifier.padding(16.dp)) {
+            uk.co.jwgardenservices.crm.ui.business.NetBand(
+                snapshot,
+                uk.co.jwgardenservices.crm.domain.AfterTax.work(rule, 2_480.0, 180.0, 0.0, snapshot.netProfit),
+            )
+        }
+    }
+
     @Test fun taxPotLight() = shoot("tax_pot", dark = false) {
         val invoices = (0 until 16).map { n ->
             Invoice(

@@ -22,7 +22,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r telegram-bot/requirements.txt pyflakes
-      - run: python -m pyflakes telegram-bot/jwgs_secretary.py
+      - run: python -m pyflakes telegram-bot/jwgs_secretary.py telegram-bot/crm.py telegram-bot/wording.py
+      - run: bash -n telegram-bot/update.sh && bash -n telegram-bot/secure-bot.sh
       - name: Tests (offline, against stand-ins)
         working-directory: telegram-bot
         run: python test_secretary.py

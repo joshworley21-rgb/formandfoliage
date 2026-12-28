@@ -107,12 +107,19 @@ jobs:
         # signed with a throwaway key, and Android refuses to update over it).
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
-          if [ -f "$COMMITTED_KEYSTORE" ]; then
+          # The secret first: once it's set, the copy in this public repository
+          # can be deleted. While both exist they must be the same key, or the
+          # phone would refuse the update.
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            if [ -f "$COMMITTED_KEYSTORE" ] && ! cmp -s "$COMMITTED_KEYSTORE" "$RUNNER_TEMP/release.jks"; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 isn't the same key as $COMMITTED_KEYSTORE. Check it was pasted whole."
+              exit 1
+            fi
+            echo "Signing with the key from ANDROID_KEYSTORE_BASE64."
+          elif [ -f "$COMMITTED_KEYSTORE" ]; then
             cp "$COMMITTED_KEYSTORE" "$RUNNER_TEMP/release.jks"
             echo "Signing with the key in the repository."
-          elif [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "Signing with the key from ANDROID_KEYSTORE_BASE64."
           else
             echo "No signing key — building a debug APK."
             exit 0
@@ -170,6 +177,8 @@ jobs:
             native-android/app/build/outputs/apk/release/*.apk
             native-android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          # About 200 MB each. Releases are kept for good; these are for trying out.
+          retention-days: 14
 
       - name: Summary
         run: |

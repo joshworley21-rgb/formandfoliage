@@ -1,0 +1,9 @@
+# The bot can't change its own code. It asks by making this file.
+[Unit]
+Description=JWGS Secretary: watch for an update request
+
+[Path]
+PathExists=/opt/sitelog/secretary_data/update-request
+
+[Install]
+WantedBy=multi-user.target
